@@ -1058,8 +1058,20 @@ Applied repairs: `…/repair/undo {batch_id}`, or restore the pre-deploy DB back
   (batch ids in `taken_at_repairs`, the server log, and the phone's client log
   "Automatic date repair").
 
+- **Verified 2026-11-26 08:51Z:** box HEAD `e6e111f` clean, image `e3fa7fb14668` healthy,
+  health 200; repair / needs-repair / undo = 401 unauthenticated; counts unchanged
+  (17,553 / 57,419 / migr 43 / 105 at 1970 / 4,900 repairs); **104 secure originals at 1970
+  — expected until the new APK's first backup run**; APK 34,534,450 B. Log ERRORs seen are
+  the known #46/#49 "no decodable video stream" rung retries, unrelated.
+- **Next (owner):** install the APK, let one backup run. Then on the box: secure rows at 1970
+  → ~0 (any left = file no longer on the phone), and the phone's client log carries an
+  "Automatic date repair" line with the counts and batch ids.
+
 ### P2 NOT doing (and why)
 - Not fixing test_25's missing gallery token here (F13, separate test-only commit).
+
+### Follow-ups
+- **F13** test_25 ×4 download secure clones without `x-gallery-token` (stale since B6 `8a1d736`); add the token like `ae95a0f` did for test_10. Test-only.
 - No server-side guess for secure rows whose phone file is gone (same reason as P1).
 - No client-side re-sort of secure items — server order stays the single contract.
 - Not touching the 1 regular 1970 row by hand; the automatic run will take it if linked.
