@@ -1076,6 +1076,95 @@ Applied repairs: `…/repair/undo {batch_id}`, or restore the pre-deploy DB back
 - No client-side re-sort of secure items — server order stays the single contract.
 - Not touching the 1 regular 1970 row by hand; the automatic run will take it if linked.
 
+## 4d. S — secure albums MOVE photos instead of copying them (owner, 2026-11-30; Tier 2)
+
+### P2 verified on the box (2026-11-30 22:10Z, read-only)
+Secure originals at 1970: 104 → **0** (automatic batch `dd1f0343…`, 104 rows, 11-26 08:51Z);
+phone logs "Automatic date repair" every ~6 h through 11-30; regular rows at 1970: 1. N2: up 4
+days, restarts 0, 656 heartbeats, **no ANOMALY**. One AndroidCrash 11-26 09:34Z (message
+body empty — "Uncaught exception"); not investigated.
+
+### Owner answers (2026-11-30)
+- N3 slow secure scrolling: **both clients**. N5: the **app** biometric toggle is off.
+- Deploys: **deploy when verified**, same backup/rollback procedure as P1/P2, report after.
+- Secure copies: "secure albums shouldn't store a 2nd copy, they should just be moved there
+  … let's fix this."
+
+### Measured (read-only keyed attach, box `e6e111f`)
+- 11-26 09:xx the owner secured 8,035 photos (main secure album now 11,246 items). That one
+  batch wrote 8,092 blobs whose `client_hash` already existed (byte-identical ciphertext).
+- Whole library: **11,362 clone blobs / 11,421 memberships / 36,913 MB of duplicate
+  ciphertext.** 100% are phone byte-copies (clone `blobs` row, no clone `photos` row,
+  `gi.encrypted_blob_id` = clone); **0 server-side clones**. For all 11,421: the original
+  `photos` row exists, its `encrypted_blob_id` blob exists, and `client_hash` equals the
+  clone's ⇒ every clone is *provably* redundant.
+- **11,421/11,421 rows carry `gi.encrypted_thumb_blob_id` = the ORIGINAL's thumbnail blob**,
+  and `remove_gallery_item` deletes that id ⇒ (suspicion, RED pending) removing any of them
+  from the secure album deletes the original's thumbnail.
+- Second suspicion: a server-side clone, once encrypted, dedups onto the original's
+  `encrypted_blob_id` (Z1f docs); `remove_gallery_item` deletes the clone row's
+  `encrypted_blob_id` ⇒ deletes the original's bytes. 0 such rows live; RED pending.
+- No backup servers configured (0 rows). Disk: CT132 rootfs 68%; blobs on the SMB vault.
+
+### Decisions (mine, 2026-11-30) — recorded in decisions.md
+- A membership row gets `storage_mode` (`'clone'` legacy default | `'moved'`). A moved row
+  points at the original: `blob_id = original_blob_id = <photo id>`, `encrypted_blob_id` and
+  `encrypted_thumb_blob_id` NULL, so the published blob/thumbnail resolve LIVE through the
+  photo row (`SECURE_ITEM_CLONE_JOIN` already joins `p` on `gi.blob_id`) and follow any later
+  re-encrypt / heal that repoints the photo.
+- Remove of a moved row = drop the membership, never touch bytes. Fail closed: the
+  destructive (clone) branch never deletes a blob that any `photos` row other than the clone's
+  own references.
+- A secured original can no longer be destroyed behind the album's back: trash / blob delete
+  of a secured id → 409; plus a DB trigger net (BEFORE DELETE ON photos when a moved
+  membership names it → ABORT).
+- Legacy clones are reclaimed by an admin job, dry-run by default; a clone's file is MOVED to
+  a quarantine dir (not deleted) and its row/values go to an undo log; a separate purge
+  empties the quarantine only after the owner has looked.
+
+### Plan — one commit each, in order
+- [ ] **S1 fix(secure): removing from a secure album never deletes the original's bytes or
+  thumbnail.** Extract the destroy-set computation into a pure-ish helper; exclude any blob a
+  non-clone `photos` row references. RED: unit test with the live shape (gi thumb = original
+  thumb) + the dedup'd server-side shape.
+- [ ] **S2 feat(secure): secure albums move photos instead of copying them.** Migr 044
+  (`storage_mode`, trigger, reverse documented + tested). `add_gallery_item` writes moved rows,
+  returns `new_blob_id` = the published id; adoption copies `storage_mode`; remove/move/listing
+  honour it; 409 guards in `soft_delete_photo` / `soft_delete_blob` / `blobs::delete`.
+  Unit + E2E (new `test_106_secure_move.py`; adapt clone-asserting sites in test_06/09/94 only
+  where they assert the copy itself).
+- [ ] **S3 fix(backup): replicate moved secure items.** Primary sends originals' rows/blobs
+  for moved memberships + `storage_mode`; backup receive skips the retroactive purge for moved
+  rows and hides them like the primary. Gate: test_10 / test_13 secure cases.
+- [ ] **S4 web:** `secureAdd.ts` — no IDB "clone" entry when the id is unchanged; wording.
+  Android ignores `new_blob_id` (verified: `SecureGalleryViewModel` only counts successes) ⇒
+  no Android change expected; verify the secure viewer downloads the published id with token.
+- [ ] **S5 feat(admin): reclaim legacy secure clones.** `POST /api/admin/secure/reclaim-clones`
+  `{dry_run:true}` default → counts + bytes; apply in batches, per clone: original row + blob
+  exist, `client_hash` equal, original file present on disk — else skip (logged); txn repoints
+  every membership of the clone, logs old values (migr 045 `secure_clone_reclaims`), deletes
+  the clone row; file → `<storage>/.reclaimed/<batch>/`. Undo endpoint by batch. Purge
+  endpoint (dry-run default) deletes quarantined files. Guard tests: empty/unknown batch
+  refused; mismatched hash skipped; missing original skipped.
+- [ ] **S6 deploy** (backup + rollback written first) → dry-run on live → quote counts to the
+  owner → apply → verify both clients show the secure albums → purge after owner OK.
+
+### S NOT doing (and why)
+- Not changing secure **encryption** (phone blobs are already client-encrypted; the clone was
+  a byte copy, so moving changes no confidentiality property).
+- Not N3 (slow secure scrolling) inside S — measured separately after S, since S changes the
+  rows N3 reads.
+- No Android change unless S4's check finds one.
+
+### S blast radius / rollback
+- Migr 044 adds a column (default `'clone'`) + trigger: reverse = `DROP TRIGGER`; column stays
+  (harmless to the old binary, which never reads it). Binary rollback is safe ONLY before S5
+  apply — after reclaim, an old binary's remove would treat a moved row as a clone and
+  destroy the original. ⇒ S5 apply waits until S2 has run on the box without rollback.
+- S5 apply touches 11,421 membership rows + 11,362 clone files (36.9 GB). Undo = undo endpoint
+  (files back from quarantine + rows from the log) until purge; after purge, the keyed DB
+  backup + the original blobs (which hold identical bytes) are the recovery path.
+
 ## 5. Verification debt carried from the old todo.md (still open)
 Deploy-side (CT132): A1/#42 badge counts, A2/#38 migration 033 backfill, B2/#40 3-strike
 cap + ETA calibration readout, B3/#46 codec backfill drains to zero, B4/#49 rung backfill.
