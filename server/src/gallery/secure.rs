@@ -207,6 +207,86 @@ pub async fn clone_is_shared(
     Ok(shared)
 }
 
+/// What removing a **clone-mode** membership may destroy (S1, TODO §4d).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CloneDestroyPlan {
+    /// `blobs` rows (and their files) to delete, in a stable order.
+    pub blob_ids: Vec<String>,
+    /// Candidates refused because some other `photos` row still names them —
+    /// i.e. they are the ORIGINAL's bytes, not the clone's. Logged, never deleted.
+    pub kept_blob_ids: Vec<String>,
+}
+
+/// Decide which blobs a clone-mode removal may delete.
+///
+/// The removal used to delete every id it could find on the membership and on
+/// the clone's `photos` row. Two of those ids are routinely **the original's**:
+///
+/// - `gi.encrypted_thumb_blob_id` is copied from the original at add time
+///   (11,421 / 11,421 live rows, 2026-11-30), so un-securing a phone photo
+///   deleted its thumbnail and returned it to the gallery as a blank tile.
+/// - a server-side clone's `encrypted_blob_id` is deduped by the encryption
+///   pass onto the original's blob (see [`SECURE_MEMBERSHIP_MATCH`]), so
+///   un-securing it deleted the original's encrypted bytes outright.
+///
+/// The rule is therefore positive ownership, not "whatever the row mentions":
+/// a candidate is destroyed only when no `photos` row other than the clone's own
+/// (`id = clone_blob_id`) references it. Failing closed costs a leaked blob,
+/// which the orphan sweeps can reclaim; failing open costs the user's photo.
+pub async fn clone_destroy_plan(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    clone_blob_id: &str,
+    item_encrypted_blob_id: Option<&str>,
+    item_encrypted_thumb_blob_id: Option<&str>,
+) -> Result<CloneDestroyPlan, AppError> {
+    let clone_photo_blobs: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT encrypted_blob_id, encrypted_thumb_blob_id FROM photos WHERE id = ? AND user_id = ?",
+    )
+    .bind(clone_blob_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    let (photo_enc, photo_thumb) = clone_photo_blobs.unwrap_or((None, None));
+
+    let mut candidates: Vec<String> = Vec::new();
+    for id in [
+        Some(clone_blob_id),
+        photo_enc.as_deref(),
+        photo_thumb.as_deref(),
+        item_encrypted_blob_id,
+        item_encrypted_thumb_blob_id,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !candidates.iter().any(|c| c == id) {
+            candidates.push(id.to_string());
+        }
+    }
+
+    let mut plan = CloneDestroyPlan::default();
+    for id in candidates {
+        let referenced_elsewhere: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM photos \
+               WHERE user_id = ?1 AND id != ?2 \
+                 AND (id = ?3 OR encrypted_blob_id = ?3 OR encrypted_thumb_blob_id = ?3 \
+                      OR motion_video_blob_id = ?3))",
+        )
+        .bind(user_id)
+        .bind(clone_blob_id)
+        .bind(&id)
+        .fetch_one(pool)
+        .await?;
+        if referenced_elsewhere {
+            plan.kept_blob_ids.push(id);
+        } else {
+            plan.blob_ids.push(id);
+        }
+    }
+    Ok(plan)
+}
+
 /// One `(clone, gallery)` pair — a membership, named by the album that holds it.
 #[derive(Debug, Clone, FromRow)]
 struct CloneMembershipRow {
@@ -535,59 +615,41 @@ pub async fn remove_gallery_item(
 
     let storage_root = (**state.storage_root.load()).clone();
 
-    // Delete the cloned blob file + row (if owned by this user).
-    let clone_blob: Option<(String,)> =
-        sqlx::query_as("SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?")
+    // Only blobs the clone positively owns are destroyed — see
+    // `clone_destroy_plan` for the two ways the old "delete whatever the row
+    // mentions" removal deleted the ORIGINAL's thumbnail or bytes.
+    let plan = clone_destroy_plan(
+        &state.pool,
+        &auth.user_id,
+        &clone_blob_id,
+        enc_blob_id.as_deref(),
+        enc_thumb_blob_id.as_deref(),
+    )
+    .await?;
+    if !plan.kept_blob_ids.is_empty() {
+        tracing::info!(
+            item_id = %item_id,
+            clone_blob_id = %clone_blob_id,
+            kept = ?plan.kept_blob_ids,
+            "[DIAG:SECURE_REMOVE] Kept blobs another photo still references (the original's)"
+        );
+    }
+
+    // Server-side clone `photos` row (same id as the clone blob): its own
+    // plaintext file and thumbnail file are unique to the clone.
+    let clone_photo: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT file_path, thumb_path FROM photos WHERE id = ? AND user_id = ?")
             .bind(&clone_blob_id)
             .bind(&auth.user_id)
             .fetch_optional(&state.pool)
             .await?;
-    if let Some((sp,)) = clone_blob {
-        let _ = crate::blobs::storage::delete_blob(&storage_root, &sp).await;
-        let _ = sqlx::query("DELETE FROM blobs WHERE id = ? AND user_id = ?")
-            .bind(&clone_blob_id)
-            .bind(&auth.user_id)
-            .execute(&state.pool)
-            .await?;
-    }
-
-    // Delete server-side clone photos row (and its thumbnail file) if any.
-    // The clone uses the same id as the cloned blob.
-    let clone_photo: Option<(String, Option<String>, Option<String>, Option<String>)> =
-        sqlx::query_as(
-            "SELECT file_path, thumb_path, encrypted_blob_id, encrypted_thumb_blob_id \
-         FROM photos WHERE id = ? AND user_id = ?",
-        )
-        .bind(&clone_blob_id)
-        .bind(&auth.user_id)
-        .fetch_optional(&state.pool)
-        .await?;
-    if let Some((fp, tp, photo_enc_blob, photo_enc_thumb)) = clone_photo {
-        if !fp.is_empty() {
-            let _ = crate::blobs::storage::delete_blob(&storage_root, &fp).await;
-        }
-        if let Some(tp) = tp {
-            let _ = crate::blobs::storage::delete_blob(&storage_root, &tp).await;
-        }
-        // Delete encrypted blobs that belong only to this clone photo row
-        for eb in [photo_enc_blob.as_deref(), photo_enc_thumb.as_deref()]
+    if let Some((fp, tp)) = clone_photo {
+        for path in [Some(fp).filter(|p| !p.is_empty()), tp]
             .into_iter()
             .flatten()
         {
-            if let Ok(Some((sp,))) = sqlx::query_as::<_, (String,)>(
-                "SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?",
-            )
-            .bind(eb)
-            .bind(&auth.user_id)
-            .fetch_optional(&state.pool)
-            .await
-            {
-                let _ = crate::blobs::storage::delete_blob(&storage_root, &sp).await;
-                let _ = sqlx::query("DELETE FROM blobs WHERE id = ? AND user_id = ?")
-                    .bind(eb)
-                    .bind(&auth.user_id)
-                    .execute(&state.pool)
-                    .await;
+            if let Err(e) = crate::blobs::storage::delete_blob(&storage_root, &path).await {
+                tracing::warn!(path = %path, error = %e, "[DIAG:SECURE_REMOVE] Clone file delete failed (leaked)");
             }
         }
         sqlx::query("DELETE FROM photos WHERE id = ? AND user_id = ?")
@@ -597,29 +659,22 @@ pub async fn remove_gallery_item(
             .await?;
     }
 
-    // Delete encrypted_blob_id / encrypted_thumb_blob_id stored on the item
-    // (used on backup servers when there is no photos clone row).  Avoid
-    // double-deleting blobs we already removed above.
-    for eb in [enc_blob_id.as_deref(), enc_thumb_blob_id.as_deref()]
-        .into_iter()
-        .flatten()
-        .filter(|id| *id != clone_blob_id)
-    {
-        if let Ok(Some((sp,))) = sqlx::query_as::<_, (String,)>(
-            "SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?",
-        )
-        .bind(eb)
-        .bind(&auth.user_id)
-        .fetch_optional(&state.pool)
-        .await
-        {
-            let _ = crate::blobs::storage::delete_blob(&storage_root, &sp).await;
-            let _ = sqlx::query("DELETE FROM blobs WHERE id = ? AND user_id = ?")
+    for eb in &plan.blob_ids {
+        let sp: Option<String> =
+            sqlx::query_scalar("SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?")
                 .bind(eb)
                 .bind(&auth.user_id)
-                .execute(&state.pool)
-                .await;
+                .fetch_optional(&state.pool)
+                .await?;
+        let Some(sp) = sp else { continue };
+        if let Err(e) = crate::blobs::storage::delete_blob(&storage_root, &sp).await {
+            tracing::warn!(blob_id = %eb, error = %e, "[DIAG:SECURE_REMOVE] Clone blob file delete failed (leaked)");
         }
+        sqlx::query("DELETE FROM blobs WHERE id = ? AND user_id = ?")
+            .bind(eb)
+            .bind(&auth.user_id)
+            .execute(&state.pool)
+            .await?;
     }
 
     // Finally drop the membership row — the original photo becomes visible
@@ -2569,5 +2624,66 @@ mod tests {
                 .await
                 .unwrap();
         assert!(cleared.is_none());
+    }
+
+    // ── S1: a clone-mode removal destroys only what the clone owns ──────────
+
+    async fn set_thumb(pool: &SqlitePool, photo_id: &str, thumb: &str) {
+        sqlx::query("UPDATE photos SET encrypted_thumb_blob_id = ? WHERE id = ?")
+            .bind(thumb)
+            .bind(photo_id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// The live shape (11,421 / 11,421 rows on 2026-11-30): a phone photo `orig`
+    /// (blob `B`, thumb `T`) was byte-copied to clone blob `C`, and the
+    /// membership copied the ORIGINAL's thumbnail id onto itself. Un-securing
+    /// must delete `C` and keep `T` — before S1 it deleted both, so the photo
+    /// came back to the gallery with no thumbnail.
+    #[tokio::test]
+    async fn removing_a_phone_clone_keeps_the_originals_thumbnail() {
+        let pool = mem_pool().await;
+        insert_photo(&pool, "orig", "u1", Some("B")).await;
+        set_thumb(&pool, "orig", "T").await;
+
+        let plan = clone_destroy_plan(&pool, "u1", "C", Some("C"), Some("T"))
+            .await
+            .unwrap();
+        assert_eq!(plan.blob_ids, vec!["C".to_string()]);
+        assert_eq!(plan.kept_blob_ids, vec!["T".to_string()]);
+    }
+
+    /// A server-side clone `photos` row whose encryption was deduped onto the
+    /// original's blob `E`. Its own thumbnail `T3` and plaintext blob `C` are
+    /// the clone's; `E` is the original's bytes and must survive.
+    #[tokio::test]
+    async fn removing_a_deduped_server_clone_keeps_the_originals_bytes() {
+        let pool = mem_pool().await;
+        insert_photo(&pool, "orig", "u1", Some("E")).await;
+        set_thumb(&pool, "orig", "T2").await;
+        insert_photo(&pool, "C", "u1", Some("E")).await;
+        set_thumb(&pool, "C", "T3").await;
+
+        let plan = clone_destroy_plan(&pool, "u1", "C", None, None)
+            .await
+            .unwrap();
+        assert_eq!(plan.blob_ids, vec!["C".to_string(), "T3".to_string()]);
+        assert_eq!(plan.kept_blob_ids, vec!["E".to_string()]);
+    }
+
+    /// Ownership is per user: another user's photo naming the same id (only a
+    /// bug could produce one) does not make this user's clone undeletable.
+    #[tokio::test]
+    async fn another_users_photo_does_not_pin_a_clone_blob() {
+        let pool = mem_pool().await;
+        insert_photo(&pool, "theirs", "u2", Some("C")).await;
+
+        let plan = clone_destroy_plan(&pool, "u1", "C", Some("C"), None)
+            .await
+            .unwrap();
+        assert_eq!(plan.blob_ids, vec!["C".to_string()]);
+        assert!(plan.kept_blob_ids.is_empty());
     }
 }

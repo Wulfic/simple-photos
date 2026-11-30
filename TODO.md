@@ -1123,8 +1123,10 @@ body empty — "Uncaught exception"); not investigated.
   empties the quarantine only after the owner has looked.
 
 ### Plan — one commit each, in order
-- [ ] **S1 fix(secure): removing from a secure album never deletes the original's bytes or
-  thumbnail.** Extract the destroy-set computation into a pure-ish helper; exclude any blob a
+- [x] **S1 fix(secure): removing from a secure album never deletes the original's bytes or
+  thumbnail.** DONE: `clone_destroy_plan`; unit 666/666 (+3), RED by neutering = 2 fail
+  (`["C","T"]`, `["C","E","T3"]`); E2E test_106 RED on HEAD binary (thumb **404**), green
+  after; test_94 + test_73 green (21 passed). Extract the destroy-set computation into a pure-ish helper; exclude any blob a
   non-clone `photos` row references. RED: unit test with the live shape (gi thumb = original
   thumb) + the dedup'd server-side shape.
 - [ ] **S2 feat(secure): secure albums move photos instead of copying them.** Migr 044
