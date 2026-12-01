@@ -535,6 +535,13 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       timeout), or does the client hide the section on a slow/failed fetch? Measure the
       endpoint's latency + response during an active pass before guessing.
       **Owner 2026-11-26: both Android and web** ⇒ suspect the server side first.
+- [ ] **N9 Secure albums have no sort options.** (owner 2026-11-30) The main gallery / albums
+      offer sort choices; secure album views don't. Check both clients' secure album headers vs
+      the regular album view's sort control; reuse that control, don't add a second one.
+- [ ] **N10 GIFs and videos don't autoplay in secure albums.** (owner 2026-11-30) They autoplay
+      elsewhere (regular viewer/grid). Check which autoplay path the secure viewer/tiles skip —
+      likely because secure media comes from decrypted blob bytes, not the server URL the
+      regular autoplay path expects. Both clients unless measured otherwise.
 - [ ] **N8 Face groupings still weak.** (owner 2026-11-26) Needs a measurement first: on the
       live library, count clusters, singleton rate, and a sample of mis-merges vs. splits
       (memory "8-issue triage": centroid linkage; "#48 face centering"). Decide split-vs-merge
@@ -1220,6 +1227,20 @@ body empty — "Uncaught exception"); not investigated.
   **Rollback is now B only** (moved rows exist): undo runs first, or old image + DB restore.
 - **Owed:** owner checks secure albums on phone + web → purge (per run, `confirm_count` = rows,
   the only unlink; frees 37 GB). Device: N5 (toggle off ⇒ no secure prompt).
+- **Purge 2026-11-30 (owner: "checked, purge all 12").** Pre-purge proof (read-only, box
+  `d568afc`): quarantine holds exactly the 12 runs above (11,362 rows / 38,616,349,561 B, all
+  `secure_clone`); 11,362/11,362 originals on disk at the clone's exact size, each with ≥1
+  `moved` membership; 0 quarantine files missing; 0 ids live again. Blast radius: unlinks the
+  11,362 quarantined clone files + their `quarantined_blobs` rows; nothing in `blobs`/`photos`/
+  `encrypted_gallery_items` changes. **Undo after purge: none for the copies** — recovery is the
+  originals (identical bytes, same client_hash, verified at apply) + DB backup
+  `/root/sp-deploy-backups/s-20261201-004120/`. Method: one run per call, endpoint dry run first
+  (rows/bytes must equal the line above), then `apply` with `confirm_count`.
+  **DONE 2026-12-01 01:02–01:10Z:** 12/12 runs, purged 11,362 / skipped_live 0 / failed 0;
+  each run's endpoint dry run matched exactly before apply. Verified after (read-only):
+  `quarantined_blobs` 0, quarantine files 0; gi 11,421 all `moved`; 11,362/11,362 moved
+  originals + thumbs on disk; photos 17,565 / blobs 54,194 unchanged; health 200; no ERROR.
+  S is closed. Run ids above are now dead (undo returns nothing).
 
 ### S NOT doing (and why)
 - Not replicating moved originals' `photos` rows to a backup (the backup keeps parity with the
