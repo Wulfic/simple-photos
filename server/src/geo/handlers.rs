@@ -431,6 +431,41 @@ pub struct Memory {
     pub first_thumb_path: Option<String>,
 }
 
+/// Memories: the newest 100 (city, country, day) groups with at least 3 photos,
+/// each with a cover thumbnail and the day's most common street address.
+///
+/// D1 (TODO §4f): the cover and address used to be correlated subqueries over
+/// `photos` matching `DATE(p2.taken_at) = DATE(photos.taken_at)` — a function on
+/// the column, so no index applies and every group rescanned the city's photos.
+/// 3.0 s live; this form (the user's geo rows materialized once, groups picked
+/// first, the two lookups over only those rows) is 0.15 s with identical
+/// groups, counts, first ids and addresses. The cover is now deterministic (the
+/// lowest photo id with a thumbnail) — before it was whichever row SQLite met
+/// first.
+const MEMORIES_SQL: &str = "WITH base AS MATERIALIZED ( \
+        SELECT id, geo_city, geo_country, geo_country_code, DATE(taken_at) AS d, \
+               thumb_path, geo_address \
+        FROM photos \
+        WHERE user_id = ?1 AND geo_city IS NOT NULL AND geo_city != '' \
+          AND taken_at IS NOT NULL), \
+     g AS MATERIALIZED ( \
+        SELECT geo_city, geo_country, geo_country_code, d, COUNT(*) AS cnt, MIN(id) AS first_id \
+        FROM base \
+        GROUP BY geo_city, geo_country, d \
+        HAVING cnt >= 3 \
+        ORDER BY d DESC \
+        LIMIT 100) \
+     SELECT g.geo_city, g.geo_country, g.geo_country_code, g.d, g.cnt, g.first_id, \
+            (SELECT b.thumb_path FROM base b \
+             WHERE b.geo_city = g.geo_city AND b.d = g.d AND b.thumb_path IS NOT NULL \
+             ORDER BY b.id LIMIT 1) AS thumb, \
+            (SELECT b.geo_address FROM base b \
+             WHERE b.geo_city = g.geo_city AND b.d = g.d \
+               AND b.geo_address IS NOT NULL AND b.geo_address != '' \
+             GROUP BY b.geo_address ORDER BY COUNT(*) DESC LIMIT 1) AS rep_address \
+     FROM g \
+     ORDER BY g.d DESC";
+
 /// GET /api/geo/memories — auto-generated smart albums from location + date clusters.
 ///
 /// Groups photos that share the same city and were taken on the same date.
@@ -449,28 +484,10 @@ pub async fn list_memories(
         Option<String>,
         Option<String>,
         Option<String>,
-    )> = sqlx::query_as(
-        "SELECT geo_city, geo_country, geo_country_code, DATE(taken_at) as photo_date, \
-                COUNT(*) as cnt, \
-                MIN(id) as first_id, \
-                (SELECT thumb_path FROM photos p2 WHERE p2.user_id = photos.user_id \
-                 AND p2.geo_city = photos.geo_city AND DATE(p2.taken_at) = DATE(photos.taken_at) \
-                 AND p2.thumb_path IS NOT NULL LIMIT 1) as thumb, \
-                (SELECT p3.geo_address FROM photos p3 WHERE p3.user_id = photos.user_id \
-                 AND p3.geo_city = photos.geo_city AND DATE(p3.taken_at) = DATE(photos.taken_at) \
-                 AND p3.geo_address IS NOT NULL AND p3.geo_address != '' \
-                 GROUP BY p3.geo_address ORDER BY COUNT(*) DESC LIMIT 1) as rep_address \
-         FROM photos \
-         WHERE user_id = ?1 AND geo_city IS NOT NULL AND geo_city != '' \
-         AND taken_at IS NOT NULL \
-         GROUP BY geo_city, geo_country, DATE(taken_at) \
-         HAVING cnt >= 3 \
-         ORDER BY photo_date DESC \
-         LIMIT 100",
-    )
-    .bind(&auth.user_id)
-    .fetch_all(&state.read_pool)
-    .await?;
+    )> = sqlx::query_as(MEMORIES_SQL)
+        .bind(&auth.user_id)
+        .fetch_all(&state.read_pool)
+        .await?;
 
     let memories = rows
         .into_iter()
@@ -1061,4 +1078,215 @@ async fn upsert_user_setting(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::str::FromStr;
+
+    /// The pre-D1 query, kept verbatim as the reference the rewrite must match.
+    const MEMORIES_SQL_BEFORE_D1: &str =
+        "SELECT geo_city, geo_country, geo_country_code, DATE(taken_at) as photo_date, \
+                COUNT(*) as cnt, \
+                MIN(id) as first_id, \
+                (SELECT thumb_path FROM photos p2 WHERE p2.user_id = photos.user_id \
+                 AND p2.geo_city = photos.geo_city AND DATE(p2.taken_at) = DATE(photos.taken_at) \
+                 AND p2.thumb_path IS NOT NULL LIMIT 1) as thumb, \
+                (SELECT p3.geo_address FROM photos p3 WHERE p3.user_id = photos.user_id \
+                 AND p3.geo_city = photos.geo_city AND DATE(p3.taken_at) = DATE(photos.taken_at) \
+                 AND p3.geo_address IS NOT NULL AND p3.geo_address != '' \
+                 GROUP BY p3.geo_address ORDER BY COUNT(*) DESC LIMIT 1) as rep_address \
+         FROM photos \
+         WHERE user_id = ?1 AND geo_city IS NOT NULL AND geo_city != '' \
+         AND taken_at IS NOT NULL \
+         GROUP BY geo_city, geo_country, DATE(taken_at) \
+         HAVING cnt >= 3 \
+         ORDER BY photo_date DESC \
+         LIMIT 100";
+
+    type MemoryRow = (
+        String,
+        String,
+        String,
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+
+    async fn memory_pool() -> sqlx::SqlitePool {
+        let opts = sqlx::sqlite::SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .foreign_keys(false);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        pool
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn photo(
+        pool: &sqlx::SqlitePool,
+        id: &str,
+        user: &str,
+        taken_at: &str,
+        city: &str,
+        thumb: Option<&str>,
+        address: Option<&str>,
+    ) {
+        sqlx::query(
+            "INSERT INTO photos (id, user_id, filename, mime_type, created_at, taken_at, \
+                                 geo_city, geo_country, geo_country_code, thumb_path, geo_address) \
+             VALUES (?, ?, ?, 'image/jpeg', '2026-01-01T00:00:00Z', ?, ?, 'Canada', 'CA', ?, ?)",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(format!("{id}.jpg"))
+        .bind(taken_at)
+        .bind(city)
+        .bind(thumb)
+        .bind(address)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// D1: the rewrite returns the same memories as the old query — groups,
+    /// counts, first ids, addresses — and a deterministic cover.
+    #[tokio::test]
+    async fn memories_rewrite_matches_the_old_query() {
+        let pool = memory_pool().await;
+        let u = "u1";
+        // Toronto, Mar 12: 4 photos, address "A" x2 beats "B" x1; thumbs on p3 and p2.
+        photo(
+            &pool,
+            "p1",
+            u,
+            "2026-03-12T10:00:00Z",
+            "Toronto",
+            None,
+            Some("A"),
+        )
+        .await;
+        photo(
+            &pool,
+            "p2",
+            u,
+            "2026-03-12T11:00:00Z",
+            "Toronto",
+            Some("t2"),
+            Some("A"),
+        )
+        .await;
+        photo(
+            &pool,
+            "p3",
+            u,
+            "2026-03-12T12:00:00Z",
+            "Toronto",
+            Some("t3"),
+            Some("B"),
+        )
+        .await;
+        photo(
+            &pool,
+            "p4",
+            u,
+            "2026-03-12T13:00:00Z",
+            "Toronto",
+            None,
+            None,
+        )
+        .await;
+        // Ottawa, Mar 13: 3 photos, no address, one thumb.
+        photo(
+            &pool,
+            "q1",
+            u,
+            "2026-03-13T10:00:00Z",
+            "Ottawa",
+            Some("tq"),
+            None,
+        )
+        .await;
+        photo(
+            &pool,
+            "q2",
+            u,
+            "2026-03-13T11:00:00Z",
+            "Ottawa",
+            None,
+            Some(""),
+        )
+        .await;
+        photo(&pool, "q3", u, "2026-03-13T12:00:00Z", "Ottawa", None, None).await;
+        // Montreal: only 2 photos -> not a memory.
+        photo(
+            &pool,
+            "m1",
+            u,
+            "2026-03-14T10:00:00Z",
+            "Montreal",
+            Some("tm"),
+            None,
+        )
+        .await;
+        photo(
+            &pool,
+            "m2",
+            u,
+            "2026-03-14T11:00:00Z",
+            "Montreal",
+            None,
+            None,
+        )
+        .await;
+        // Someone else's Toronto day must not leak in.
+        photo(
+            &pool,
+            "x1",
+            "u2",
+            "2026-03-12T10:00:00Z",
+            "Toronto",
+            Some("tx"),
+            Some("X"),
+        )
+        .await;
+
+        let new: Vec<MemoryRow> = sqlx::query_as(MEMORIES_SQL)
+            .bind(u)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        let old: Vec<MemoryRow> = sqlx::query_as(MEMORIES_SQL_BEFORE_D1)
+            .bind(u)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+
+        let strip_thumb = |rows: &[MemoryRow]| -> Vec<MemoryRow> {
+            rows.iter()
+                .map(|r| {
+                    let mut r = r.clone();
+                    r.6 = None;
+                    r
+                })
+                .collect()
+        };
+        assert_eq!(strip_thumb(&new), strip_thumb(&old));
+        assert_eq!(new.len(), 2, "Montreal (2 photos) is not a memory");
+        assert_eq!(new[0].0, "Ottawa", "newest day first");
+        assert_eq!(new[1].4, 4);
+        assert_eq!(new[1].5.as_deref(), Some("p1"));
+        assert_eq!(new[1].7.as_deref(), Some("A"), "most common address wins");
+        // Deterministic cover: the lowest photo id that has a thumbnail.
+        assert_eq!(new[1].6.as_deref(), Some("t2"));
+        assert_eq!(new[0].6.as_deref(), Some("tq"));
+        assert_eq!(new[0].7, None, "empty addresses are not addresses");
+    }
 }

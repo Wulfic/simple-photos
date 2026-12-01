@@ -311,22 +311,49 @@ pub(crate) async fn fetch_face_clusters(
     pool: &sqlx::SqlitePool,
     user_id: &str,
 ) -> Result<Vec<FaceClusterSummary>, sqlx::Error> {
-    let rep_photo = eligible_representative_sql("fc", "face_detections");
-    let bbox_join = representative_bbox_join("fc", "face_detections", &rep_photo);
+    sqlx::query_as(&face_clusters_sql())
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+}
 
-    let sql = format!(
-        "SELECT fc.id, fc.label, fc.photo_count, \
-                {rep_photo} AS representative, \
+/// The People list query. See [`representatives_cte`] for why the
+/// representative is resolved in a CTE rather than inline.
+fn face_clusters_sql() -> String {
+    let reps = representatives_cte("fc", "face_clusters", "face_detections");
+    let bbox_join = representative_bbox_join("fc", "face_detections");
+    format!(
+        "{reps} \
+         SELECT fc.id, fc.label, fc.photo_count, \
+                r.rep_photo AS representative, \
                 rep.bbox_x AS rep_bbox_x, rep.bbox_y AS rep_bbox_y, \
                 rep.bbox_w AS rep_bbox_w, rep.bbox_h AS rep_bbox_h, \
                 fc.created_at, fc.updated_at \
          FROM face_clusters fc \
+         JOIN reps r ON r.cluster_id = fc.id \
          {bbox_join} \
-         WHERE fc.user_id = ?1 AND fc.photo_count >= 2 \
          ORDER BY fc.photo_count DESC"
-    );
+    )
+}
 
-    sqlx::query_as(&sql).bind(user_id).fetch_all(pool).await
+/// `WITH reps AS MATERIALIZED (...)`: one row per listed cluster (the user's,
+/// `photo_count >= 2`) with its eligible representative photo as `rep_photo`.
+///
+/// D1 (TODO §4f): the representative used to be inlined twice — once in the
+/// SELECT list and once inside the bbox join's correlated subquery, where
+/// SQLite re-evaluated it for EVERY detection row of the cluster. Measured on
+/// the live box (5,185 face clusters, the largest 1,140 photos): 52.6 s on a
+/// snapshot, 10.3 s live, vs 0.39 s with the representative resolved once here,
+/// identical results for all 1,046 listed clusters. `MATERIALIZED` stops the
+/// planner from flattening the CTE back into the inline form.
+fn representatives_cte(cluster_alias: &str, clusters: &str, detections: &str) -> String {
+    let rep_photo = eligible_representative_sql(cluster_alias, detections);
+    format!(
+        "WITH reps AS MATERIALIZED ( \
+            SELECT {cluster_alias}.id AS cluster_id, {rep_photo} AS rep_photo \
+            FROM {clusters} {cluster_alias} \
+            WHERE {cluster_alias}.user_id = ?1 AND {cluster_alias}.photo_count >= 2)"
+    )
 }
 
 /// SQL selecting a cluster's representative photo id, resolved to one the client
@@ -367,12 +394,15 @@ fn eligible_representative_sql(cluster_alias: &str, detections: &str) -> String 
 /// fail to resolve — a fully-secured cluster has no eligible representative, and
 /// a pet row processed before migration 039 has no stored box — and in both cases
 /// the client must get NULLs and fall back to a plain crop, not lose the row.
-fn representative_bbox_join(cluster_alias: &str, detections: &str, rep_photo: &str) -> String {
+///
+/// Reads the representative from `r.rep_photo` (the [`representatives_cte`]
+/// row joined as `r`) and never re-derives it; see that function for the cost.
+fn representative_bbox_join(cluster_alias: &str, detections: &str) -> String {
     format!(
         "LEFT JOIN {detections} rep ON rep.id = (\
              SELECT d2.id FROM {detections} d2 \
              WHERE d2.cluster_id = {cluster_alias}.id \
-               AND d2.photo_id = {rep_photo} \
+               AND d2.photo_id = r.rep_photo \
              ORDER BY d2.confidence DESC LIMIT 1)"
     )
 }
@@ -823,24 +853,30 @@ pub(crate) async fn fetch_pet_clusters(
     pool: &sqlx::SqlitePool,
     user_id: &str,
 ) -> Result<Vec<PetClusterSummary>, sqlx::Error> {
-    let rep_photo = eligible_representative_sql("pc", "pet_detections");
-    let bbox_join = representative_bbox_join("pc", "pet_detections", &rep_photo);
+    sqlx::query_as(&pet_clusters_sql())
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+}
 
-    // Smart-album rule: require at least 2 distinct photos before surfacing a
-    // pet card. Same rationale as faces — a single lone detection is noise.
-    let sql = format!(
-        "SELECT pc.id, pc.label, pc.species, pc.photo_count, \
-                {rep_photo} AS representative, \
+/// The Pets list query. Smart-album rule (in [`representatives_cte`]): at
+/// least 2 distinct photos before surfacing a pet card — same rationale as
+/// faces, a single lone detection is noise.
+fn pet_clusters_sql() -> String {
+    let reps = representatives_cte("pc", "pet_clusters", "pet_detections");
+    let bbox_join = representative_bbox_join("pc", "pet_detections");
+    format!(
+        "{reps} \
+         SELECT pc.id, pc.label, pc.species, pc.photo_count, \
+                r.rep_photo AS representative, \
                 rep.bbox_x AS rep_bbox_x, rep.bbox_y AS rep_bbox_y, \
                 rep.bbox_w AS rep_bbox_w, rep.bbox_h AS rep_bbox_h, \
                 pc.created_at, pc.updated_at \
          FROM pet_clusters pc \
+         JOIN reps r ON r.cluster_id = pc.id \
          {bbox_join} \
-         WHERE pc.user_id = ?1 AND pc.photo_count >= 2 \
          ORDER BY pc.photo_count DESC, pc.species ASC"
-    );
-
-    sqlx::query_as(&sql).bind(user_id).fetch_all(pool).await
+    )
 }
 
 /// GET /api/ai/pets/:cluster_id/photos — list photos in a pet cluster.
@@ -1464,6 +1500,29 @@ mod tests {
             assert!(
                 !body.contains("state.pool"),
                 "{name} reads through the write pool (state.pool) — it starves during processing (N7)"
+            );
+        }
+    }
+
+    /// D1 guard: the eligible-representative derivation (three secure-gallery
+    /// arms per branch, two branches) must appear exactly ONCE per list query.
+    /// Inlining it a second time inside the bbox join is what made `/ai/faces`
+    /// take 10 s live — it is evaluated per detection row there.
+    #[test]
+    fn cluster_list_queries_resolve_the_representative_once() {
+        for (name, sql) in [("faces", face_clusters_sql()), ("pets", pet_clusters_sql())] {
+            assert_eq!(
+                sql.matches("encrypted_gallery_items").count(),
+                6,
+                "{name}: representative derivation must appear exactly once (3 arms x 2 branches)"
+            );
+            assert!(
+                sql.contains("AS MATERIALIZED"),
+                "{name}: CTE must stay materialized"
+            );
+            assert!(
+                sql.contains("d2.photo_id = r.rep_photo"),
+                "{name}: bbox join must read the CTE"
             );
         }
     }
