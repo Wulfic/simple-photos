@@ -1717,7 +1717,7 @@ N3f has its own undo (quarantine) — designed with it.
       cache. **Known gap:** web Search tiles only have a server id, and phone-uploaded rows have no
       server-side file (F9) — still frames there until search results carry the blob id.
 - [x] **D:** D1 server `5d3e126`; D2 clients paint the last lists first (Android: `filesDir/discover_cache.json`, web: memory only); both wiped on logout.
-- [ ] **Deploy** (backup + rollback written first; migr 048 = DB snapshot is the rollback).
+- [x] **Deploy** (backup + rollback written first; migr 048 = DB snapshot is the rollback).
       Owner OK'd "deploy when green" 2026-12-01. Box `0dbc2ff` (migr 47; 11,479 secure rows, 11,389
       distinct photos ⇒ expect 11,389 library rows) → `dev` `d280102`, `deploy-fresh.ps1 -NoWipe
       -SkipAssets` (server + web + APK). **Backup** `/root/sp-deploy-backups/l1-20261201-195910/` =
@@ -1731,6 +1731,11 @@ N3f has its own undo (quarantine) — designed with it.
       NEVER start the 0dbc2ff image on the 048 DB (it would not know `kind`; L1 invariant breaks).
       **Verify:** HEAD, image Created ≈ now, health, restarts 0, migr 48, `kind='library'` = 1 row,
       library items = distinct secured photos, served APK sha = local, ERROR census.
+      **DEPLOYED 2026-12-01 20:03Z** box `cb5f613`. Verified: HEAD clean, image created 20:03:12Z,
+      restarts 0, health 200, secure list 401 unauth (routed), migr 48, 1 library gallery, library
+      items 11,389 = distinct secured photos, 0 secured photos without a library row, album rows
+      unchanged (11,479), served APK `a438234c…` = local build, ERROR census empty.
+      **Still owed (owner, device):** L3 Secure screen + G grid GIFs on the new APK.
 
 ### NOT doing (and why)
 - No change to secure trash/delete semantics beyond what L needs (409-on-secured stays).
