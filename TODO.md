@@ -1151,7 +1151,49 @@ body empty — "Uncaught exception"); not investigated.
 - [ ] **S6 deploy** (backup + rollback written first) → dry-run on live → quote counts to the
   owner → apply → verify both clients show the secure albums → purge after owner OK.
 
+### S progress (2026-11-30/12-01)
+- [x] **S2+S3+S4 land as ONE commit** (S2 alone left the backup E2E red; never commit red).
+  - Migr 044 had to REBUILD `encrypted_gallery_items`: `blob_id REFERENCES blobs(id) ON DELETE
+    CASCADE` made a moved row (blob_id = photo id) an FK violation, and pinning blob_id to the
+    original's blob instead would let a blob delete cascade the photo out of the album. Rebuild
+    verified with python sqlite3 against 001..043: every index/trigger identical, rows kept.
+  - Trigger user-exists clause: the cascade test passed WITHOUT it (SQLite cascades galleries
+    before photos on this schema) — so a direct test (`the_trigger_stands_aside_once_the_owner_is_gone`)
+    was added and went RED without the clause.
+  - Adopt response returned `donor.blob_id` (a photo id) — caught by test_106; both paths now
+    return the published id via `published_blob_id_of`.
+  - S3: backup receiver's `gallery-placeholder` row under a real blob id made the backup claim the
+    blob, so the primary never sent it (test_06 404). Placeholder removed (FK gone);
+    `storage_mode` travels both ways (`normalize_storage_mode`: absent ⇒ clone, unknown ⇒ moved).
+  - S4: web `secureCacheEntry` (pure, RED-checked: 2 fail without the moved branch). Android:
+    no change — OkHttp interceptor adds `X-Gallery-Token` to every request once unlocked.
+  - Stale clone-design asserts rewritten to the move contract: test_94 ×3, test_73 ×1,
+    test_10 ×2 (now prove encryption by decrypting), test_25 ×4 (+ F13 token fix).
+- [x] **S5** `maintenance/secure_reclaim.rs` + migr 045, reusing F1's quarantine (`quarantined_blobs`,
+  reason `secure_clone`). Unit: classify ×16 cases, dry run, confirm refusals, apply, undo exact,
+  short/missing original kept, backup-mode refusal, purge refuses non-secure runs.
+
+### S6 deploy plan (written before the deploy)
+- Backup (inside CT132): keyed `sqlcipher_export` of the live DB + integrity + counts incl.
+  `encrypted_gallery_items` by storage_mode, APK, web-dist.tgz, SHA256SUMS; tag the running image
+  `simple-photos-server:rollback-e6e111f`. Deploy `deploy-fresh.ps1 -NoWipe -SkipAssets`.
+- Verify: box HEAD, migr 45, gi rows 11,421 all `clone`, trigger present, health 200, secure feed
+  unchanged (spot: published ids = clone ids), reclaim DRY RUN only → expect 11,362 candidates.
+- **Rollback A (while `SELECT COUNT(*) FROM encrypted_gallery_items WHERE storage_mode='moved'` = 0):**
+  image `rollback-e6e111f` + `git reset --hard e6e111f`; schema 044/045 may stay (old binary never
+  reads them; `set_ignore_missing`). **Rollback B (any moved row exists):** an old binary's removal
+  deletes the original's files/blobs BEFORE the trigger stops its photos DELETE ⇒ old image + restore
+  the keyed DB backup (secure adds made after the deploy revert to un-secured; uploads after the
+  deploy lose their rows). Never run the old binary against moved rows.
+- **Reclaim apply** only after: owner OK on the dry-run counts, and a second keyed DB backup.
+  Undo = `POST /api/admin/maintenance/secure-clones/undo {run_id, apply:true}` until purge.
+  Purge (the only unlink, 36.9 GB) only after the owner has looked at both clients.
+
 ### S NOT doing (and why)
+- Not replicating moved originals' `photos` rows to a backup (the backup keeps parity with the
+  clone era: membership + encrypted blob/thumb, no photo row). → F14.
+- Not fixing `backup_list_blobs` hiding secure blobs from the primary's delta (they are re-sent
+  each sync; pre-existing for clones). → F15.
 - Not changing secure **encryption** (phone blobs are already client-encrypted; the clone was
   a byte copy, so moving changes no confidentiality property).
 - Not N3 (slow secure scrolling) inside S — measured separately after S, since S changes the

@@ -193,7 +193,7 @@ pub enum Verdict {
 }
 
 /// `storage_path` as a path that stays inside the root, or `None`.
-fn safe_relative(storage_path: &str) -> Option<PathBuf> {
+pub(crate) fn safe_relative(storage_path: &str) -> Option<PathBuf> {
     if storage_path.is_empty() {
         return None;
     }
@@ -279,7 +279,7 @@ pub struct SweepReport {
     pub sample: Vec<String>,
 }
 
-async fn refuse_on_backup_mode(pool: &sqlx::SqlitePool) -> Result<(), AppError> {
+pub(crate) async fn refuse_on_backup_mode(pool: &sqlx::SqlitePool) -> Result<(), AppError> {
     let mode: Option<String> =
         sqlx::query_scalar("SELECT value FROM server_settings WHERE key = 'backup_mode'")
             .fetch_optional(pool)
@@ -474,7 +474,8 @@ enum QuarantineOutcome {
     BecameReferenced,
 }
 
-const BLOB_COLUMNS: &str = "id, user_id, blob_type, size_bytes, client_hash, upload_time, \
+pub(crate) const BLOB_COLUMNS: &str =
+    "id, user_id, blob_type, size_bytes, client_hash, upload_time, \
                             storage_path, content_hash, blob_format";
 
 async fn quarantine_one(
@@ -550,7 +551,7 @@ async fn quarantine_one(
 
 /// Move a quarantined row back into `blobs`. Refuses to overwrite a live row,
 /// and then keeps the quarantine record: it is the only thing naming the file.
-async fn unquarantine_row(pool: &sqlx::SqlitePool, id: &str) -> Result<(), AppError> {
+pub(crate) async fn unquarantine_row(pool: &sqlx::SqlitePool, id: &str) -> Result<(), AppError> {
     let mut tx = crate::db::begin_write(pool).await?;
     let inserted = sqlx::query(&format!(
         "INSERT INTO blobs ({BLOB_COLUMNS}) SELECT {BLOB_COLUMNS} FROM quarantined_blobs \
@@ -574,7 +575,7 @@ async fn unquarantine_row(pool: &sqlx::SqlitePool, id: &str) -> Result<(), AppEr
     Ok(())
 }
 
-fn parse_run_id(run_id: &str) -> Result<String, AppError> {
+pub(crate) fn parse_run_id(run_id: &str) -> Result<String, AppError> {
     if run_id.trim().is_empty() {
         return Err(AppError::BadRequest("run_id is required".into()));
     }
@@ -584,11 +585,11 @@ fn parse_run_id(run_id: &str) -> Result<String, AppError> {
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct QuarantinedRow {
-    id: String,
-    size_bytes: i64,
-    storage_path: String,
-    quarantine_path: String,
+pub(crate) struct QuarantinedRow {
+    pub(crate) id: String,
+    pub(crate) size_bytes: i64,
+    pub(crate) storage_path: String,
+    pub(crate) quarantine_path: String,
 }
 
 async fn run_rows(pool: &sqlx::SqlitePool, run_id: &str) -> Result<Vec<QuarantinedRow>, AppError> {
@@ -654,7 +655,7 @@ pub async fn restore(
     Ok(report)
 }
 
-async fn restore_one(
+pub(crate) async fn restore_one(
     pool: &sqlx::SqlitePool,
     root: &Path,
     run_id: &str,

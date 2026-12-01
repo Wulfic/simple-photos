@@ -11,6 +11,12 @@ const NON_REFERENCE_COLUMNS: &[(&str, &str)] = &[
     ("shared_album_photos", "ref_type"),
     // JSON of the `blobs` row; its id is `trash_blob_snapshots.blob_id`.
     ("trash_blob_snapshots", "blob_row"),
+    // S5 undo log (migration 045): what a reclaim OVERWROTE. The clone it names
+    // is in quarantine, not live; the old thumb id is the original's, which a
+    // `photos` row already references.
+    ("secure_clone_reclaims", "clone_blob_id"),
+    ("secure_clone_reclaims", "old_encrypted_blob_id"),
+    ("secure_clone_reclaims", "old_encrypted_thumb_blob_id"),
 ];
 
 /// The format CT132's rows actually carry (9-digit fraction + offset).

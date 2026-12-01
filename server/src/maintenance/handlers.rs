@@ -7,6 +7,7 @@ use axum::Json;
 use serde::Deserialize;
 
 use super::orphan_thumbs::{self, PurgeReport, RestoreReport, SweepOptions, SweepReport};
+use super::secure_reclaim;
 use crate::audit::{self, AuditEvent};
 use crate::auth::middleware::AuthUser;
 use crate::error::AppError;
@@ -126,6 +127,113 @@ pub async fn purge_orphan_thumbnails(
                 "purged": report.purged,
                 "bytes": report.bytes,
                 "skipped_live": report.skipped_live,
+                "failed": report.failed,
+            })),
+        )
+        .await;
+    }
+    Ok(Json(report))
+}
+
+/// `POST /api/admin/maintenance/secure-clones` — reclaim legacy secure clones
+/// (TODO.md §4d S5). Dry run unless `apply` + matching `confirm_count`.
+pub async fn reclaim_secure_clones(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<SweepRequest>,
+) -> Result<Json<secure_reclaim::ReclaimReport>, AppError> {
+    require_admin(&state, &auth).await?;
+    let root = (**state.storage_root.load()).clone();
+    let report = secure_reclaim::reclaim(
+        &state.pool,
+        &root,
+        secure_reclaim::ReclaimOptions {
+            apply: req.apply,
+            confirm_count: req.confirm_count,
+            limit: req.limit,
+        },
+    )
+    .await?;
+    if req.apply {
+        audit::log(
+            &state,
+            AuditEvent::AdminAction,
+            Some(&auth.user_id),
+            &headers,
+            Some(serde_json::json!({
+                "action": "secure_clones_reclaim",
+                "run_id": report.run_id,
+                "reclaimed": report.reclaimed,
+                "reclaimed_memberships": report.reclaimed_memberships,
+                "reclaimed_bytes": report.reclaimed_bytes,
+                "failed": report.failed,
+                "remaining": report.remaining,
+            })),
+        )
+        .await;
+    }
+    Ok(Json(report))
+}
+
+/// `POST /api/admin/maintenance/secure-clones/undo`
+pub async fn undo_secure_clones(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<RunRequest>,
+) -> Result<Json<secure_reclaim::UndoReport>, AppError> {
+    require_admin(&state, &auth).await?;
+    let root = (**state.storage_root.load()).clone();
+    let report = secure_reclaim::undo(&state.pool, &root, &req.run_id, req.apply).await?;
+    if req.apply {
+        audit::log(
+            &state,
+            AuditEvent::AdminAction,
+            Some(&auth.user_id),
+            &headers,
+            Some(serde_json::json!({
+                "action": "secure_clones_undo",
+                "run_id": report.run_id,
+                "restored_clones": report.restored_clones,
+                "reverted_memberships": report.reverted_memberships,
+                "conflicts": report.conflicts,
+                "failed": report.failed,
+            })),
+        )
+        .await;
+    }
+    Ok(Json(report))
+}
+
+/// `POST /api/admin/maintenance/secure-clones/purge` — the only unlink.
+pub async fn purge_secure_clones(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<RunRequest>,
+) -> Result<Json<PurgeReport>, AppError> {
+    require_admin(&state, &auth).await?;
+    let root = (**state.storage_root.load()).clone();
+    let report = secure_reclaim::purge(
+        &state.pool,
+        &root,
+        &req.run_id,
+        req.apply,
+        req.confirm_count,
+    )
+    .await?;
+    if req.apply {
+        audit::log(
+            &state,
+            AuditEvent::AdminAction,
+            Some(&auth.user_id),
+            &headers,
+            Some(serde_json::json!({
+                "action": "secure_clones_purge",
+                "run_id": report.run_id,
+                "purged": report.purged,
+                "bytes": report.bytes,
                 "failed": report.failed,
             })),
         )

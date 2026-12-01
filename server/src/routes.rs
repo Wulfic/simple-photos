@@ -232,6 +232,19 @@ fn admin_routes() -> Router<AppState> {
             "/admin/maintenance/orphan-thumbnails/purge",
             post(crate::maintenance::handlers::purge_orphan_thumbnails),
         )
+        // Legacy secure-clone reclaim (TODO.md §4d S5) — dry run unless apply
+        .route(
+            "/admin/maintenance/secure-clones",
+            post(crate::maintenance::handlers::reclaim_secure_clones),
+        )
+        .route(
+            "/admin/maintenance/secure-clones/undo",
+            post(crate::maintenance::handlers::undo_secure_clones),
+        )
+        .route(
+            "/admin/maintenance/secure-clones/purge",
+            post(crate::maintenance::handlers::purge_secure_clones),
+        )
 }
 
 // ── Google Photos / metadata import ──────────────────────────────────

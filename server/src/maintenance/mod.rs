@@ -2,3 +2,4 @@
 
 pub mod handlers;
 pub mod orphan_thumbs;
+pub mod secure_reclaim;
