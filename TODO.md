@@ -550,6 +550,13 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
         choice ⇒ server order (= date desc, unchanged). Comparator shared, not copied.
       - **N9c android:** same menu in `GalleryDetailView`, `sortAlbumItems` over the collapsed
         list, choice persisted like regular albums.
+      **DONE:** N9a `d79d579` (E2E test_105 +1, slice 13/13), N9b `3dc84a0` (vitest 411, tsc 0),
+      N9c `342d035` (JVM 412, lint = baseline). **Deploy plan (written before it):** box `0fae15f` →
+      `342d035`, full (`-NoWipe -SkipAssets`: server + web + APK; carries N10a too). No migration
+      (stays 47), no data change. Backup `n9-<ts>` (keyed DB export + APK + web-dist + rollback tag
+      `rollback-0fae15f`). Rollback: that image + `git reset --hard 0fae15f` + web-dist/APK from the
+      backup. Verify: HEAD, health, migr 47, counts unchanged, secure feed items carry `filename`,
+      0 ERROR.
 - [ ] **N10 GIFs and videos don't autoplay in secure albums.** (owner 2026-11-30) They autoplay
       elsewhere (regular viewer/grid). Check which autoplay path the secure viewer/tiles skip —
       likely because secure media comes from decrypted blob bytes, not the server URL the
