@@ -12,7 +12,10 @@ data class SecureGallery(
     val id: String,
     val name: String,
     @SerializedName("created_at") val createdAt: String,
-    @SerializedName("item_count") val itemCount: Int
+    @SerializedName("item_count") val itemCount: Int,
+    /** The album's first feed item (N3a); null for an empty album or an older server. */
+    @SerializedName("cover_blob_id") val coverBlobId: String? = null,
+    @SerializedName("cover_thumb_blob_id") val coverThumbBlobId: String? = null,
 )
 
 data class SecureGalleryListResponse(

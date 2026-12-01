@@ -146,6 +146,20 @@ class SecureGalleryViewModel @Inject constructor(
     var error by mutableStateOf<String?>(null)
         private set
 
+    /**
+     * Decrypted thumbnails for this unlocked session, in memory only (N3). The
+     * ViewModel is scoped to the secure screen, so leaving it — the only way to
+     * lock — discards them in [onCleared].
+     */
+    private val thumbCache = SecureThumbCache(
+        budgetBytes = minOf(Runtime.getRuntime().maxMemory() / 8, THUMB_CACHE_MAX_BYTES),
+    )
+
+    override fun onCleared() {
+        thumbCache.close()
+        super.onCleared()
+    }
+
     fun unlock(password: String) {
         viewModelScope.launch {
             authLoading = true
@@ -245,12 +259,9 @@ class SecureGalleryViewModel @Inject constructor(
                     secureGalleryRepository.listItems(galleryId, galleryToken)
                 }
                 items = res.items
+                // One line, not one per item: the main album is 11k+ items and
+                // logged every one of them on every open (N3).
                 Log.d(TAG, "Loaded ${items.size} items for gallery $galleryId")
-                for (item in items) {
-                    Log.d(TAG, "  item id=${item.id} blobId=${item.blobId} " +
-                        "thumbBlobId=${item.encryptedThumbBlobId} " +
-                        "w=${item.width} h=${item.height} type=${item.mediaType}")
-                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load items for gallery $galleryId", e)
                 error = "Failed to load items: ${e.message}"
@@ -338,18 +349,19 @@ class SecureGalleryViewModel @Inject constructor(
     }
 
     /**
-     * Fetch a cover thumbnail (most-recent item) for a gallery, for the
-     * album-list preview. Lazy + per-card: each card calls this in a
-     * LaunchedEffect so only visible galleries fetch. Returns the decrypted
-     * thumbnail bytes, or null if the gallery is empty / fetch fails.
+     * The decrypted cover thumbnail of [gallery], for the album-list preview.
+     * The cover ids come with the album list (N3a); this used to fetch the
+     * album's ENTIRE item list per card just to read its first row. Returns
+     * null for an empty album or a failed load.
      */
-    suspend fun fetchGalleryCover(galleryId: String): ByteArray? = withContext(Dispatchers.IO) {
-        try {
-            val res = secureGalleryRepository.listItems(galleryId, galleryToken)
-            val first = res.items.firstOrNull() ?: return@withContext null
-            downloadThumb(first.blobId, first.encryptedThumbBlobId)
+    suspend fun fetchGalleryCover(gallery: SecureGallery): ByteArray? {
+        val coverBlobId = gallery.coverBlobId ?: return null
+        return try {
+            downloadThumb(coverBlobId, gallery.coverThumbBlobId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.w(TAG, "fetchGalleryCover failed for $galleryId", e)
+            Log.w(TAG, "fetchGalleryCover failed for ${gallery.id}", e)
             null
         }
     }
@@ -703,46 +715,62 @@ class SecureGalleryViewModel @Inject constructor(
     }
 
     /**
-     * Download a small encrypted thumbnail for a secure gallery item.
+     * The decrypted thumbnail of a secure item, from the session cache or the
+     * network (N3: shared, limited, kept after its tile leaves — see
+     * [SecureThumbCache]). Throws when no thumbnail can be had; the tile then
+     * shows its "Encrypted" placeholder.
      *
-     * Resolution order:
+     * Resolution order on a miss:
      * 1. If [encryptedThumbBlobId] is provided (from server item metadata),
-     *    download that blob directly — it's a small (~30 KB) thumbnail.
-     * 2. Otherwise fall back to `GET /api/blobs/{blobId}/thumb` which asks
-     *    the server to resolve the thumbnail from the photos table.
-     * 3. Last resort: download the full blob (may be large).
+     *    download that blob directly.
+     * 2. Otherwise `GET /api/blobs/{blobId}/thumb`, which asks the server to
+     *    resolve the thumbnail from the photos table.
+     *
+     * There used to be a third tier — download the FULL blob — reached by any
+     * network blip on tier 1. For a grid tile that meant pulling a whole photo
+     * or video into the heap to draw a 100 dp square, again on every
+     * scroll-back. A thumbnail that cannot be had is a placeholder, not that.
      */
-    suspend fun downloadThumb(blobId: String, encryptedThumbBlobId: String? = null): ByteArray = withContext(Dispatchers.IO) {
-        // 1. Direct thumbnail blob download (most reliable for cloned/Android items)
-        if (encryptedThumbBlobId != null) {
-            Log.d(TAG, "downloadThumb: using encryptedThumbBlobId=$encryptedThumbBlobId for blobId=$blobId")
+    suspend fun downloadThumb(blobId: String, encryptedThumbBlobId: String? = null): ByteArray =
+        thumbCache.getOrLoad(blobId) { loadThumbUncached(blobId, encryptedThumbBlobId) }
+
+    /** The cached thumbnail for [blobId], without loading. */
+    fun peekThumb(blobId: String): ByteArray? = thumbCache.peek(blobId)
+
+    private suspend fun loadThumbUncached(blobId: String, encryptedThumbBlobId: String?): ByteArray =
+        withContext(Dispatchers.IO) {
+            // 1. Direct thumbnail blob download (most reliable for cloned/Android items)
+            if (encryptedThumbBlobId != null) {
+                try {
+                    val thumbBytes = photoRepository.downloadAndDecryptBlob(encryptedThumbBlobId)
+                    decodeThumbEnvelope(thumbBytes)?.let { return@withContext it }
+                    Log.w(TAG, "downloadThumb: thumb $encryptedThumbBlobId decrypted to no image, trying /thumb")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "downloadThumb: direct thumb download failed for $encryptedThumbBlobId, trying /thumb endpoint", e)
+                }
+            }
+
+            // 2. Server-resolved thumbnail endpoint
             try {
-                val thumbBytes = photoRepository.downloadAndDecryptBlob(encryptedThumbBlobId)
-                decodeThumbEnvelope(thumbBytes)?.let { decoded ->
-                    Log.d(TAG, "downloadThumb: direct thumb success, ${decoded.size} bytes")
-                    return@withContext decoded
+                val thumbBytes = photoRepository.downloadAndDecryptThumbBlob(blobId)
+                if (thumbBytes != null) {
+                    decodeThumbEnvelope(thumbBytes)?.let { return@withContext it }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "downloadThumb: direct thumb download failed for $encryptedThumbBlobId, trying /thumb endpoint", e)
+                Log.w(TAG, "downloadThumb: /thumb endpoint failed for $blobId", e)
             }
-        }
 
-        // 2. Server-resolved thumbnail endpoint
-        Log.d(TAG, "downloadThumb: trying /blobs/$blobId/thumb endpoint")
-        try {
-            val thumbBytes = photoRepository.downloadAndDecryptThumbBlob(blobId)
-            if (thumbBytes != null) {
-                decodeThumbEnvelope(thumbBytes)?.let { decoded ->
-                    Log.d(TAG, "downloadThumb: /thumb endpoint success, ${decoded.size} bytes")
-                    return@withContext decoded
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "downloadThumb: /thumb endpoint failed for $blobId", e)
+            Log.w(TAG, "downloadThumb: no thumbnail for $blobId (thumb id $encryptedThumbBlobId)")
+            throw NoThumbnailException(blobId)
         }
-
-        // 3. Fallback: download full blob via streaming (avoids OOM)
-        Log.w(TAG, "downloadThumb: falling back to full blob download for $blobId")
-        downloadAndDecrypt(blobId)
-    }
 }
+
+/** A secure item has no thumbnail the client can fetch; the tile shows its placeholder. */
+class NoThumbnailException(blobId: String) : Exception("no thumbnail available for $blobId")
+
+/** Upper bound for [SecureThumbCache]'s byte budget (an eighth of the heap if smaller). */
+private const val THUMB_CACHE_MAX_BYTES = 64L * 1024 * 1024

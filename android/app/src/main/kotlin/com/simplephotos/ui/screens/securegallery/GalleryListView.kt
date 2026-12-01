@@ -225,8 +225,7 @@ internal fun GalleryListView(
                             Box {
                                 Column(modifier = Modifier.padding(12.dp)) {
                                     GalleryCoverThumbnail(
-                                        galleryId = gallery.id,
-                                        itemCount = gallery.itemCount,
+                                        gallery = gallery,
                                         viewModel = viewModel,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -329,12 +328,13 @@ private fun SmartAlbumCoverThumbnail(
         if (bitmap == null) {
             val data = try {
                 viewModel.downloadThumb(item.blobId, item.encryptedThumbBlobId)
-            } catch (_: Exception) { null }
-            if (data != null) {
-                bitmap = try {
-                    BitmapFactory.decodeByteArray(data, 0, data.size)
-                } catch (_: Exception) { null }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("SecureGallery", "smart-album cover failed for ${item.blobId}", e)
+                null
             }
+            if (data != null) bitmap = decodeThumbBitmap(data)
         }
     }
 
@@ -369,23 +369,18 @@ private fun SmartAlbumCoverThumbnail(
 
 @Composable
 internal fun GalleryCoverThumbnail(
-    galleryId: String,
-    itemCount: Int,
+    gallery: SecureGallery,
     viewModel: SecureGalleryViewModel,
     modifier: Modifier = Modifier.size(48.dp)
 ) {
-    var bitmap by remember(galleryId) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var bitmap by remember(gallery.id, gallery.coverBlobId) { mutableStateOf<android.graphics.Bitmap?>(null) }
 
-    // Fetch the newest item's decrypted thumbnail as the album cover. Lazy:
-    // only galleries actually rendered (and non-empty) trigger a fetch.
-    LaunchedEffect(galleryId, itemCount) {
-        if (itemCount > 0 && bitmap == null) {
-            val data = viewModel.fetchGalleryCover(galleryId)
-            if (data != null) {
-                bitmap = try {
-                    BitmapFactory.decodeByteArray(data, 0, data.size)
-                } catch (_: Exception) { null }
-            }
+    // The newest item's decrypted thumbnail as the album cover; its ids come
+    // with the album list (N3a). Lazy: only rendered, non-empty albums load.
+    LaunchedEffect(gallery.id, gallery.coverBlobId) {
+        if (bitmap == null) {
+            val data = viewModel.fetchGalleryCover(gallery)
+            if (data != null) bitmap = decodeThumbBitmap(data)
         }
     }
 

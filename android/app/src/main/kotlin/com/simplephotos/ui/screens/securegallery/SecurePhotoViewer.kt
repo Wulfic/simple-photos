@@ -392,8 +392,11 @@ private fun SecureBurstThumb(
     LaunchedEffect(item.blobId) {
         try {
             val data = viewModel.downloadThumb(item.blobId, item.encryptedThumbBlobId)
-            bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
-        } catch (_: Exception) {
+            bitmap = decodeThumbBitmap(data)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("SecurePhotoViewer", "burst thumb failed for ${item.blobId}", e)
             bitmap = null
         }
     }

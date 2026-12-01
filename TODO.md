@@ -1315,20 +1315,26 @@ body empty — "Uncaught exception"); not investigated.
   (June loop-wrap void), and **if the re-encode is not strictly smaller, the source GIF IS the
   thumb**. Static image-crate fallback no longer upscales. Unit 695/695 (+6, real ffmpeg); RED on
   the old graph: 43 KB GIF → 1.4 MB thumb.
-- [ ] **N3c fix(web): secure tiles load like regular tiles.** Shared download limiter (6) with
-  in-flight dedup; a finished download is cached even if its tile unmounted; sniff the decrypted
-  thumb (animated ⇒ no full load); full GIFs ≤2 in flight + LRU; no 404 fallback; covers from
-  N3a (drop `SecureAlbumCover` N+1). Vitest for the limiter/dedup/keep-after-unmount.
-- [ ] **N3d fix(android): secure tiles cache, throttle, and never pull a full blob.** Memory
-  LRU (thumb id → downsampled bitmap / GIF bytes) cleared on lock+logout; `Semaphore(6)`;
-  `inSampleSize` decode to tile size; grid tile failure = placeholder + log, no tier-3 full blob;
-  covers from N3a. JVM tests for cache + no-full-blob.
+- [x] **N3c fix(web): secure tiles load like regular tiles.** DONE `0308e73`: FetchQueue(6) +
+  dedup + keep-after-unmount; thumb sniff (`gifSniff.ts`); full GIFs FetchQueue(2) + byte-budget
+  `fullGifCache`; covers from N3a; no 404 fallback; lock forgets secure thumbs + GIFs (lock
+  generation stops in-flight results coming back). Vitest 404/404 (+43); RED by neutering
+  secureMedia = 3 fail. **Browser check owed at N3e.**
+- [x] **N3d fix(android): secure tiles cache, throttle, and never pull a full blob.** DONE:
+  `SecureThumbCache` (decrypted BYTES LRU, ≤ heap/8 or 64 MB, 4 permits — OkHttp already caps 5/host,
+  so the cache leaves one for the viewer; dedup; unstarted loads cancelled when every tile left;
+  started ones cached) owned by the screen-scoped VM, closed in `onCleared` (= lock). Tier-3 full
+  blob removed. Decode moved OFF the main thread (it ran in `LaunchedEffect` = UI thread) with
+  `inSampleSize` ≤ 768 px. Covers from N3a. `loadItems` no longer logs one line per item (11k).
+  JVM 399/399 (+13); RED: no cache-hit ⇒ 4 fail. Lint = baseline (1 NavGraph error, 127 warn).
 - [ ] **N3e deploy** (same backup/rollback as S), then re-measure on the box.
 - [ ] **N3f feat(admin): regenerate oversized GIF thumbs** — dry-run default, old thumb file
   to quarantine + undo log, purge separate; owner OK at apply. Design after N3e (how the server
   re-encrypts a thumb it encrypted: check `server_migrate_encrypt` key source first).
 
 ### N3 NOT doing (and why)
+- Android `HttpLoggingInterceptor` at HEADERS for every request, release builds too — app-wide,
+  not secure-specific; flagged, not changed here.
 - No pagination of the secure feed: 0.5 s server-side; the cost was the N+1 covers + per-tile
   work. Revisit only if re-measure after N3e says otherwise.
 - No plaintext thumbnail persistence (IDB / disk) for secure items — confidentiality.
