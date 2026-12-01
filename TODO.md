@@ -645,6 +645,10 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       `docker tag simple-photos-server:rollback-0504cf3 simple-photos-server:latest` + `git reset
       --hard 0504cf3` + `docker compose up -d --force-recreate`. Verify: HEAD, health 200, APK sha =
       local build, counts unchanged, 0 ERROR.
+      **DEPLOYED 2026-12-01 08:58Z** box `f5b196a` (backup `/root/sp-deploy-backups/n12-20261201-085659/`
+      + script's `20261201-085726/`, image `rollback-0504cf3`). Verified: HEAD clean, health 200, served
+      APK sha256 `de8fce95…` = local build, 0 ERROR/WARN. **Owed on the phone:** install, open Settings,
+      Backup → "Allow"; then the N11 checks above.
 - [ ] **N8 Face groupings still weak.** (owner 2026-11-26) Needs a measurement first: on the
       live library, count clusters, singleton rate, and a sample of mis-merges vs. splits
       (memory "8-issue triage": centroid linkage; "#48 face centering"). Decide split-vs-merge
