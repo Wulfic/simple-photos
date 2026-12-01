@@ -564,6 +564,11 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       thumb leaves taps alone — **which FAILED on `f89dfaa`**: `draggable(enabled = false)` still
       swallowed the tap on the top-right photo (control tap left of the thumb passed). Fixed: the
       drag modifier is attached only while shown/dragging. JVM suite ~5 min now (was ~1.5).
+      **Deploy plan (written before it):** APK only, box `f5b196a` → `dev` HEAD (`-NoWipe -SkipAssets
+      -SkipWebBuild`; server unchanged). Backup first `/root/sp-deploy-backups/n6-<ts>/` = live N12 APK
+      (sha `de8fce95…`) + SHA256SUMS; image tag `rollback-f5b196a`. Rollback: copy that APK back to
+      `/opt/simple-photos/downloads/simple-photos.apk` (= N12 build). Verify: HEAD, health, served APK
+      sha = local, ERROR census with ANSI stripped (expect only the 2 known ladder-probe lines).
 - [ ] **N7 Smart albums don't show up while the server is processing photos.** (owner
       2026-11-26) Check: does the smart-album list endpoint block/skip while the
       conversion/AI/geo queues run (lock contention, a "pipeline busy" gate, an empty result on
