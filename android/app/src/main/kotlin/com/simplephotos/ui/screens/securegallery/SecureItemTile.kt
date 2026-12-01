@@ -51,19 +51,23 @@ internal fun SecureItemTile(
     val crop = rememberSecureTileCrop(item.cropMetadata)
 
     LaunchedEffect(item.blobId) {
+        // Scroll-back to a GIF whose full file is already in the session cache.
+        viewModel.peekFullGif(item.blobId)?.let {
+            gifBytes = it
+            loading = false
+            return@LaunchedEffect
+        }
         // Already in the session cache (scroll-back): no spinner frame.
         loading = viewModel.peekThumb(item.blobId) == null
-        try {
-            val data = viewModel.downloadThumb(item.blobId, item.encryptedThumbBlobId)
-            // Detect GIF by magic bytes (GIF87a / GIF89a)
-            val isGif = data.size > 3 &&
-                data[0] == 0x47.toByte() && data[1] == 0x49.toByte() && data[2] == 0x46.toByte()
-            if (isGif) {
-                gifBytes = data
-            } else {
-                // Off the main thread (N3): this ran in the composition's
-                // coroutine — the UI thread — once per tile while scrolling.
-                bitmap = decodeThumbBitmap(data)
+        val thumb: ByteArray = try {
+            viewModel.downloadThumb(item.blobId, item.encryptedThumbBlobId).also { data ->
+                if (isGifBytes(data)) {
+                    gifBytes = data
+                } else {
+                    // Off the main thread (N3): this ran in the composition's
+                    // coroutine — the UI thread — once per tile while scrolling.
+                    bitmap = decodeThumbBitmap(data)
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e // tile scrolled away — not a failure
@@ -71,8 +75,20 @@ internal fun SecureItemTile(
             android.util.Log.e("SecureItemTile", "Failed to load thumb for blobId=${item.blobId}", e)
             bitmap = null
             gifBytes = null
+            return@LaunchedEffect
         } finally {
             loading = false
+        }
+        // A GIF whose thumbnail is a still (phone uploads store the first
+        // frame as JPEG): the still shows now, the full GIF replaces it (N10).
+        if (needsFullGif(item.mediaType, thumb)) {
+            try {
+                gifBytes = viewModel.downloadFullGif(item.blobId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // tile scrolled away before its turn — not a failure
+            } catch (e: Exception) {
+                android.util.Log.w("SecureItemTile", "Full GIF failed for blobId=${item.blobId}; keeping the still", e)
+            }
         }
     }
 

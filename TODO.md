@@ -550,6 +550,18 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       — cf. memory "Android FGS (Jul 1)" WorkManager DATA_SYNC vs Doze, "Android crash loop":
       FGS lacked `foregroundServiceType`). Also check battery optimisation/"restricted" app state
       on the S21+ before blaming code.
+      **Owner 2026-12-01: grid tiles, both clients.** Measured (code read, 12-01): regular grids on
+      BOTH clients show videos as a still + ▶ badge — no grid video autoplay exists anywhere, so
+      secure video tiles already match (decision: parity, no video-in-grid playback; flag to owner).
+      GIFs: the phone makes a STILL JPEG first-frame thumb for every GIF it uploads
+      (`BackupWorker.kt:494`) — ~1,300 of the 2,702 secure GIFs. Web secure tiles already load the
+      full GIF when the thumb is a still (N3c, deployed). Android secure tiles only ever show the
+      thumb (N3d removed the full-blob tier) ⇒ those GIFs never animate.
+      **N10a fix(android) plan:** `needsFullGif(mediaType, thumbBytes)` (pure, JVM-tested); VM gets
+      a second `SecureThumbCache` for full GIFs (2 in flight, ≤ heap/8 or 96 MB, in memory only,
+      closed in `onCleared` = lock); the tile shows the still, then swaps to the full GIF; a failed
+      full load logs and keeps the still. Wiring test (source read, `SecureRemovalWiringTest`
+      precedent). Ship with the next APK.
 - [ ] **N8 Face groupings still weak.** (owner 2026-11-26) Needs a measurement first: on the
       live library, count clusters, singleton rate, and a sample of mis-merges vs. splits
       (memory "8-issue triage": centroid linkage; "#48 face centering"). Decide split-vs-merge

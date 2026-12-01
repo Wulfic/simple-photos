@@ -155,8 +155,19 @@ class SecureGalleryViewModel @Inject constructor(
         budgetBytes = minOf(Runtime.getRuntime().maxMemory() / 8, THUMB_CACHE_MAX_BYTES),
     )
 
+    /**
+     * Decrypted FULL GIFs for grid tiles whose thumbnail is a still (N10) — same
+     * session-only, in-memory rules as [thumbCache], fewer loads at once
+     * because each is a whole file.
+     */
+    private val fullGifCache = SecureThumbCache(
+        budgetBytes = minOf(Runtime.getRuntime().maxMemory() / 8, FULL_GIF_CACHE_MAX_BYTES),
+        concurrency = FULL_GIF_CONCURRENCY,
+    )
+
     override fun onCleared() {
         thumbCache.close()
+        fullGifCache.close()
         super.onCleared()
     }
 
@@ -736,6 +747,17 @@ class SecureGalleryViewModel @Inject constructor(
 
     /** The cached thumbnail for [blobId], without loading. */
     fun peekThumb(blobId: String): ByteArray? = thumbCache.peek(blobId)
+
+    /**
+     * The decrypted full GIF of a secure item, for a grid tile whose thumbnail
+     * cannot animate (N10). Session cache first; a load whose tile left before
+     * it started is dropped. Throws what the download throws.
+     */
+    suspend fun downloadFullGif(blobId: String): ByteArray =
+        fullGifCache.getOrLoad(blobId) { downloadAndDecrypt(blobId) }
+
+    /** The cached full GIF for [blobId], without loading. */
+    fun peekFullGif(blobId: String): ByteArray? = fullGifCache.peek(blobId)
 
     private suspend fun loadThumbUncached(blobId: String, encryptedThumbBlobId: String?): ByteArray =
         withContext(Dispatchers.IO) {
