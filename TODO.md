@@ -1328,6 +1328,17 @@ body empty — "Uncaught exception"); not investigated.
   `inSampleSize` ≤ 768 px. Covers from N3a. `loadItems` no longer logs one line per item (11k).
   JVM 399/399 (+13); RED: no cache-hit ⇒ 4 fail. Lint = baseline (1 NavGraph error, 127 warn).
 - [ ] **N3e deploy** (same backup/rollback as S), then re-measure on the box.
+  **Plan (written before the deploy, 2026-12-01):** box `d568afc` → `c41659e`+docs. No migration,
+  no data change: N3a adds response fields, N3b only affects NEWLY generated GIF thumbs, N3c/N3d
+  are clients. Backup inside CT132 (`backup_s.sh` shape, dir `n3-<ts>`): keyed `sqlcipher_export`
+  + integrity + counts, APK, web-dist.tgz, SHA256SUMS; tag `simple-photos-server:rollback-d568afc`.
+  Deploy `deploy-fresh.ps1 -NoWipe -SkipAssets` (builds web + APK). Verify: box HEAD, health 200,
+  migr 45 unchanged, counts unchanged, `GET /galleries/secure` has `cover_*` (main album cover =
+  its first feed item), no new ERROR. Re-measure with `n3_timing.ps1`.
+  **Rollback:** `docker tag simple-photos-server:rollback-d568afc simple-photos-server:latest` +
+  `git -C /opt/simple-photos reset --hard d568afc` + compose `up -d --force-recreate --no-build`;
+  web-dist + APK from the backup dir. Safe with `moved` rows: d568afc IS the post-S binary.
+  Never older than d568afc.
 - [ ] **N3f feat(admin): regenerate oversized GIF thumbs** — dry-run default, old thumb file
   to quarantine + undo log, purge separate; owner OK at apply. Design after N3e (how the server
   re-encrypts a thumb it encrypted: check `server_migrate_encrypt` key source first).
