@@ -469,7 +469,7 @@ pub async fn list_memories(
          LIMIT 100",
     )
     .bind(&auth.user_id)
-    .fetch_all(&state.pool)
+    .fetch_all(&state.read_pool)
     .await?;
 
     let memories = rows
@@ -654,7 +654,7 @@ pub async fn list_trips(
          ORDER BY geo_country_code, geo_city, taken_at ASC",
     )
     .bind(&auth.user_id)
-    .fetch_all(&state.pool)
+    .fetch_all(&state.read_pool)
     .await?;
 
     fn parse_date(s: &str) -> Option<chrono::NaiveDate> {
@@ -674,7 +674,7 @@ pub async fn list_trips(
 
     // Exclude the user's home city so everyday local photos don't form "trips"
     // (issue #6). Manual override wins, else the most-photographed city.
-    let home = resolve_home(&state.pool, &auth.user_id).await;
+    let home = resolve_home(&state.read_pool, &auth.user_id).await;
 
     let mut clusters: Vec<Cluster> = Vec::new();
 
@@ -927,8 +927,12 @@ async fn infer_home(pool: &SqlitePool, user_id: &str) -> Option<HomeCity> {
     .bind(user_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    .unwrap_or_else(|e| {
+        // Degrade to "no home" — but say so: without a home every city reads
+        // as away, so trips come out wrong rather than missing.
+        tracing::warn!(user_id, error = %e, "geo: could not infer home city");
+        None
+    });
     row.map(|(city, state, country_code)| HomeCity {
         city,
         state: state.filter(|s| !s.is_empty()),
@@ -1033,7 +1037,10 @@ async fn get_user_setting(pool: &SqlitePool, user_id: &str, key: &str) -> Option
             .bind(key)
             .fetch_optional(pool)
             .await
-            .ok()?;
+            .unwrap_or_else(|e| {
+                tracing::warn!(user_id, key, error = %e, "geo: could not read user setting");
+                None
+            });
     row.map(|(v,)| v)
 }
 

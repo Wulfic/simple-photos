@@ -270,7 +270,8 @@ pub async fn list_face_clusters(
     // Smart-album rule: require at least 2 distinct photos before surfacing a
     // person card. This prevents random faces in group photos / crowds from
     // creating noisy single-photo "People" entries.
-    let clusters = fetch_face_clusters(&state.pool, &auth.user_id).await?;
+    // Read pool: a discover list must not queue behind writers (N7).
+    let clusters = fetch_face_clusters(&state.read_pool, &auth.user_id).await?;
 
     // #48(b): a cluster whose representative could not resolve to an eligible
     // photo hands the client a placeholder tile. That used to be silent — the
@@ -785,7 +786,8 @@ pub async fn list_pet_clusters(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<PetClusterSummary>>, AppError> {
-    let clusters = fetch_pet_clusters(&state.pool, &auth.user_id).await?;
+    // Read pool: a discover list must not queue behind writers (N7).
+    let clusters = fetch_pet_clusters(&state.read_pool, &auth.user_id).await?;
 
     // Same reporting as the face path: a cluster with no renderable
     // representative gives the client a placeholder tile, and silence about that
@@ -1412,5 +1414,57 @@ mod tests {
         assert_eq!(clusters.len(), 1, "the cluster still lists");
         assert_eq!(clusters[0].representative, None);
         assert_eq!(clusters[0].rep_bbox_x, None);
+    }
+
+    /// The body of `fn <name>` in `src`, brace-matched from its first `{`.
+    fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
+        let sig = format!("fn {name}(");
+        let start = src
+            .find(&sig)
+            .unwrap_or_else(|| panic!("`{sig}` not found — the guard would pass vacuously"));
+        let open = start + src[start..].find('{').expect("fn has a body");
+        let mut depth = 0usize;
+        for (i, c) in src[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[open..=open + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unbalanced braces in `fn {name}`");
+    }
+
+    /// N7: the People / Pets / Memories / Trips sections vanished on both
+    /// clients while the server was processing. These lists are pure reads, but
+    /// they went through the WRITE pool, whose connections `begin_write` callers
+    /// hold while queued on SQLite's write lock (up to `busy_timeout`) — so during
+    /// a busy pass they waited out the 15 s acquire timeout and 500'd, while the
+    /// gallery (already on `read_pool`, `721dc8c`) kept working. Reads that a
+    /// client shows as a whole section must never queue behind writers.
+    #[test]
+    fn discover_lists_read_through_the_read_pool() {
+        let ai = include_str!("handlers.rs");
+        let geo = include_str!("../geo/handlers.rs");
+        for (src, name) in [
+            (ai, "list_face_clusters"),
+            (ai, "list_pet_clusters"),
+            (geo, "list_memories"),
+            (geo, "list_trips"),
+        ] {
+            let body = fn_body(src, name);
+            assert!(
+                body.contains("state.read_pool"),
+                "{name} must read through state.read_pool"
+            );
+            assert!(
+                !body.contains("state.pool"),
+                "{name} reads through the write pool (state.pool) — it starves during processing (N7)"
+            );
+        }
     }
 }

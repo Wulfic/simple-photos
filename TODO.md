@@ -578,6 +578,40 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       timeout), or does the client hide the section on a slow/failed fetch? Measure the
       endpoint's latency + response during an active pass before guessing.
       **Owner 2026-11-26: both Android and web** ⇒ suspect the server side first.
+      **Measured 2026-12-01 (code + box, read-only):** "smart albums" that can vanish = the discover
+      sections (People, Pets, Memories, Trips); the basic ones (Recent/Favorites/…) are always pinned.
+      Both clients hide a section when its list is empty AND swallow fetch errors with an EMPTY catch
+      (web `Albums.tsx` ×4, Android `AlbumViewModel.loadDiscoverSections` ×4) — loaded once, never
+      retried, nothing logged. Neither client times out early (Android API client 120 s, web fetch none)
+      ⇒ a vanished section = a server error. Server: all four list handlers (`/ai/faces`, `/ai/pets`,
+      `/geo/memories`, `/geo/trips`) read through the WRITE pool (5 conns live, 15 s acquire timeout),
+      while gallery listing moved to `read_pool` in `721dc8c` ("so gallery reads are never starved by
+      concurrent uploads/backups writing" — `AppState` doc). F8's `begin_write` waits up to
+      `busy_timeout` 10 s for the write lock WHILE HOLDING a write-pool connection (42 call sites) ⇒
+      during processing the write pool can be empty ⇒ these GETs 500 after 15 s while the main grid
+      (read pool) keeps working — matching the selective symptom. Also `infer_home` swallows errors
+      (`.ok().flatten()`) ⇒ trips computed with NO home under contention. Ruled out: cluster wipes (only
+      on explicit admin reprocess). **NOT live-proven** — server idle during measurement; `docker logs`
+      wiped by today's recreates; owner's Loki (CT136) / Prometheus (CT135) unreachable from CT132 and
+      the dev box, alloy DROPPING batches (owner should look).
+      **Plan (mine), one commit each:**
+      - **N7a server:** the four handlers (incl. `resolve_home`) read via `state.read_pool` (all pure
+        SELECTs; read pool is `query_only`); `infer_home`/`manual_home` log their errors. RED: a source
+        guard (the `begin_write_is_the_only_way_to_begin` precedent) that these handlers never touch
+        `state.pool`.
+      - **N7b web:** one tested helper `loadWithRetry(load, delays)` — on failure: diagnosticLogger
+        warn + console.warn (endpoint, error), KEEP the last data, retry at 5 s / 20 s / 60 s. All four
+        loaders use it.
+      - **N7c android:** same shape (`retryWithBackoff`, injectable delay, JVM-tested);
+        `loadDiscoverSections` logs each failure to DiagnosticLogger (→ `client_logs`) and retries.
+      Evidence after deploy: client_logs warns name the endpoint + HTTP code if anything still fails.
+      NOT doing: raising pool sizes / timeouts (hides the starvation, doesn't remove it); caching
+      discover lists server-side; touching the per-cluster photo endpoints (not reported).
+      **N7a DONE** (cargo 713/713, clippy -D warnings clean, fmt clean; guard RED first). E2E over the 6
+      files that hit these endpoints: 73 pass; the reds are IDENTICAL on HEAD (stash-verified) ⇒
+      pre-existing: `test_71` ×8 errors (fixture opens the SQLCipher DB with plain sqlite3 — "file is
+      not a database"), `test_85` trips ×2 + `test_86::test_dated_trips` (trips missing; one fixture trip
+      is labelled today, "Dec 1, 2026" ⇒ suspect a clock-dependent fixture) → follow-up, not N7.
 - [ ] **N9 Secure albums have no sort options.** (owner 2026-11-30) The main gallery / albums
       offer sort choices; secure album views don't. Check both clients' secure album headers vs
       the regular album view's sort control; reuse that control, don't add a second one.
