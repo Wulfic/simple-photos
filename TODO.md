@@ -604,6 +604,8 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       cancellation ⇒ a stop failed every remaining row), N11c `a4a45fc` (+3; lint +1 `BatteryLife`
       warning, left visible — decisions.md). JVM 427/427. **Deploy:** APK only (`-NoWipe -SkipAssets
       -SkipWebBuild`; server code unchanged since `6b5a82c`), backup `n11-<ts>` first (APK copy).
+      **DEPLOYED 2026-12-01 08:41Z** box `0504cf3` (backup `/root/sp-deploy-backups/n11-20261201-083948/`,
+      image `rollback-6b5a82c`); health 200, counts unchanged, 0 ERROR/WARN, APK staged.
       **Owed on the phone:** install; Settings → Backup → "Allow"; then the next big batch's logs
       should show NO "Could not run backup as foreground service" and, if cut, a "Backup pass
       stopped by the system" line with its reason.
