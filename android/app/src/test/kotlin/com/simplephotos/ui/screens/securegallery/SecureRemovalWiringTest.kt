@@ -215,4 +215,27 @@ class SecureRemovalWiringTest {
             vmMember("private fun addItemsTo(").contains("SecureMovePlan.expandBurstSelection("),
         )
     }
+
+    @Test
+    fun `logout deletes the decrypted full-GIF cache (G)`() {
+        // FullGifCache keeps DECRYPTED copies of the account's GIFs on disk. A
+        // logout that forgets it leaves them for the next account to read.
+        val auth = source("com/simplephotos/data/repository/AuthRepository.kt")
+        val start = auth.indexOf("private suspend fun wipeLocalAccount(")
+        assertTrue("wipeLocalAccount must exist", start > 0)
+        val body = auth.substring(start)
+        assertTrue(
+            "wipeLocalAccount must delete FullGifCache.DIR_NAME recursively",
+            body.contains("FullGifCache.DIR_NAME") && body.contains("gifCache.deleteRecursively()"),
+        )
+        assertTrue(
+            "and the Albums tab's cached Discover lists (D2) — this account's names",
+            body.contains("DiscoverCache.FILE_NAME") && body.contains("discover.delete()"),
+        )
+        val cache = source("com/simplephotos/ui/components/FullGifCache.kt")
+        assertTrue(
+            "and the cache must live under that name",
+            cache.contains("File(context.cacheDir, DIR_NAME)"),
+        )
+    }
 }

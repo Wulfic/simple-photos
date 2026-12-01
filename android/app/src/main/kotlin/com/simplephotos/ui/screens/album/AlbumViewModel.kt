@@ -54,6 +54,7 @@ class AlbumViewModel @Inject constructor(
     private val geoRepository: GeoRepository,
     private val secureGalleryRepository: SecureGalleryRepository,
     private val diagnosticRepository: DiagnosticRepository,
+    private val discoverCache: com.simplephotos.data.repository.DiscoverCache,
     val dataStore: DataStore<Preferences>
 ) : ViewModel() {
     val albums = albumRepository.getAllAlbums()
@@ -137,6 +138,8 @@ class AlbumViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            // D2: paint the last Discover lists at once; refresh() replaces them.
+            showCachedDiscover()
             try {
                 val prefs = dataStore.data.first()
                 username = prefs[KEY_USERNAME] ?: ""
@@ -253,15 +256,54 @@ class AlbumViewModel @Inject constructor(
             val diag = diagnosticRepository.createLogger(loggingEnabled)
             try {
                 coroutineScope {
-                    launch { loadSection(diag, "people") { aiRepository.listFaceClusters() }?.let { peopleClusters = it } }
-                    launch { loadSection(diag, "pets") { aiRepository.listPetClusters() }?.let { petClusters = it } }
-                    launch { loadSection(diag, "memories") { geoRepository.listMemories() }?.let { memories = it } }
-                    launch { loadSection(diag, "trips") { geoRepository.listTrips() }?.let { trips = it } }
+                    // Each success is shown AND cached for the next open (D2); a
+                    // failure keeps what is shown — cached or previous (N7).
+                    launch {
+                        loadSection(diag, "people") { aiRepository.listFaceClusters() }?.let { v ->
+                            peopleClusters = v; cacheDiscover { it.copy(people = v) }
+                        }
+                    }
+                    launch {
+                        loadSection(diag, "pets") { aiRepository.listPetClusters() }?.let { v ->
+                            petClusters = v; cacheDiscover { it.copy(pets = v) }
+                        }
+                    }
+                    launch {
+                        loadSection(diag, "memories") { geoRepository.listMemories() }?.let { v ->
+                            memories = v; cacheDiscover { it.copy(memories = v) }
+                        }
+                    }
+                    launch {
+                        loadSection(diag, "trips") { geoRepository.listTrips() }?.let { v ->
+                            trips = v; cacheDiscover { it.copy(trips = v) }
+                        }
+                    }
                 }
             } finally {
                 withContext(NonCancellable) { diag.flush() }
             }
         }
+    }
+
+    /**
+     * Show the cached Discover lists (D2). Only fills sections still empty, so a
+     * network result that landed first is never overwritten by older data.
+     */
+    private suspend fun showCachedDiscover() {
+        val snap = withContext(Dispatchers.IO) { discoverCache.file.read() } ?: return
+        snap.people?.let { if (peopleClusters.isEmpty()) peopleClusters = it }
+        snap.pets?.let { if (petClusters.isEmpty()) petClusters = it }
+        snap.memories?.let { if (memories.isEmpty()) memories = it }
+        snap.trips?.let { if (trips.isEmpty()) trips = it }
+        android.util.Log.d(
+            "AlbumViewModel",
+            "Discover cache shown: people=${snap.people?.size} pets=${snap.pets?.size} " +
+                "memories=${snap.memories?.size} trips=${snap.trips?.size}"
+        )
+    }
+
+    private suspend fun cacheDiscover(change: (com.simplephotos.data.repository.DiscoverSnapshot) -> com.simplephotos.data.repository.DiscoverSnapshot) {
+        withContext(Dispatchers.IO) { discoverCache.file.update(change) }
     }
 
     private suspend fun <T> loadSection(

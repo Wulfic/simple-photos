@@ -552,17 +552,20 @@ private fun MediaTile(
             )
     ) {
         val isGif = photo.mediaType == "gif"
-        val imageModel: Any? = when {
-            // GIFs: prefer local file so Coil's GifDecoder can animate them.
-            // Parse content:// URIs so Coil resolves them via ContentResolver.
-            isGif && photo.localPath != null -> Uri.parse(photo.localPath)
-            // Server-synced GIFs: the thumbnail IS an animated GIF (saved with
-            // .gif extension) — use it so Coil's GifDecoder can animate it.
-            isGif && photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.localPath != null -> Uri.parse(photo.localPath)
-            else -> null
-        }
+        // GIFs animate from whatever source can (G): the local original, an
+        // animated thumbnail, or — for a phone upload whose thumbnail is a still
+        // JPEG — the full GIF, cached once on disk. See GifTileSource.
+        val imageModel: Any? = com.simplephotos.ui.components.rememberGridImageModel(
+            mediaType = photo.mediaType,
+            localPath = photo.localPath,
+            thumbnailPath = photo.thumbnailPath,
+            serverBlobId = photo.serverBlobId,
+            fallback = when {
+                photo.thumbnailPath != null -> File(photo.thumbnailPath)
+                photo.localPath != null -> Uri.parse(photo.localPath)
+                else -> null
+            },
+        )
 
         if (imageModel != null) {
             val density = LocalDensity.current

@@ -165,6 +165,19 @@ class AuthRepository @Inject constructor(
             thumbnailDir.deleteRecursively()
         }
 
+        // 4b. The full-GIF cache (G) holds DECRYPTED copies of this account's
+        // GIFs — same reason the thumbnails above go.
+        val gifCache = File(context.cacheDir, com.simplephotos.ui.components.FullGifCache.DIR_NAME)
+        if (gifCache.exists() && !gifCache.deleteRecursively()) {
+            Log.w(TAG, "could not fully delete ${gifCache.path} on logout")
+        }
+
+        // 4c. The Albums tab's cached Discover lists (D2): this account's names.
+        val discover = File(context.filesDir, DiscoverCache.FILE_NAME)
+        if (discover.exists() && !discover.delete()) {
+            Log.w(TAG, "could not delete ${discover.path} on logout")
+        }
+
         // 5. Clear Coil in-memory bitmap cache
         context.imageLoader.memoryCache?.clear()
 

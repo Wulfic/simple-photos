@@ -73,7 +73,12 @@ data class GridPhotoIds(
     val serverIds: List<String> = emptyList(),
     val viewerIds: List<String> = emptyList(),
     private val serverToLocal: Map<String, String> = emptyMap(),
+    /** Mirrored GIF rows by server id, so the grid can animate them (G). */
+    private val gifs: Map<String, PhotoEntity> = emptyMap(),
 ) {
+    /** The mirrored row for [serverId] when it is a GIF, else null. */
+    fun gifPhoto(serverId: String): PhotoEntity? = gifs[serverId]
+
     /**
      * The id to navigate with when [serverId]'s tile is tapped.
      *
@@ -111,6 +116,10 @@ fun gridPhotoIds(serverIds: List<String>, mirror: List<PhotoEntity>): GridPhotoI
         // cannot exist. The grid still shows the tile.
         viewerIds = serverIds.mapNotNull { serverToLocal[it] },
         serverToLocal = serverToLocal,
+        gifs = mirror.asSequence()
+            .filter { it.mediaType == "gif" }
+            .mapNotNull { photo -> photo.serverPhotoId?.let { it to photo } }
+            .toMap(),
     )
 }
 

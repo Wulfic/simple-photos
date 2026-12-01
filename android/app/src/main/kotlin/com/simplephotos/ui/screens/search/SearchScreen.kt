@@ -173,6 +173,7 @@ fun SearchScreen(
                         result = result,
                         serverBaseUrl = viewModel.serverBaseUrl,
                         localThumbnailPath = localPhoto?.thumbnailPath,
+                        localPhoto = localPhoto,
                         // Hand the viewer the relevance order (#52, E3a). Without
                         // it the pager fell back to the gallery's takenAt DESC,
                         // so the first swipe left the result set.
@@ -225,18 +226,28 @@ private fun SearchResultTile(
     result: SearchResult,
     serverBaseUrl: String,
     localThumbnailPath: String?,
+    // The mirrored row, when there is one: lets a GIF animate (G).
+    localPhoto: com.simplephotos.data.local.entities.PhotoEntity? = null,
     onClick: () -> Unit,
     widthDp: Dp = 100.dp,
     heightDp: Dp = 100.dp
 ) {
     val context = LocalContext.current
 
-    // Prefer local cached thumbnail, fall back to server URL
-    val imageModel: Any? = when {
-        localThumbnailPath != null -> File(localThumbnailPath)
-        serverBaseUrl.isNotEmpty() -> "$serverBaseUrl/api/photos/${result.id}/thumb"
-        else -> null
-    }
+    // Prefer local cached thumbnail, fall back to server URL. A GIF animates
+    // from whatever source can (G) — see GifTileSource.
+    val imageModel: Any? = com.simplephotos.ui.components.rememberGridImageModel(
+        mediaType = localPhoto?.mediaType,
+        localPath = localPhoto?.localPath,
+        thumbnailPath = localThumbnailPath,
+        serverBlobId = localPhoto?.serverBlobId,
+        fallback = when {
+            localThumbnailPath != null -> File(localThumbnailPath)
+            serverBaseUrl.isNotEmpty() -> "$serverBaseUrl/api/photos/${result.id}/thumb"
+            else -> null
+        },
+    )
+    val animates = localPhoto?.mediaType == "gif"
 
     Box(
         modifier = Modifier
@@ -247,7 +258,8 @@ private fun SearchResultTile(
     ) {
         if (imageModel != null) {
             AsyncImage(
-                model = rememberThumbnailRequest(data = imageModel, size = 512),
+                // No size cap for a GIF: the animated decoders need the whole file.
+                model = rememberThumbnailRequest(data = imageModel, size = if (animates) null else 512),
                 contentDescription = result.filename,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop

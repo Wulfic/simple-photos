@@ -237,4 +237,16 @@ class ViewerHandoffTest {
         // i.e. it would look precisely like the bug, with nothing failing.
         assertEquals("viewerPhotoIds", VIEWER_PHOTO_IDS_KEY)
     }
+
+    // ── G: the id grids can animate mirrored GIFs ───────────────────────────
+
+    @Test
+    fun `gifPhoto returns only mirrored GIF rows, by server id`() {
+        val gif = photo("l-gif", serverPhotoId = "s-gif").copy(mediaType = "gif")
+        val still = photo("l-jpg", serverPhotoId = "s-jpg")
+        val grid = gridPhotoIds(listOf("s-gif", "s-jpg", "s-none"), listOf(still, gif))
+        assertEquals("l-gif", grid.gifPhoto("s-gif")?.localId)
+        assertNull("a still is never treated as a GIF", grid.gifPhoto("s-jpg"))
+        assertNull("an unmirrored id has no row", grid.gifPhoto("s-none"))
+    }
 }

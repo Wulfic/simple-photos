@@ -1699,7 +1699,7 @@ N3f has its own undo (quarantine) — designed with it.
       - NOT doing: secure-album rename — no server endpoint and no web UI ever existed; the
         "Rename" in L2's line above was never built on web either. Separate request if wanted.
 - [x] **Q android:** `e92bfab`. measure the selection lag (Robolectric recomposition count / trace) then fix.
-- [ ] **G android:** GIFs animate in every grid (main, albums, smart, secure) + viewer; web
+- [x] **G android:** GIFs animate in every grid (main, albums, smart, secure) + viewer; web
       re-checked grid-by-grid for any grid not using `ThumbnailTile`.
       Measured (code read, session 2): viewer already animates (decodes full bytes). A grid tile
       animates only with a local file or a `.gif` thumb (`saveThumbnailToDisk` names by magic);
@@ -1712,7 +1712,11 @@ N3f has its own undo (quarantine) — designed with it.
         disk), 2 in flight, de-duplicated, byte cap with oldest-first trim, every failure logged;
       - `rememberGridImageModel(photo)` used by Gallery, AlbumDetail, Search, PhotoIds grids;
         Trash keeps its still (it is a recovery list, and its rows have no PhotoEntity).
-- [ ] **D:** measure Pets/Memories/Trips latency → fix the slow handler(s) + client SWR cache.
+      Done (session 2): + web `AlbumTile` (album detail, People/Pets/Memories/Trips grids, picker)
+      uses the existing `useGifAutoplay` when its sniffed thumb is a still. Logout wipes the GIF
+      cache. **Known gap:** web Search tiles only have a server id, and phone-uploaded rows have no
+      server-side file (F9) — still frames there until search results carry the blob id.
+- [x] **D:** D1 server `5d3e126`; D2 clients paint the last lists first (Android: `filesDir/discover_cache.json`, web: memory only); both wiped on logout.
 - [ ] **Deploy** (backup + rollback written first; migr 048 = DB snapshot is the rollback).
 
 ### NOT doing (and why)

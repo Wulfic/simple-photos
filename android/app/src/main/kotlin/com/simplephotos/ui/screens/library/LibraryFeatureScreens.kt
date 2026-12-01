@@ -304,6 +304,15 @@ private fun PhotoIdsGridScaffold(
                         items(photoIds, key = { it }) { id ->
                             val url = if (serverBaseUrl.isNotEmpty())
                                 "$serverBaseUrl/api/photos/$id/thumb" else null
+                            // A mirrored GIF animates from whatever source can (G).
+                            val gif = grid.gifPhoto(id)
+                            val model = com.simplephotos.ui.components.rememberGridImageModel(
+                                mediaType = gif?.mediaType,
+                                localPath = gif?.localPath,
+                                thumbnailPath = gif?.thumbnailPath,
+                                serverBlobId = gif?.serverBlobId,
+                                fallback = url,
+                            )
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -312,9 +321,9 @@ private fun PhotoIdsGridScaffold(
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .clickable { onPhotoClick(grid.viewerIdFor(id), grid.viewerIds) },
                             ) {
-                                if (url != null) {
+                                if (model != null) {
                                     AsyncImage(
-                                        model = rememberThumbnailRequest(data = url),
+                                        model = rememberThumbnailRequest(data = model),
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),

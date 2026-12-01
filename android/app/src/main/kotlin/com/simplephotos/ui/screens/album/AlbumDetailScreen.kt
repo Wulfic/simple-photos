@@ -4,7 +4,6 @@
  */
 package com.simplephotos.ui.screens.album
 
-import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -504,13 +503,18 @@ private fun AddPhotoTile(
             .clickable(onClick = onClick)
     ) {
         val isGif = photo.mediaType == "gif"
-        val imageModel: Any? = when {
-            isGif && photo.localPath != null -> Uri.parse(photo.localPath)
-            isGif && photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.localPath != null -> photo.localPath
-            else -> null
-        }
+        // GIFs animate from whatever source can (G) — see GifTileSource.
+        val imageModel: Any? = com.simplephotos.ui.components.rememberGridImageModel(
+            mediaType = photo.mediaType,
+            localPath = photo.localPath,
+            thumbnailPath = photo.thumbnailPath,
+            serverBlobId = photo.serverBlobId,
+            fallback = when {
+                photo.thumbnailPath != null -> File(photo.thumbnailPath)
+                photo.localPath != null -> photo.localPath
+                else -> null
+            },
+        )
 
         if (imageModel != null) {
             AsyncImage(
@@ -576,13 +580,18 @@ private fun AlbumPhotoTile(
             )
     ) {
         val isGif = photo.mediaType == "gif"
-        val imageModel: Any? = when {
-            isGif && photo.localPath != null -> Uri.parse(photo.localPath)
-            isGif && photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.localPath != null -> photo.localPath
-            else -> null
-        }
+        // GIFs animate from whatever source can (G) — see GifTileSource.
+        val imageModel: Any? = com.simplephotos.ui.components.rememberGridImageModel(
+            mediaType = photo.mediaType,
+            localPath = photo.localPath,
+            thumbnailPath = photo.thumbnailPath,
+            serverBlobId = photo.serverBlobId,
+            fallback = when {
+                photo.thumbnailPath != null -> File(photo.thumbnailPath)
+                photo.localPath != null -> photo.localPath
+                else -> null
+            },
+        )
 
         if (imageModel != null) {
             AsyncImage(
