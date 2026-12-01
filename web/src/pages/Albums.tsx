@@ -13,6 +13,8 @@ import { useLiveQuery } from "dexie-react-hooks";
 import AppHeader from "../components/AppHeader";
 import AppIcon from "../components/AppIcon";
 import { getErrorMessage } from "../utils/formatters";
+import { diagnosticLogger } from "../utils/diagnosticLogger";
+import { loadWithRetry } from "../utils/loadWithRetry";
 import { clusterFaceCropStyle } from "../utils/thumbnailCss";
 import { randomUuid } from "../utils/uuid";
 import { toast } from "../store/toast";
@@ -122,6 +124,15 @@ export default function Albums() {
 
   const albums = useLiveQuery(() => db.albums.orderBy("name").toArray());
 
+  // Lets a retrying section load stop once the page is gone (N7).
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     loadAlbums();
     loadSharedAlbums();
@@ -184,32 +195,40 @@ export default function Albums() {
     );
   }, [albums, encryptedPhotos, secureBlobIds]);
 
-  async function loadPeopleClusters() {
-    try {
-      const data = await api.ai.listFaceClusters();
-      setPeopleClusters(data);
-    } catch { /* AI may not be enabled */ }
+  // N7: the discover sections used to load once inside an empty catch, so a
+  // server busy processing (these lists 500'd) dropped the section with no
+  // trace. Every failure is now reported, what is shown stays, and the load is
+  // retried. A disabled AI/geo feature answers [] — that is not an error.
+  async function loadDiscoverSection<T>(
+    section: string,
+    load: () => Promise<T>,
+    apply: (data: T) => void,
+  ) {
+    const data = await loadWithRetry(load, {
+      isCancelled: () => !mountedRef.current,
+      onError: (err, attempt, willRetry) => {
+        const error = getErrorMessage(err);
+        console.warn(`[Albums] ${section} list failed (attempt ${attempt})`, err);
+        diagnosticLogger.warn("Albums", `${section} list failed`, { attempt, willRetry, error });
+      },
+    });
+    if (data !== undefined && mountedRef.current) apply(data);
   }
 
-  async function loadPetClusters() {
-    try {
-      const data = await api.ai.listPetClusters();
-      setPetClusters(data);
-    } catch { /* AI may not be enabled */ }
+  function loadPeopleClusters() {
+    return loadDiscoverSection("people", () => api.ai.listFaceClusters(), setPeopleClusters);
   }
 
-  async function loadMemories() {
-    try {
-      const data = await api.geo.listMemories();
-      setMemories(data);
-    } catch { /* Geo may not be enabled */ }
+  function loadPetClusters() {
+    return loadDiscoverSection("pets", () => api.ai.listPetClusters(), setPetClusters);
   }
 
-  async function loadTrips() {
-    try {
-      const data = await api.geo.listTrips();
-      setTrips(data);
-    } catch { /* Geo may not be enabled */ }
+  function loadMemories() {
+    return loadDiscoverSection("memories", () => api.geo.listMemories(), setMemories);
+  }
+
+  function loadTrips() {
+    return loadDiscoverSection("trips", () => api.geo.listTrips(), setTrips);
   }
 
   // Load thumbnails for people clusters
