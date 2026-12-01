@@ -517,7 +517,8 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       Check: whether the server-hash lookup (`ServerHashLookup`, `BackupHashLookupWiringTest`)
       runs BEFORE encryption on a fresh mirror; whether a dead session (N1c) can avoid the
       wipe altogether. Measure on a re-login: files encrypted vs files already on server.
-- [ ] **N5 Android biometric prompt for the secure folder even with biometrics disabled.**
+- [x] **N5** DONE `ce8e737` (2026-12-01): gate never read the app toggle; logout cleared the
+      toggle but not the stored account password. Device check owed. Was: **Android biometric prompt for the secure folder even with biometrics disabled.**
       (owner 2026-11-26) Setting off ⇒ secure-folder unlock still prompts for biometrics.
       Check: which pref the secure-unlock path reads vs. which one the settings toggle writes
       (cf. `UnlockSessionTest`, memory "Biometric landscape").
@@ -1071,7 +1072,7 @@ Applied repairs: `…/repair/undo {batch_id}`, or restore the pre-deploy DB back
 - Not fixing test_25's missing gallery token here (F13, separate test-only commit).
 
 ### Follow-ups
-- **F13** test_25 ×4 download secure clones without `x-gallery-token` (stale since B6 `8a1d736`); add the token like `ae95a0f` did for test_10. Test-only.
+- **F13** DONE in `6d16002` (token added while rewriting test_25 to the move contract). Was: test_25 ×4 download secure clones without `x-gallery-token` (stale since B6 `8a1d736`); add the token like `ae95a0f` did for test_10. Test-only.
 - No server-side guess for secure rows whose phone file is gone (same reason as P1).
 - No client-side re-sort of secure items — server order stays the single contract.
 - Not touching the 1 regular 1970 row by hand; the automatic run will take it if linked.
