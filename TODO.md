@@ -1357,6 +1357,12 @@ body empty — "Uncaught exception"); not investigated.
   real ffmpeg + decrypt; RED: no not-smaller guard ⇒ fail); E2E test_108 3/3.
   **Live dry-run mirror (read-only, 2026-12-01):** 1,412 candidates / 5,620 MB of thumbs / 3,564 MB
   of sources, 0 referenced elsewhere, 0 foreign, 1,412/1,412 sources on disk; scan 0.9 s.
+  **N3f deploy plan (written before it):** server only (`-NoWipe -SkipAssets -SkipAndroid
+  -SkipWebBuild`), box `5232824` → `abacf03`+docs. Migr 046 ADDS a table (no data change). Fresh
+  backup `n3f-<ts>` + tag `rollback-5232824`. Rollback: that image + `git reset --hard 5232824`;
+  046 may stay (`set_ignore_missing(true)`, `db.rs:138`; old binary never reads it). Verify: migr 46,
+  counts unchanged, health, 0 ERROR; then the ENDPOINT dry run must equal the mirror (1,412).
+  **Apply waits for the owner** (rewrites 1,412 photo rows' thumb ids; old blobs to quarantine).
 
 ### N3 NOT doing (and why)
 - Android `HttpLoggingInterceptor` at HEADERS for every request, release builds too — app-wide,
