@@ -438,6 +438,24 @@ class GalleryViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Arm the background backups and run one pass now (N11a), both on the
+     * network the user's Wi-Fi-only setting allows. Failures are logged; the
+     * gallery still opens.
+     */
+    fun startBackups(context: android.content.Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val wifiOnly = com.simplephotos.sync.SyncScheduler.readWifiOnly(dataStore)
+            try {
+                com.simplephotos.sync.SyncScheduler.schedule(appContext, wifiOnly)
+                com.simplephotos.sync.SyncScheduler.triggerNow(appContext, wifiOnly, userInitiated = false)
+            } catch (e: Exception) {
+                Log.e("GalleryViewModel", "could not start backups (wifiOnly=$wifiOnly)", e)
+            }
+        }
+    }
+
     fun syncFromServer() {
         if (isSyncing) return
         viewModelScope.launch {

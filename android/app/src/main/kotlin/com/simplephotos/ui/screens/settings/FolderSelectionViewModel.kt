@@ -192,7 +192,9 @@ class FolderSelectionViewModel @Inject constructor(
                 // Scan and trigger backup for newly-enabled folders
                 if (newlyEnabled.isNotEmpty()) {
                     syncRepository.fullScanForBuckets(newlyEnabled.toList())
-                    SyncScheduler.triggerNow(appContext)
+                    // The user just turned these folders on: back them up now on
+                    // any network (N11a — a user-initiated pass ignores Wi-Fi only).
+                    SyncScheduler.triggerNow(appContext, wifiOnly = true, userInitiated = true)
                 }
 
                 originalEnabledBucketIds = enabledBucketIds

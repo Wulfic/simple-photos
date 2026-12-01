@@ -20,6 +20,8 @@ import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_SERVER_URL
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_THUMBNAIL_SIZE
 import com.simplephotos.ui.screens.viewer.KEY_CELLULAR_DATA_SAVER
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_USERNAME
+import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_WIFI_ONLY_BACKUP
+import com.simplephotos.sync.SyncScheduler
 import com.simplephotos.security.SecureGalleryCredential
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -102,6 +104,10 @@ class SettingsViewModel @Inject constructor(
     var cellularDataSaver by mutableStateOf(true)
         private set
 
+    /** N11a — automatic backup waits for Wi-Fi. On by default (what background backup always did). */
+    var wifiOnlyBackup by mutableStateOf(true)
+        private set
+
     init {
         viewModelScope.launch {
             val prefs = dataStore.data.first()
@@ -113,6 +119,7 @@ class SettingsViewModel @Inject constructor(
             // Defaults ON — see KEY_CELLULAR_DATA_SAVER for why the asymmetry
             // favours not spending someone's mobile data by surprise.
             cellularDataSaver = prefs[KEY_CELLULAR_DATA_SAVER] ?: true
+            wifiOnlyBackup = prefs[KEY_WIFI_ONLY_BACKUP] ?: true
 
             // Sync diagnostic logging toggle with server config (best-effort)
             syncDiagnosticsFromServer()
@@ -272,6 +279,24 @@ class SettingsViewModel @Inject constructor(
         cellularDataSaver = next
         viewModelScope.launch {
             dataStore.edit { it[KEY_CELLULAR_DATA_SAVER] = next }
+        }
+    }
+
+    /**
+     * Toggle Wi-Fi-only backup (N11a) and re-arm the schedule so the change
+     * applies to the periodic and new-media backups right away.
+     */
+    fun toggleWifiOnlyBackup() {
+        val next = !wifiOnlyBackup
+        wifiOnlyBackup = next
+        viewModelScope.launch {
+            try {
+                dataStore.edit { it[KEY_WIFI_ONLY_BACKUP] = next }
+                SyncScheduler.schedule(appContext, next)
+            } catch (e: Exception) {
+                android.util.Log.e("SettingsViewModel", "could not apply Wi-Fi-only backup = $next", e)
+                error = "Could not change the backup network setting: ${e.message}"
+            }
         }
     }
 

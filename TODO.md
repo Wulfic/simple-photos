@@ -574,6 +574,32 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       — cf. memory "Android FGS (Jul 1)" WorkManager DATA_SYNC vs Doze, "Android crash loop":
       FGS lacked `foregroundServiceType`). Also check battery optimisation/"restricted" app state
       on the S21+ before blaming code.
+      **Measured 2026-12-01 (read-only keyed attach, phone client logs 11-17..12-01):** background runs
+      DO happen and DO upload — 11-30 had 0 app opens and 6 uploads, all from periodic runs
+      (22:42 found 3/uploaded 3; 12-01 06:39 1/1). Gaps of up to ~13 h with no runs (11-30 09:10→22:42).
+      EVERY background run logs `startForegroundService() not allowed … mAllowStartForeground false`
+      (Android 12+ background-FGS ban) ⇒ runs are cut at ~10 min: 11-26 after the re-login, 9,743 →
+      4,432 → 1,907 → 46 pending over runs killed at 13 / 6 min (they progressed — adoptions commit
+      per row — but the kill is invisible: the loop never checks `isStopped`). A single item needing
+      >10 min (large video) would restart forever. Code: `SyncScheduler.schedule()` is called with the
+      default `wifiOnly = true` and `KEY_WIFI_ONLY_BACKUP` is NEVER WRITTEN (no toggle exists) ⇒
+      background always waits for unmetered + battery-not-low; the app-open `triggerNow` uses ANY
+      network; periodic uses `KEEP` so constraints could never change anyway.
+      **Owner 2026-12-01:** symptom = "big batches stall"; automatic backup must FOLLOW the Wi-Fi-only
+      setting (both background and app-open); manual "Back up now" may use any network.
+      **Plan (mine), one commit each:**
+      - **N11a** Settings "Backup" card: "Wi-Fi only" switch (default on = today). One pure
+        `backupConstraints(wifiOnly, userInitiated)`; periodic + reactive + app-open use the pref,
+        periodic enqueued with `UPDATE` so a toggle takes effect; the explicit folder-save trigger is
+        user-initiated (any network). JVM tests on the pure function + wiring.
+      - **N11b** worker: check `isStopped` between items and log "stopped by the system after X of Y
+        (stopReason)"; the FGS-refused warning carries `ignoringBatteryOptimizations` + standby bucket.
+      - **N11c** Settings "Background backup" row: shows whether battery optimisation is off; button
+        asks for the exemption (`ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`, manifest permission) —
+        Android's documented exemption that lets a background worker start its FGS. Sideloaded APK,
+        so the Play policy on that permission does not apply.
+      NOT doing: UIDT jobs (API 34+, must start while visible — doesn't fit periodic backup);
+      a persistent always-on service.
       **Owner 2026-12-01: grid tiles, both clients.** Measured (code read, 12-01): regular grids on
       BOTH clients show videos as a still + ▶ badge — no grid video autoplay exists anywhere, so
       secure video tiles already match (decision: parity, no video-in-grid playback; flag to owner).

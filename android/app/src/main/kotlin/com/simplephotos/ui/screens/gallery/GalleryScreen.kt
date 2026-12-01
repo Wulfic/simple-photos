@@ -66,7 +66,6 @@ import com.simplephotos.data.repository.AlbumRepository
 import com.simplephotos.data.repository.AuthRepository
 import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.sync.DiagnosticLogger
-import com.simplephotos.sync.SyncScheduler
 import com.simplephotos.ui.components.ActiveTab
 import com.simplephotos.ui.components.AlbumPickerDialog
 import com.simplephotos.ui.components.AppHeader
@@ -149,8 +148,7 @@ fun GalleryScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> -> viewModel.importFromUris(uris, context) }
 
-    LaunchedEffect(Unit) { try { SyncScheduler.schedule(context) } catch (_: Exception) {} }
-    LaunchedEffect(Unit) { viewModel.syncFromServer(); try { SyncScheduler.triggerNow(context) } catch (_: Exception) {} }
+    LaunchedEffect(Unit) { viewModel.syncFromServer(); viewModel.startBackups(context) }
     LaunchedEffect(Unit) { viewModel.sendDiagnosticReport(context) }
 
     Scaffold(

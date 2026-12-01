@@ -299,6 +299,29 @@ fun SettingsScreen(
                 }
             }
 
+            // ── Backup (N11) ─────────────────────────────────────────────
+            SettingsCard(title = "Backup", icon = Icons.Default.CloudUpload) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp)) {
+                        Text("Wi-Fi only")
+                        Text(
+                            if (viewModel.wifiOnlyBackup) "Automatic backup waits for Wi-Fi"
+                            else "Automatic backup also uses mobile data",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = viewModel.wifiOnlyBackup,
+                        onCheckedChange = { viewModel.toggleWifiOnlyBackup() }
+                    )
+                }
+            }
+
             // ── Display ──────────────────────────────────────────────────
             SettingsCard(title = "Display", icon = Icons.Default.GridView) {
                 Text(
