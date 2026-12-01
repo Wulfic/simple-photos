@@ -141,6 +141,16 @@ pub struct SecureGalleryRecord {
     pub name: String,
     pub created_at: String,
     pub item_count: i64,
+    /// The album's cover — its first item in feed order
+    /// ([`crate::gallery::secure::SECURE_ITEM_ORDER`]), published with the same
+    /// expressions as the item feeds so a client can hand these ids straight to
+    /// the blob endpoints. `None` for an empty album. Clients used to fetch each
+    /// album's FULL item list just to read its first row (N3: 6 MB for the main
+    /// album alone, on every open of the secure section).
+    pub cover_blob_id: Option<String>,
+    pub cover_thumb_blob_id: Option<String>,
+    pub cover_media_type: Option<String>,
+    pub cover_crop_metadata: Option<String>,
 }
 
 /// Response body for `GET /api/galleries/secure` — wraps the gallery list.

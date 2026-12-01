@@ -169,3 +169,33 @@ def test_two_albums_share_the_moved_photo_until_the_last_removal(user_client):
     assert photo["photo_id"] in _encrypted_sync_ids(user_client)
     media = user_client.download_blob(photo["blob"])
     assert media.status_code == 200 and media.content == photo["media_bytes"]
+
+
+# ── N3a: the album list carries each album's cover ───────────────────────────
+
+
+def test_the_album_list_names_each_albums_cover(user_client):
+    """Clients used to fetch an album's FULL item list just to draw its cover —
+    6 MB for the live main album, on every open (TODO §4e). The cover now comes
+    with the list, and it must be exactly the album's first tile."""
+    a = _register(user_client, "n3a-a.jpg")
+    b = _register(user_client, "n3a-b.jpg")
+    gid, token, _ = _secure(user_client, "N3a covers", a)
+    user_client.add_secure_gallery_item(gid, b["blob"], token)
+    empty = user_client.create_secure_gallery("N3a empty")["gallery_id"]
+
+    galleries = {g["id"]: g for g in user_client.list_secure_galleries()["galleries"]}
+    first = user_client.list_secure_gallery_items(gid, token)["items"][0]
+    g = galleries[gid]
+    assert g["item_count"] == 2
+    assert g["cover_blob_id"] == first["blob_id"], (g, first)
+    assert g["cover_thumb_blob_id"] == first["encrypted_thumb_blob_id"], (g, first)
+    assert g["cover_media_type"] == "photo"
+    assert "cover_crop_metadata" in g
+
+    e = galleries[empty]
+    assert e["item_count"] == 0
+    assert e["cover_blob_id"] is None and e["cover_thumb_blob_id"] is None
+
+    # Naming the cover hands out ids, never bytes: they stay behind the token.
+    assert user_client.download_blob(g["cover_thumb_blob_id"]).status_code == 401

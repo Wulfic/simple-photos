@@ -449,16 +449,44 @@ pub async fn list_secure_galleries(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<SecureGalleryListResponse>, AppError> {
-    let galleries = sqlx::query_as::<_, SecureGalleryRecord>(
-        "SELECT g.id, g.name, g.created_at, \
-         (SELECT COUNT(*) FROM encrypted_gallery_items WHERE gallery_id = g.id) as item_count \
-         FROM encrypted_galleries g WHERE g.user_id = ? ORDER BY g.created_at DESC",
-    )
-    .bind(&auth.user_id)
-    .fetch_all(&state.pool)
-    .await?;
+    let galleries = sqlx::query_as::<_, SecureGalleryRecord>(&secure_gallery_list_sql())
+        .bind(&auth.user_id)
+        .fetch_all(&state.pool)
+        .await?;
 
     Ok(Json(SecureGalleryListResponse { galleries }))
+}
+
+/// The album list with each album's cover (N3a). One ranked pass over the
+/// user's memberships instead of one full item list per album: the cover is the
+/// row `ROW_NUMBER() = 1` under [`SECURE_ITEM_ORDER`] — the first item of that
+/// album's own feed — and its ids are the feed's own expressions, so a cover and
+/// the album's first tile can never disagree.
+///
+/// Ids only: the bytes behind them stay behind `require_secure_access` and the
+/// unlock token, exactly like the item feeds.
+fn secure_gallery_list_sql() -> String {
+    format!(
+        "WITH ranked AS ( \
+            SELECT gi.gallery_id, \
+                   {SECURE_ITEM_PUBLISHED_BLOB_ID} AS cover_blob_id, \
+                   COALESCE(gi.encrypted_thumb_blob_id, p.encrypted_thumb_blob_id, op.encrypted_thumb_blob_id) AS cover_thumb_blob_id, \
+                   COALESCE(p.media_type, op.media_type) AS cover_media_type, \
+                   gi.crop_metadata AS cover_crop_metadata, \
+                   ROW_NUMBER() OVER (PARTITION BY gi.gallery_id ORDER BY {SECURE_ITEM_ORDER}) AS rn \
+            FROM encrypted_gallery_items gi \
+            JOIN encrypted_galleries og ON og.id = gi.gallery_id AND og.user_id = ?1 \
+            {SECURE_ITEM_CLONE_JOIN} \
+            LEFT JOIN photos op ON op.id = gi.original_blob_id \
+         ) \
+         SELECT g.id, g.name, g.created_at, \
+                (SELECT COUNT(*) FROM encrypted_gallery_items WHERE gallery_id = g.id) AS item_count, \
+                r.cover_blob_id, r.cover_thumb_blob_id, r.cover_media_type, r.cover_crop_metadata \
+         FROM encrypted_galleries g \
+         LEFT JOIN ranked r ON r.gallery_id = g.id AND r.rn = 1 \
+         WHERE g.user_id = ?1 \
+         ORDER BY g.created_at DESC"
+    )
 }
 
 /// POST /api/galleries/secure
@@ -2687,5 +2715,81 @@ mod tests {
             .unwrap();
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].storage_mode, STORAGE_MOVED);
+    }
+    // ── N3a: the album list carries each album's cover ──────────────────────
+
+    async fn insert_dated_photo(pool: &SqlitePool, id: &str, taken_at: &str, media_type: &str) {
+        sqlx::query(
+            "INSERT INTO photos (id, user_id, filename, mime_type, media_type, created_at, taken_at, \
+             encrypted_blob_id, encrypted_thumb_blob_id) \
+             VALUES (?, 'u1', ?, 'image/gif', ?, '2026-08-01T00:00:00Z', ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(format!("{id}.gif"))
+        .bind(media_type)
+        .bind(taken_at)
+        .bind(format!("enc-{id}"))
+        .bind(format!("thumb-{id}"))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn gallery_list(pool: &SqlitePool, user_id: &str) -> Vec<SecureGalleryRecord> {
+        sqlx::query_as::<_, SecureGalleryRecord>(&secure_gallery_list_sql())
+            .bind(user_id)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_album_list_publishes_each_albums_first_feed_item_as_its_cover() {
+        let pool = mem_pool().await;
+        insert_gallery(&pool, "g1", "u1").await;
+        insert_gallery(&pool, "empty", "u1").await;
+        insert_gallery(&pool, "theirs", "u2").await;
+        // Added newest-first on purpose: the cover must follow the photo's date
+        // (the feed order), not insertion or membership order.
+        insert_dated_photo(&pool, "old", "2019-01-01T00:00:00Z", "photo").await;
+        insert_dated_photo(&pool, "new", "2025-06-01T00:00:00Z", "gif").await;
+        insert_member(&pool, "i-new", "g1", "new", STORAGE_MOVED).await;
+        insert_member(&pool, "i-old", "g1", "old", STORAGE_MOVED).await;
+        insert_member(&pool, "i-theirs", "theirs", "old", STORAGE_MOVED).await;
+
+        let list = gallery_list(&pool, "u1").await;
+        assert_eq!(list.len(), 2, "only u1's albums");
+        let g1 = list.iter().find(|g| g.id == "g1").unwrap();
+        assert_eq!(g1.item_count, 2);
+        // A moved row publishes the ORIGINAL's encrypted blob and thumbnail.
+        assert_eq!(g1.cover_blob_id.as_deref(), Some("enc-new"));
+        assert_eq!(g1.cover_thumb_blob_id.as_deref(), Some("thumb-new"));
+        assert_eq!(g1.cover_media_type.as_deref(), Some("gif"));
+        // And it is exactly the album's first tile.
+        assert_eq!(feed_order(&pool, "g1").await[0], "i-new");
+        assert_eq!(published_blob_id(&pool, "i-new").await, "enc-new");
+
+        let empty = list.iter().find(|g| g.id == "empty").unwrap();
+        assert_eq!(empty.item_count, 0);
+        assert!(empty.cover_blob_id.is_none() && empty.cover_thumb_blob_id.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_album_cover_carries_the_items_own_crop_not_the_originals() {
+        let pool = mem_pool().await;
+        insert_gallery(&pool, "g1", "u1").await;
+        insert_dated_photo(&pool, "p", "2025-06-01T00:00:00Z", "photo").await;
+        insert_member(&pool, "i", "g1", "p", STORAGE_MOVED).await;
+        sqlx::query(
+            "UPDATE encrypted_gallery_items SET crop_metadata = '{\"rotate\":90}' WHERE id = 'i'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let list = gallery_list(&pool, "u1").await;
+        assert_eq!(
+            list[0].cover_crop_metadata.as_deref(),
+            Some("{\"rotate\":90}")
+        );
     }
 }
