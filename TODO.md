@@ -1718,6 +1718,19 @@ N3f has its own undo (quarantine) — designed with it.
       server-side file (F9) — still frames there until search results carry the blob id.
 - [x] **D:** D1 server `5d3e126`; D2 clients paint the last lists first (Android: `filesDir/discover_cache.json`, web: memory only); both wiped on logout.
 - [ ] **Deploy** (backup + rollback written first; migr 048 = DB snapshot is the rollback).
+      Owner OK'd "deploy when green" 2026-12-01. Box `0dbc2ff` (migr 47; 11,479 secure rows, 11,389
+      distinct photos ⇒ expect 11,389 library rows) → `dev` `d280102`, `deploy-fresh.ps1 -NoWipe
+      -SkipAssets` (server + web + APK). **Backup** `/root/sp-deploy-backups/l1-20261201-195910/` =
+      keyed `sqlcipher_export` DB (quick_check ok, migr 47, 11,479 items = live) + live APK +
+      `web-dist.tgz` + SHA256SUMS; image `rollback-0dbc2ff`. **Blast radius:** schema 47→48 + 11,389
+      inserted rows; writes after 19:59:10Z are lost by a DB rollback.
+      **Rollback (in order):** `docker compose down` · move `data/db/simple-photos.db*` aside into
+      the backup dir (keep it) · copy the backup `simple-photos.db` into `data/db/` · `docker tag
+      simple-photos-server:rollback-0dbc2ff simple-photos-server:latest` · `git reset --hard 0dbc2ff`
+      · restore `web/dist` from the tgz + the APK · `docker compose up -d --force-recreate`.
+      NEVER start the 0dbc2ff image on the 048 DB (it would not know `kind`; L1 invariant breaks).
+      **Verify:** HEAD, image Created ≈ now, health, restarts 0, migr 48, `kind='library'` = 1 row,
+      library items = distinct secured photos, served APK sha = local, ERROR census.
 
 ### NOT doing (and why)
 - No change to secure trash/delete semantics beyond what L needs (409-on-secured stays).
