@@ -1616,6 +1616,86 @@ N3a adds response fields (old clients ignore them); N3b only affects newly gener
 N3c/N3d are client-only. Rollback = previous image + web bundle + APK (S rollback procedure).
 N3f has its own undo (quarantine) — designed with it.
 
+## 4f. Owner batch 2026-12-01 — secure library redesign + rename + GIFs + discover speed (Tier 2)
+
+### Owner report (2026-12-01, verbatim intent)
+1. **L** Secure section is confusing. Wanted: Google-Photos-Locked-Folder flow — import from the
+   regular gallery/albums INTO "Secure Gallery" (always present), then add from Secure Gallery
+   into custom secure albums.
+2. **L** Secure smart albums can't add selected photos to another secure album.
+3. **L** No trash icon on every secure album tile; open/select the album → Delete there.
+4. **Q** Selecting media in secure albums lags before the item shows selected. (Android)
+5. **G** GIFs autoplay by default everywhere — every grid + viewer, both clients.
+6. **D** Pets/Memories/Trips take 5–10 s to appear on the Albums tab ("no cache, rescans").
+7. **R** Android: renaming a person/pet — Save does nothing, the dialog stays up.
+
+### Owner answers (2026-12-01, session start)
+- Removing from a custom secure album, or deleting the album ⇒ photo **stays in Secure Gallery**.
+  Only "Move out of Secure" returns it to the main gallery.
+- GIFs: **grid + viewer**, everywhere (accepts the extra data).
+- Selection lag + GIF complaints are on **Android**.
+- Phone APK version unknown (may predate the 10:02Z N7/N10 APK) ⇒ D/G need a re-check on the
+  current APK before blaming new code.
+
+### Measured (code read, 2026-12-01)
+- **R:** `rename_*_cluster` → `tagging::rename_cluster_tags` loops per photo with ≥2 autocommit
+  writes each on the write pool (fsync each, queued behind AI writes) ⇒ a large cluster = many
+  seconds to minutes. The dialog closes only in `onDone` AFTER the request and shows no progress ⇒
+  "Save does nothing". Also `ApiService.rename*Cluster` return `Response<Unit>`, which does NOT throw
+  on 4xx/5xx ⇒ a server error is reported as success.
+- **L:** secure state today = "has any `encrypted_gallery_items` row"; "Secure Gallery" is a derived
+  smart album (`secure-smart-all`), hidden when empty. Imports go into a custom album. Removing an
+  item / deleting an album un-secures (unless another album holds it). Multi-album adoption
+  (`add_gallery_item` "Adopted existing clone") already exists; all live rows are `moved`.
+
+### Decisions (mine, 2026-12-01) — recorded in decisions.md
+- **L: a real per-user library gallery** — `encrypted_galleries.kind` = `'album'|'library'`
+  (migr 048), deterministic id `lib-<user_id>` (primary and backup agree; backup upsert can't
+  collide) + unique partial index (one library per user). Invariant: **every secured photo has a
+  library membership**; album memberships are extra rows (existing adoption path).
+  - add to an album ⇒ also ensures the library row (same transaction).
+  - remove from an album / delete an album ⇒ drops album rows only; photo stays secure.
+  - remove from the library ("Move out of Secure") ⇒ removes every membership of that photo.
+  - library can't be deleted/renamed (409); list endpoints always return it (created on demand).
+  - Secure smart albums (Photos/GIFs/Videos/Audio) = filters over the LIBRARY (aggregate feed
+    returns library rows, one per photo). Their "remove" = Move out of Secure.
+  - Rejected: keeping Secure Gallery derived (deleting an album would still un-secure — the
+    opposite of the owner's answer); a separate `secure_photos` table (second source of truth
+    alongside memberships, every gate would need both).
+- **R:** server rewrites tags set-based inside ONE `begin_write` transaction; Android checks
+  `Response.isSuccessful`, shows "Saving…" with Save disabled, closes on success, keeps the dialog
+  open with the error on failure.
+- **D:** measure first (endpoint latency on the box + handler cost). Clients keep the last lists
+  (stale-while-revalidate) so the tab paints instantly — whatever the server fix is.
+
+### Plan — one commit each, in order
+- [ ] **R1 server:** set-based person/pet tag rename in one transaction. RED: E2E/unit — rename a
+      cluster of N photos ⇒ tags correct, other clusters' tags untouched, single tx.
+- [ ] **R2 android:** rename checks the HTTP status; dialog has saving/error states. JVM +
+      Robolectric test: failing response ⇒ dialog stays with error; success ⇒ closes.
+- [ ] **L1 server:** migr 048 (`kind`, unique partial index, backfill library rows for every
+      secured photo — one per canonical original, cloned verbatim from a donor row) + handlers
+      (list/ensure, add-ensures-library, album remove = membership only, library remove =
+      un-secure everywhere, library delete/rename refused, aggregate = library rows) + backup
+      replication carries `kind` (old primary ⇒ default `album`). Migration reverse written and
+      RUN in a test first. E2E: test_06/test_105 additions.
+- [ ] **L2 web:** Secure tab = Secure Gallery tile pinned first (+ Import), smart albums, then
+      albums (+ New). Secure Gallery/smart views: select ⇒ Add to album / Move out of Secure.
+      Album view: Add photos picks FROM Secure Gallery; select ⇒ Remove from album / Add to
+      album; album menu ⇒ Rename / Delete (confirm states count + "photos stay in Secure
+      Gallery"). No per-tile trash icon.
+- [ ] **L3 android:** same shape as L2.
+- [ ] **Q android:** measure the selection lag (Robolectric recomposition count / trace) then fix.
+- [ ] **G android:** GIFs animate in every grid (main, albums, smart, secure) + viewer; web
+      re-checked grid-by-grid for any grid not using `ThumbnailTile`.
+- [ ] **D:** measure Pets/Memories/Trips latency → fix the slow handler(s) + client SWR cache.
+- [ ] **Deploy** (backup + rollback written first; migr 048 = DB snapshot is the rollback).
+
+### NOT doing (and why)
+- No change to secure trash/delete semantics beyond what L needs (409-on-secured stays).
+- No secure-album sharing, no per-album passwords (account gate stays).
+- No BOM bump for Android (separate task, see N12 decision).
+
 ## 5. Verification debt carried from the old todo.md (still open)
 Deploy-side (CT132): A1/#42 badge counts, A2/#38 migration 033 backfill, B2/#40 3-strike
 cap + ETA calibration readout, B3/#46 codec backfill drains to zero, B4/#49 rung backfill.
