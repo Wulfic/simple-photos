@@ -933,13 +933,17 @@ pub struct SetHomeRequest {
 }
 
 /// Infer the home city as the most-photographed `(country_code, city)` pair.
+/// A tie goes to the city photographed most recently (then by name), so the
+/// answer — and which city is excluded from trips — never depends on row order.
 async fn infer_home(pool: &SqlitePool, user_id: &str) -> Option<HomeCity> {
     let row: Option<(String, Option<String>, String)> = sqlx::query_as(
         "SELECT geo_city, geo_state, COALESCE(geo_country_code, '') \
          FROM photos \
          WHERE user_id = ?1 AND geo_city IS NOT NULL AND geo_city != '' \
          GROUP BY geo_country_code, geo_city \
-         ORDER BY COUNT(*) DESC LIMIT 1",
+         ORDER BY COUNT(*) DESC, MAX(COALESCE(taken_at, created_at)) DESC, \
+                  geo_country_code, geo_city \
+         LIMIT 1",
     )
     .bind(user_id)
     .fetch_optional(pool)
@@ -1288,5 +1292,53 @@ mod tests {
         assert_eq!(new[1].6.as_deref(), Some("t2"));
         assert_eq!(new[0].6.as_deref(), Some("tq"));
         assert_eq!(new[0].7, None, "empty addresses are not addresses");
+    }
+
+    /// The inferred home is the most-photographed city. A tie used to be
+    /// whatever row SQLite produced first (group order = alphabetical), so the
+    /// "home" — and with it which city never forms a trip — was arbitrary. A tie
+    /// now goes to the city photographed most recently.
+    #[tokio::test]
+    async fn inferred_home_breaks_a_tie_by_the_most_recent_city() {
+        let pool = memory_pool().await;
+        for (i, t) in ["2024-01-01", "2024-01-02"].iter().enumerate() {
+            photo(
+                &pool,
+                &format!("a{i}"),
+                "u",
+                &format!("{t}T10:00:00Z"),
+                "Aurora",
+                None,
+                None,
+            )
+            .await;
+        }
+        for (i, t) in ["2025-06-01", "2025-06-02"].iter().enumerate() {
+            photo(
+                &pool,
+                &format!("z{i}"),
+                "u",
+                &format!("{t}T10:00:00Z"),
+                "Zurich",
+                None,
+                None,
+            )
+            .await;
+        }
+        let home = infer_home(&pool, "u").await.expect("a home");
+        assert_eq!(home.city, "Zurich");
+
+        // A clear majority still wins regardless of recency.
+        photo(
+            &pool,
+            "a9",
+            "u",
+            "2023-01-01T10:00:00Z",
+            "Aurora",
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(infer_home(&pool, "u").await.expect("a home").city, "Aurora");
     }
 }

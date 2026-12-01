@@ -44,6 +44,7 @@ from helpers import (
     unique_filename,
 )
 from conftest import USER_PASSWORD, SERVER_DIR
+from geo_fixtures import AWAY_HOME, pin_home_away
 
 
 # Skip the whole module when the dataset the geocoder needs is not present;
@@ -94,6 +95,7 @@ def geo_albums_user(primary_admin, primary_server):
     # Opt this user into geocoding (config default is off).
     r = client.geo_update_settings(enabled=True)
     assert r.status_code == 200, r.text
+    pin_home_away(client)
 
     # ── NYC: 6 photos across two consecutive days (3 + 3) ───────────────
     # → one multi-day trip (6 photos, 2 days) AND two same-day memories.
@@ -202,3 +204,23 @@ def test_trip_photos_endpoint_real(geo_albums_user):
     assert returned == set(geo_albums_user["nyc_ids"]), (
         "Trip photos endpoint did not return exactly the NYC uploads"
     )
+
+
+def test_inferred_home_city_never_forms_a_trip(geo_albums_user):
+    """Issue #6: everyday photos at home are not a trip. With no manual home the
+    most-photographed city (NYC: 6 photos vs Tokyo's 5) is inferred as home and
+    drops out of `/api/geo/trips`; pinning a home elsewhere brings it back."""
+    client: APIClient = geo_albums_user["client"]
+    r = client.delete("/api/geo/home")
+    try:
+        assert r.status_code == 200, r.text
+        home = r.json()
+        assert home["source"] == "inferred", home
+        assert home["home"]["country_code"] == "US", home
+        trips = client.get("/api/geo/trips").json()
+        assert [t["country_code"] for t in trips] == ["JP"], trips
+    finally:
+        pin_home_away(client)
+    trips = client.get("/api/geo/trips").json()
+    assert sorted(t["country_code"] for t in trips) == ["JP", "US"], trips
+    assert client.get("/api/geo/home").json()["home"]["city"] == AWAY_HOME["city"]

@@ -41,6 +41,7 @@ from geo_fixtures import (
     EXPECT_TRIP_PHOTO_COUNTS_DATED,
     memory_day,
     photo_bytes,
+    pin_home_away,
     total_photos,
 )
 
@@ -73,6 +74,7 @@ def edgecase_user(primary_admin, primary_server):
     client = APIClient(primary_server.base_url)
     client.login(username, USER_PASSWORD)
     assert client.geo_update_settings(enabled=True).status_code == 200
+    pin_home_away(client)
 
     seq = 0
     for g in GROUPS:

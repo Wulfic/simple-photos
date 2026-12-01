@@ -172,6 +172,20 @@ EXPLICIT_DAYS = frozenset(
 )
 
 
+# A home city NO fixture photographs. Trips exclude the user's home (issue #6),
+# and without a manual home the most-photographed fixture city would be
+# inferred as home and silently vanish from every trip assertion. Pinning an
+# unrelated home keeps these suites about the pipeline; inferred-home behaviour
+# has its own test (test_85::test_inferred_home_city_never_forms_a_trip).
+AWAY_HOME = {"city": "Reykjavik", "country_code": "IS"}
+
+
+def pin_home_away(client) -> None:
+    r = client.put("/api/geo/home", json_data=AWAY_HOME)
+    assert r.status_code == 200, f"could not pin the fixture home: {r.status_code} {r.text}"
+    assert r.json()["source"] == "manual", r.text
+
+
 def total_photos() -> int:
     return sum(g.count for g in GROUPS)
 
