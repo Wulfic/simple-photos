@@ -612,6 +612,17 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       pre-existing: `test_71` ×8 errors (fixture opens the SQLCipher DB with plain sqlite3 — "file is
       not a database"), `test_85` trips ×2 + `test_86::test_dated_trips` (trips missing; one fixture trip
       is labelled today, "Dec 1, 2026" ⇒ suspect a clock-dependent fixture) → follow-up, not N7.
+      **N7b DONE** `46e5b30` (vitest 422/422 +11, tsc 0; wiring RED first). **N7c** Android: shared
+      `data/SectionRetry.kt` (`loadWithRetry`, rethrows cancellation — N11b lesson), `AlbumViewModel`
+      loads the four concurrently, each failure → `diag.warn` (client_logs), flush in `NonCancellable`.
+      **N7 deploy plan (written before it):** FULL (`-NoWipe -SkipAssets`: server + web + APK), box
+      `99dd7e0` → `dev` HEAD. No migration (stays 47), no data change. Backup FIRST
+      `/root/sp-deploy-backups/n7-<ts>/` = live APK (`3c7bc667…`) + `web-dist.tgz` + SHA256SUMS; image
+      tag `rollback-99dd7e0`; the script adds a DB snapshot. **Rollback:** `docker tag
+      simple-photos-server:rollback-99dd7e0 simple-photos-server:latest` + `git reset --hard 99dd7e0` +
+      restore web/dist from the tgz + APK copy + `docker compose up -d --force-recreate`. Verify: HEAD,
+      health, migr 47, restarts 0, APK sha = local, ANSI-stripped ERROR census, and the four discover
+      endpoints answer 200 (401 unauthenticated = routed) — no auth'd calls as the owner.
 - [ ] **N9 Secure albums have no sort options.** (owner 2026-11-30) The main gallery / albums
       offer sort choices; secure album views don't. Check both clients' secure album headers vs
       the regular album view's sort control; reuse that control, don't add a second one.

@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.simplephotos.data.SecureBlobIds
 import com.simplephotos.data.collapseBursts
 import com.simplephotos.data.excludeSecure
+import com.simplephotos.data.loadWithRetry
 import com.simplephotos.data.local.entities.AlbumEntity
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.remote.dto.FaceCluster
@@ -22,13 +23,18 @@ import com.simplephotos.data.remote.dto.SharedAlbumInfo
 import com.simplephotos.data.repository.AiRepository
 import com.simplephotos.data.repository.AlbumRepository
 import com.simplephotos.data.repository.AuthRepository
+import com.simplephotos.data.repository.DiagnosticRepository
 import com.simplephotos.data.repository.GeoRepository
 import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.data.repository.SecureGalleryRepository
 import com.simplephotos.data.repository.SharingRepository
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_USERNAME
+import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_DIAGNOSTIC_LOGGING
+import com.simplephotos.sync.DiagnosticLogger
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,6 +53,7 @@ class AlbumViewModel @Inject constructor(
     private val aiRepository: AiRepository,
     private val geoRepository: GeoRepository,
     private val secureGalleryRepository: SecureGalleryRepository,
+    private val diagnosticRepository: DiagnosticRepository,
     val dataStore: DataStore<Preferences>
 ) : ViewModel() {
     val albums = albumRepository.getAllAlbums()
@@ -236,14 +243,44 @@ class AlbumViewModel @Inject constructor(
         }
     }
 
+    // N7: these used to load once inside empty catches, so a server busy
+    // processing (the lists 500'd) dropped the section with no trace. Each now
+    // retries, keeps what is shown, and reports every failure to client_logs.
+    // The four load concurrently so one section's retries don't hold the rest.
     private fun loadDiscoverSections() {
         viewModelScope.launch {
-            try { peopleClusters = withContext(Dispatchers.IO) { aiRepository.listFaceClusters() } } catch (_: Exception) {}
-            try { petClusters = withContext(Dispatchers.IO) { aiRepository.listPetClusters() } } catch (_: Exception) {}
-            try { memories = withContext(Dispatchers.IO) { geoRepository.listMemories() } } catch (_: Exception) {}
-            try { trips = withContext(Dispatchers.IO) { geoRepository.listTrips() } } catch (_: Exception) {}
+            val loggingEnabled = dataStore.data.first()[KEY_DIAGNOSTIC_LOGGING] ?: false
+            val diag = diagnosticRepository.createLogger(loggingEnabled)
+            try {
+                coroutineScope {
+                    launch { loadSection(diag, "people") { aiRepository.listFaceClusters() }?.let { peopleClusters = it } }
+                    launch { loadSection(diag, "pets") { aiRepository.listPetClusters() }?.let { petClusters = it } }
+                    launch { loadSection(diag, "memories") { geoRepository.listMemories() }?.let { memories = it } }
+                    launch { loadSection(diag, "trips") { geoRepository.listTrips() }?.let { trips = it } }
+                }
+            } finally {
+                withContext(NonCancellable) { diag.flush() }
+            }
         }
     }
+
+    private suspend fun <T> loadSection(
+        diag: DiagnosticLogger,
+        section: String,
+        load: suspend () -> T,
+    ): T? = loadWithRetry(
+        onError = { e, attempt, willRetry ->
+            diag.warn(
+                "AlbumViewModel",
+                "$section list failed",
+                mapOf(
+                    "attempt" to attempt.toString(),
+                    "willRetry" to willRetry.toString(),
+                    "error" to (e.message ?: e.javaClass.simpleName),
+                )
+            )
+        }
+    ) { withContext(Dispatchers.IO) { load() } }
 
     // Suspending, not self-launching: `refresh()` sequences this between the
     // server sync and the per-album count pass, which only works if awaiting it
