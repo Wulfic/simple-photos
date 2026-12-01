@@ -79,9 +79,9 @@ fun NavGraph(startRoute: String? = null) {
     // more than [MAX_BACK_HISTORY] screens above the Gallery and the current
     // screen doesn't own its own Back — otherwise it's disabled and Back pops
     // normally, walking the genuine history one screen at a time.
-    val backStack by navController.currentBackStack.collectAsState()
+    val routeStack by rememberRouteStack(navController)
     val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
-    val capBack = shouldJumpToGalleryOnBack(backStack.map { it.destination.route }, currentRoute)
+    val capBack = shouldJumpToGalleryOnBack(routeStack, currentRoute)
     BackHandler(enabled = capBack) { navController.navigateHome() }
 
     // Shared navbar state (#35) — one HeaderNavigation reused by every album /
