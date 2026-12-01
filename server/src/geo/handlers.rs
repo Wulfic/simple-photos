@@ -8,6 +8,7 @@ use sqlx::SqlitePool;
 
 use crate::auth::middleware::AuthUser;
 use crate::error::AppError;
+use crate::gallery::eligibility::ELIGIBLE_PREDICATE;
 use crate::state::AppState;
 
 // ── Response types ───────────────────────────────────────────────────
@@ -103,30 +104,30 @@ pub async fn get_geo_settings(
         .unwrap_or(false);
 
     let with_loc: (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM photos WHERE user_id = ?1 AND latitude IS NOT NULL")
+        sqlx::query_as(&format!("SELECT COUNT(*) FROM photos p WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND latitude IS NOT NULL"))
             .bind(&auth.user_id)
             .fetch_one(&state.pool)
             .await?;
 
     let without_loc: (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM photos WHERE user_id = ?1 AND latitude IS NULL")
+        sqlx::query_as(&format!("SELECT COUNT(*) FROM photos p WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND latitude IS NULL"))
             .bind(&auth.user_id)
             .fetch_one(&state.pool)
             .await?;
 
-    let countries: (i64,) = sqlx::query_as(
-        "SELECT COUNT(DISTINCT geo_country) FROM photos WHERE user_id = ?1 AND geo_country IS NOT NULL"
-    )
+    let countries: (i64,) = sqlx::query_as(&format!(
+        "SELECT COUNT(DISTINCT geo_country) FROM photos p WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND geo_country IS NOT NULL"
+    ))
     .bind(&auth.user_id)
     .fetch_one(&state.pool)
     .await?;
 
     // `geo_city = ''` is the "attempted but unresolved" sentinel written by
     // the backfill — it must never count as (or render as) a real place.
-    let cities: (i64,) = sqlx::query_as(
-        "SELECT COUNT(DISTINCT geo_city || ',' || geo_country_code) FROM photos \
-         WHERE user_id = ?1 AND geo_city IS NOT NULL AND geo_city != ''",
-    )
+    let cities: (i64,) = sqlx::query_as(&format!(
+        "SELECT COUNT(DISTINCT geo_city || ',' || geo_country_code) FROM photos p \
+         WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND geo_city IS NOT NULL AND geo_city != ''",
+    ))
     .bind(&auth.user_id)
     .fetch_one(&state.pool)
     .await?;
@@ -195,12 +196,12 @@ pub async fn list_locations(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<LocationEntry>>, AppError> {
-    let rows: Vec<(String, Option<String>, String, String, i64)> = sqlx::query_as(
+    let rows: Vec<(String, Option<String>, String, String, i64)> = sqlx::query_as(&format!(
         "SELECT geo_city, geo_state, geo_country, geo_country_code, COUNT(*) as cnt \
-         FROM photos WHERE user_id = ?1 AND geo_city IS NOT NULL AND geo_city != '' \
+         FROM photos p WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND geo_city IS NOT NULL AND geo_city != '' \
          GROUP BY geo_city, geo_state, geo_country, geo_country_code \
          ORDER BY cnt DESC",
-    )
+    ))
     .bind(&auth.user_id)
     .fetch_all(&state.pool)
     .await?;
@@ -232,11 +233,11 @@ pub async fn list_location_photos(
         Option<String>,
         Option<f64>,
         Option<f64>,
-    )> = sqlx::query_as(
+    )> = sqlx::query_as(&format!(
         "SELECT id, filename, thumb_path, taken_at, latitude, longitude \
-         FROM photos WHERE user_id = ?1 AND geo_country_code = ?2 AND geo_city = ?3 \
+         FROM photos p WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND geo_country_code = ?2 AND geo_city = ?3 \
          ORDER BY taken_at DESC",
-    )
+    ))
     .bind(&auth.user_id)
     .bind(&country)
     .bind(&city)
@@ -263,12 +264,12 @@ pub async fn list_countries(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<CountryEntry>>, AppError> {
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(&format!(
         "SELECT geo_country, geo_country_code, COUNT(*) as cnt \
-         FROM photos WHERE user_id = ?1 AND geo_country IS NOT NULL \
+         FROM photos p WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND geo_country IS NOT NULL \
          GROUP BY geo_country, geo_country_code \
          ORDER BY cnt DESC",
-    )
+    ))
     .bind(&auth.user_id)
     .fetch_all(&state.pool)
     .await?;
@@ -297,11 +298,11 @@ pub async fn list_map_photos(
         Option<String>,
         Option<f64>,
         Option<f64>,
-    )> = sqlx::query_as(
+    )> = sqlx::query_as(&format!(
         "SELECT id, filename, thumb_path, taken_at, latitude, longitude \
-         FROM photos WHERE user_id = ?1 AND latitude IS NOT NULL AND longitude IS NOT NULL \
+         FROM photos p WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND latitude IS NOT NULL AND longitude IS NOT NULL \
          ORDER BY taken_at DESC",
-    )
+    ))
     .bind(&auth.user_id)
     .fetch_all(&state.pool)
     .await?;
@@ -328,11 +329,11 @@ pub async fn list_timeline(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<TimelineYearEntry>>, AppError> {
-    let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT photo_year, COUNT(*) FROM photos \
-         WHERE user_id = ?1 AND photo_year IS NOT NULL \
+    let rows: Vec<(i64, i64)> = sqlx::query_as(&format!(
+        "SELECT photo_year, COUNT(*) FROM photos p \
+         WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND photo_year IS NOT NULL \
          GROUP BY photo_year ORDER BY photo_year DESC",
-    )
+    ))
     .bind(&auth.user_id)
     .fetch_all(&state.pool)
     .await?;
@@ -354,11 +355,11 @@ pub async fn list_timeline_year(
     auth: AuthUser,
     Path(year): Path<i64>,
 ) -> Result<Json<Vec<TimelineMonthEntry>>, AppError> {
-    let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
-        "SELECT photo_year, photo_month, COUNT(*) FROM photos \
-         WHERE user_id = ?1 AND photo_year = ?2 AND photo_month IS NOT NULL \
+    let rows: Vec<(i64, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT photo_year, photo_month, COUNT(*) FROM photos p \
+         WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND photo_year = ?2 AND photo_month IS NOT NULL \
          GROUP BY photo_year, photo_month ORDER BY photo_month",
-    )
+    ))
     .bind(&auth.user_id)
     .bind(year)
     .fetch_all(&state.pool)
@@ -389,11 +390,11 @@ pub async fn list_timeline_month_photos(
         Option<String>,
         Option<f64>,
         Option<f64>,
-    )> = sqlx::query_as(
+    )> = sqlx::query_as(&format!(
         "SELECT id, filename, thumb_path, taken_at, latitude, longitude \
-         FROM photos WHERE user_id = ?1 AND photo_year = ?2 AND photo_month = ?3 \
+         FROM photos p WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND photo_year = ?2 AND photo_month = ?3 \
          ORDER BY taken_at DESC",
-    )
+    ))
     .bind(&auth.user_id)
     .bind(year)
     .bind(month)
@@ -442,11 +443,13 @@ pub struct Memory {
 /// groups, counts, first ids and addresses. The cover is now deterministic (the
 /// lowest photo id with a thumbnail) — before it was whichever row SQLite met
 /// first.
-const MEMORIES_SQL: &str = "WITH base AS MATERIALIZED ( \
+fn memories_sql() -> String {
+    format!(
+        "WITH base AS MATERIALIZED ( \
         SELECT id, geo_city, geo_country, geo_country_code, DATE(taken_at) AS d, \
                thumb_path, geo_address \
-        FROM photos \
-        WHERE user_id = ?1 AND geo_city IS NOT NULL AND geo_city != '' \
+        FROM photos p \
+        WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND geo_city IS NOT NULL AND geo_city != '' \
           AND taken_at IS NOT NULL), \
      g AS MATERIALIZED ( \
         SELECT geo_city, geo_country, geo_country_code, d, COUNT(*) AS cnt, MIN(id) AS first_id \
@@ -464,7 +467,9 @@ const MEMORIES_SQL: &str = "WITH base AS MATERIALIZED ( \
                AND b.geo_address IS NOT NULL AND b.geo_address != '' \
              GROUP BY b.geo_address ORDER BY COUNT(*) DESC LIMIT 1) AS rep_address \
      FROM g \
-     ORDER BY g.d DESC";
+     ORDER BY g.d DESC"
+    )
+}
 
 /// GET /api/geo/memories — auto-generated smart albums from location + date clusters.
 ///
@@ -484,7 +489,7 @@ pub async fn list_memories(
         Option<String>,
         Option<String>,
         Option<String>,
-    )> = sqlx::query_as(MEMORIES_SQL)
+    )> = sqlx::query_as(&memories_sql())
         .bind(&auth.user_id)
         .fetch_all(&state.read_pool)
         .await?;
@@ -538,12 +543,12 @@ pub async fn list_memory_photos(
     let city_slug = parts[1];
 
     // Look up the actual city name by matching the slug
-    let city_row: Option<(String,)> = sqlx::query_as(
-        "SELECT DISTINCT geo_city FROM photos \
-         WHERE user_id = ?1 AND geo_city IS NOT NULL AND \
+    let city_row: Option<(String,)> = sqlx::query_as(&format!(
+        "SELECT DISTINCT geo_city FROM photos p \
+         WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND geo_city IS NOT NULL AND \
                LOWER(REPLACE(geo_city, ' ', '-')) = ?2 \
          LIMIT 1",
-    )
+    ))
     .bind(&auth.user_id)
     .bind(city_slug)
     .fetch_optional(&state.pool)
@@ -558,11 +563,11 @@ pub async fn list_memory_photos(
         Option<String>,
         Option<f64>,
         Option<f64>,
-    )> = sqlx::query_as(
+    )> = sqlx::query_as(&format!(
         "SELECT id, filename, thumb_path, taken_at, latitude, longitude \
-         FROM photos WHERE user_id = ?1 AND geo_city = ?2 AND DATE(taken_at) = ?3 \
+         FROM photos p WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND geo_city = ?2 AND DATE(taken_at) = ?3 \
          ORDER BY taken_at ASC",
-    )
+    ))
     .bind(&auth.user_id)
     .bind(&city)
     .bind(date_str)
@@ -661,15 +666,15 @@ pub async fn list_trips(
         country_code: String,
     }
 
-    let rows: Vec<Row> = sqlx::query_as(
+    let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT id, thumb_path, DATE(taken_at) AS taken_date, geo_city AS city, \
                 geo_state AS state, geo_country AS country, geo_country_code AS country_code \
-         FROM photos \
-         WHERE user_id = ?1 \
+         FROM photos p \
+         WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
            AND geo_city IS NOT NULL AND geo_city != '' \
            AND taken_at IS NOT NULL \
          ORDER BY geo_country_code, geo_city, taken_at ASC",
-    )
+    ))
     .bind(&auth.user_id)
     .fetch_all(&state.read_pool)
     .await?;
@@ -814,14 +819,14 @@ pub async fn list_trip_photos(
     let city_slug = head_parts[1];
 
     // Resolve city slug back to canonical name.
-    let city_row: Option<(String,)> = sqlx::query_as(
-        "SELECT DISTINCT geo_city FROM photos \
-         WHERE user_id = ?1 \
+    let city_row: Option<(String,)> = sqlx::query_as(&format!(
+        "SELECT DISTINCT geo_city FROM photos p \
+         WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
            AND geo_country_code = ?2 \
            AND geo_city IS NOT NULL \
            AND LOWER(REPLACE(geo_city, ' ', '-')) = ?3 \
          LIMIT 1",
-    )
+    ))
     .bind(&auth.user_id)
     .bind(&country_code)
     .bind(city_slug)
@@ -837,15 +842,15 @@ pub async fn list_trip_photos(
         Option<String>,
         Option<f64>,
         Option<f64>,
-    )> = sqlx::query_as(
+    )> = sqlx::query_as(&format!(
         "SELECT id, filename, thumb_path, taken_at, latitude, longitude \
-             FROM photos \
-             WHERE user_id = ?1 \
+             FROM photos p \
+             WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
                AND geo_city = ?2 \
                AND geo_country_code = ?3 \
                AND DATE(taken_at) BETWEEN ?4 AND ?5 \
              ORDER BY taken_at ASC",
-    )
+    ))
     .bind(&auth.user_id)
     .bind(&city)
     .bind(&country_code)
@@ -936,15 +941,15 @@ pub struct SetHomeRequest {
 /// A tie goes to the city photographed most recently (then by name), so the
 /// answer — and which city is excluded from trips — never depends on row order.
 async fn infer_home(pool: &SqlitePool, user_id: &str) -> Option<HomeCity> {
-    let row: Option<(String, Option<String>, String)> = sqlx::query_as(
+    let row: Option<(String, Option<String>, String)> = sqlx::query_as(&format!(
         "SELECT geo_city, geo_state, COALESCE(geo_country_code, '') \
-         FROM photos \
-         WHERE user_id = ?1 AND geo_city IS NOT NULL AND geo_city != '' \
+         FROM photos p \
+         WHERE p.user_id = ?1 AND {ELIGIBLE_PREDICATE} AND geo_city IS NOT NULL AND geo_city != '' \
          GROUP BY geo_country_code, geo_city \
          ORDER BY COUNT(*) DESC, MAX(COALESCE(taken_at, created_at)) DESC, \
                   geo_country_code, geo_city \
          LIMIT 1",
-    )
+    ))
     .bind(user_id)
     .fetch_optional(pool)
     .await
@@ -1262,7 +1267,7 @@ mod tests {
         )
         .await;
 
-        let new: Vec<MemoryRow> = sqlx::query_as(MEMORIES_SQL)
+        let new: Vec<MemoryRow> = sqlx::query_as(&memories_sql())
             .bind(u)
             .fetch_all(&pool)
             .await
@@ -1340,5 +1345,37 @@ mod tests {
         )
         .await;
         assert_eq!(infer_home(&pool, "u").await.expect("a home").city, "Aurora");
+    }
+
+    /// S7: a photo moved into the Secure Gallery keeps its `photos` row, geo
+    /// columns included. Every geo read must therefore apply the gallery's own
+    /// eligibility rule, or the photo shows in Places / Map / Timeline /
+    /// Memories / Trips without an unlock (E2E: test_110). A new query written
+    /// without it fails here, not in a user's Memories.
+    #[test]
+    fn every_geo_read_excludes_secured_photos() {
+        let src = include_str!("handlers.rs");
+        let body = &src[..src.find("#[cfg(test)]").expect("test module marker")];
+        let mut unguarded = Vec::new();
+        for (at, _) in body.match_indices("FROM photos") {
+            let line = body[..at].matches('\n').count() + 1;
+            // The query text up to its closing quote must alias `p` and apply
+            // the predicate.
+            let rest = &body[at..];
+            let query_end = rest
+                .find("\",")
+                .or_else(|| rest.find("\"\n"))
+                .unwrap_or(rest.len());
+            let query = &rest[..query_end];
+            if !query.starts_with("FROM photos p ") || !query.contains("{ELIGIBLE_PREDICATE}") {
+                unguarded.push(line);
+            }
+        }
+        assert!(
+            unguarded.is_empty(),
+            "geo queries reading `photos` without ELIGIBLE_PREDICATE at lines {unguarded:?}"
+        );
+        // Guard the guard: it must actually be looking at the queries.
+        assert!(body.matches("FROM photos p ").count() >= 15);
     }
 }
