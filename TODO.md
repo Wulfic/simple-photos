@@ -1262,6 +1262,76 @@ body empty — "Uncaught exception"); not investigated.
   (files back from quarantine + rows from the log) until purge; after purge, the keyed DB
   backup + the original blobs (which hold identical bytes) are the recovery path.
 
+## 4e. N3 — secure albums load slowly while scrolling (owner, both clients; Tier 2)
+
+### Measured 2026-11-30 (read-only: keyed `mode=ro` attach + live GETs with .env creds, box `d568afc`)
+- **Not double encryption.** Every secure row (11,421, all `moved`) publishes the ORIGINAL's
+  blob + thumb; 0 NULL thumbs, 0 thumb ids without a `blobs` row.
+- **Server is fast:** thumb GET median TTFB 8 ms (photo) / 17 ms (gif); 60 tiles sequential
+  1.1 s, ×6 parallel 0.64 s. All secure media is `no-store`.
+- **Album open is heavy:** aggregate feed 6.3 MB JSON / 11,362 items (0.5 s); main album's own
+  list 6.0 MB (0.5 s); clients ALSO fetch every album's full list just to draw its cover (N+1).
+- **The secure section is GIF-heavy:** 2,702 GIFs (24%) vs 60 in the rest of the library.
+  Web grid loads the FULL GIF for every GIF tile whose thumbnail is not animated — secure tiles
+  never know the thumb mime (`thumbnailMimeType` came from the deleted IDB row) ⇒ ALL 2,702 do.
+  Sample of 5 full GIFs: 12.8 MB, 0.4, 0.1, 24.0, 2.9 MB. Revoked on unmount ⇒ refetched on
+  scroll-back.
+- **Server-made GIF thumbnails are bloated:** secure 1,389 avg 4.2 MB (max 47 MB for a 29 MB
+  350×196 source); regular 48 avg 1.2 MB; phone-made GIF thumbs 38 KB. Cause
+  `photos/thumbnail.rs::generate_gif_thumbnail_ffmpeg`: `scale=512:512:…decrease` UPSCALES
+  small GIFs, no palettegen, no size guard. Photo/video thumbs are normal (43 KB / 18 KB).
+- **Clients (code read):** web — no download limiter, no in-flight dedup, a download that
+  finishes after its tile unmounts is thrown away, failure fallback hits
+  `/photos/{blobId}/thumbnail` (always 404). Android — NO cache at all (every scroll-back
+  re-downloads + re-decrypts), no limiter, full-size `decodeByteArray`, and a tile whose thumb
+  fetch fails falls through to downloading the FULL blob into the heap.
+
+### Owner answers (2026-11-30)
+- GIFs in secure grids **fully animate, no size cap** — "they work fine in regular albums".
+- Regenerate the ~1,437 bloated existing GIF thumbs as a **later step**, guarded like S5.
+
+### Decisions (mine, 2026-11-30)
+- Make secure tiles cost what regular tiles cost; do not change secure encryption.
+- **No plaintext secure bytes persisted on either device.** Caches are in-memory, bounded,
+  and cleared on lock/logout. (A ciphertext disk cache is possible later; not needed to fix
+  scroll-back within a session.)
+- Animated-thumb detection is a client sniff of the decrypted thumb (`GIF8`), not a new
+  server field: it is what the bytes ARE, and it needs no migration.
+- Full-GIF loads are ordered, not capped: ≤2 in flight, kept in an LRU (not revoked on unmount).
+- Covers come from `GET /galleries/secure` (one query), not N full item lists.
+
+### Plan — one commit each, in order
+- [ ] **N3a feat(secure): `GET /galleries/secure` returns each album's cover.** `cover_blob_id`,
+  `cover_thumb_blob_id`, `cover_media_type`, `cover_crop_metadata` via the same
+  publish COALESCE as the item feeds (newest by `SECURE_ITEM_DATE`). Test: E2E list has the
+  cover of a moved row = the original's thumb.
+- [ ] **N3b fix(thumbs): animated GIF thumbnails never upscale and never outgrow their source.**
+  No upscale, palettegen/paletteuse, fps/edge cap; if the result is ≥ source or > 2 MB, fall
+  back to the static first frame. Test: ffmpeg run on a small GIF ⇒ output ≤ source, dims ≤ source.
+- [ ] **N3c fix(web): secure tiles load like regular tiles.** Shared download limiter (6) with
+  in-flight dedup; a finished download is cached even if its tile unmounted; sniff the decrypted
+  thumb (animated ⇒ no full load); full GIFs ≤2 in flight + LRU; no 404 fallback; covers from
+  N3a (drop `SecureAlbumCover` N+1). Vitest for the limiter/dedup/keep-after-unmount.
+- [ ] **N3d fix(android): secure tiles cache, throttle, and never pull a full blob.** Memory
+  LRU (thumb id → downsampled bitmap / GIF bytes) cleared on lock+logout; `Semaphore(6)`;
+  `inSampleSize` decode to tile size; grid tile failure = placeholder + log, no tier-3 full blob;
+  covers from N3a. JVM tests for cache + no-full-blob.
+- [ ] **N3e deploy** (same backup/rollback as S), then re-measure on the box.
+- [ ] **N3f feat(admin): regenerate oversized GIF thumbs** — dry-run default, old thumb file
+  to quarantine + undo log, purge separate; owner OK at apply. Design after N3e (how the server
+  re-encrypts a thumb it encrypted: check `server_migrate_encrypt` key source first).
+
+### N3 NOT doing (and why)
+- No pagination of the secure feed: 0.5 s server-side; the cost was the N+1 covers + per-tile
+  work. Revisit only if re-measure after N3e says otherwise.
+- No plaintext thumbnail persistence (IDB / disk) for secure items — confidentiality.
+- No change to `no-store` on secure media — same reason.
+
+### N3 rollback
+N3a adds response fields (old clients ignore them); N3b only affects newly generated thumbs;
+N3c/N3d are client-only. Rollback = previous image + web bundle + APK (S rollback procedure).
+N3f has its own undo (quarantine) — designed with it.
+
 ## 5. Verification debt carried from the old todo.md (still open)
 Deploy-side (CT132): A1/#42 badge counts, A2/#38 migration 033 backfill, B2/#40 3-strike
 cap + ETA calibration readout, B3/#46 codec backfill drains to zero, B4/#49 rung backfill.
