@@ -239,7 +239,12 @@ class TestSecureGalleryThumbnailInfo:
         thumb_blob_id = items[0].get("encrypted_thumb_blob_id")
         assert thumb_blob_id, "No encrypted_thumb_blob_id in gallery item"
 
-        r = user_client.download_blob(thumb_blob_id)
+        # A secure item's thumbnail is behind the unlock token like its photo;
+        # this test predated that gate and asserted the leak (known-red since).
+        gated = user_client.download_blob(thumb_blob_id)
+        assert gated.status_code == 401, f"secure thumb served without the token: {gated.status_code}"
+
+        r = user_client.download_blob(thumb_blob_id, gallery_token=token)
         assert r.status_code == 200, f"Thumbnail blob download failed: {r.status_code}"
         assert len(r.content) > 50, "Downloaded thumbnail blob is too small"
 
