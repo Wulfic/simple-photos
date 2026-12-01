@@ -81,6 +81,9 @@ android {
             // on the log line instead of asserting the recovery — which is the
             // half worth testing. Returning defaults makes Log a no-op there.
             isReturnDefaultValues = true
+            // Robolectric compose tests (N6/N12) host a ComponentActivity, which
+            // needs the merged manifest + resources on the unit-test classpath.
+            isIncludeAndroidResources = true
         }
     }
 }
@@ -194,6 +197,13 @@ dependencies {
     // implementation on the test classpath. Test-only: the device uses the
     // platform's.
     testImplementation("org.json:json:20240303")
+    // Compose on the JVM (N12): without these no unit test can compose a
+    // screen, so a call that compiles but throws on first composition
+    // (LifecycleResumeEffect on this Compose UI) shipped to the phone. Robolectric
+    // supplies the Android runtime; ui-test drives the composition.
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
 
     // Testing
     androidTestImplementation(platform(libs.compose.bom))

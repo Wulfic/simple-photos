@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -167,6 +168,9 @@ fun LazyGridState.asFastScrollTarget(): FastScrollTarget = object : FastScrollTa
 
 // ── Composable ──────────────────────────────────────────────────────────────
 
+/** Test tag on the draggable thumb (Robolectric compose tests). */
+const val FAST_SCROLL_THUMB_TAG = "fastScrollThumb"
+
 private val THUMB_HEIGHT = 48.dp
 private val TOUCH_WIDTH = 36.dp
 private const val HIDE_AFTER_MS = 1_500L
@@ -241,17 +245,22 @@ fun FastScroller(
                     IntOffset(0, top.roundToInt())
                 }
                 .size(width = TOUCH_WIDTH, height = THUMB_HEIGHT)
+                .testTag(FAST_SCROLL_THUMB_TAG)
                 .graphicsLayer { this.alpha = alpha }
-                .draggable(
-                    state = dragState,
-                    orientation = Orientation.Vertical,
-                    enabled = shown,
-                    startDragImmediately = true,
-                    onDragStarted = {
-                        dragTop = FastScrollMath.thumbTop(fraction, trackPx, thumbPx)
-                        dragging = true
-                    },
-                    onDragStopped = { dragging = false },
+                // Attached only while shown: `draggable(enabled = false)` still
+                // swallowed taps on the photo under the hidden thumb (caught by
+                // FastScrollerComposeTest). Keep the drag alive past `shown`.
+                .then(
+                    if (shown || dragging) Modifier.draggable(
+                        state = dragState,
+                        orientation = Orientation.Vertical,
+                        startDragImmediately = true,
+                        onDragStarted = {
+                            dragTop = FastScrollMath.thumbTop(fraction, trackPx, thumbPx)
+                            dragging = true
+                        },
+                        onDragStopped = { dragging = false },
+                    ) else Modifier
                 )
         ) {
             Box(

@@ -556,6 +556,14 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       **DONE** (JVM 450/450: +17 math/label, +5 wiring, wiring RED before the call sites; lint =
       baseline 1 err/128 warn). Owed on the phone: drag the thumb on main / album / secure /
       smart-album grids; the main-grid thumb stops above the + button.
+      **N6b — compose tests on the JVM (decided 12-01, after N12):** no emulator/device here, and N12
+      proved compile + JVM-green can still crash on first composition. Added Robolectric 4.13 +
+      Compose `ui-test-junit4` as test deps (`isIncludeAndroidResources`). `ComposeHarnessCanaryTest`
+      reproduces the N12 crash (so the harness would have caught it). `FastScrollerComposeTest`
+      composes the real grid: no thumb on a short list, drag → last photo, drag back → first, hidden
+      thumb leaves taps alone — **which FAILED on `f89dfaa`**: `draggable(enabled = false)` still
+      swallowed the tap on the top-right photo (control tap left of the thumb passed). Fixed: the
+      drag modifier is attached only while shown/dragging. JVM suite ~5 min now (was ~1.5).
 - [ ] **N7 Smart albums don't show up while the server is processing photos.** (owner
       2026-11-26) Check: does the smart-album list endpoint block/skip while the
       conversion/AI/geo queues run (lock contention, a "pipeline busy" gate, an empty result on
@@ -674,7 +682,8 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       local build, counts unchanged, 0 ERROR.
       **DEPLOYED 2026-12-01 08:58Z** box `f5b196a` (backup `/root/sp-deploy-backups/n12-20261201-085659/`
       + script's `20261201-085726/`, image `rollback-0504cf3`). Verified: HEAD clean, health 200, served
-      APK sha256 `de8fce95…` = local build, 0 ERROR/WARN. **Owed on the phone:** install, open Settings,
+      APK sha256 `de8fce95…` = local build. ~~0 ERROR/WARN~~ — that grep missed ANSI-coloured
+      lines; stripped: 2 ERROR, both the known #46/#49 undecodable-video ladder-backfill probe at boot. **Owed on the phone:** install, open Settings,
       Backup → "Allow"; then the N11 checks above.
 - [ ] **N8 Face groupings still weak.** (owner 2026-11-26) Needs a measurement first: on the
       live library, count clusters, singleton rate, and a sample of mis-merges vs. splits
