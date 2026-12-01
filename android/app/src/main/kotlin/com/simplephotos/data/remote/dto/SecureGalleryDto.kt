@@ -61,6 +61,8 @@ data class SecureGalleryItem(
     @SerializedName("added_at") val addedAt: String,
     /** The photo's date — what both secure feeds are ordered by, newest first (TODO §4c P2). */
     @SerializedName("taken_at") val takenAt: String? = null,
+    /** The photo's name, for the Name sort (N9). Null on an older server. */
+    val filename: String? = null,
     // Owning album — present on both the per-gallery and aggregate responses.
     // Needed to route a "remove" from a smart view to the real album; null only
     // on responses from older servers.

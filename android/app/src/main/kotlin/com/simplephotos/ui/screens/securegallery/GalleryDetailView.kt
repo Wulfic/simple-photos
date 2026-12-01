@@ -34,6 +34,7 @@ import com.simplephotos.data.remote.dto.SecureGalleryItem
 import com.simplephotos.ui.screens.album.AlbumRemoval
 import com.simplephotos.ui.screens.album.SecureRemovalVerdict
 import com.simplephotos.ui.theme.Violet
+import com.simplephotos.ui.components.AlbumSortMenu
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Gallery Detail View
@@ -113,7 +114,10 @@ internal fun GalleryDetailView(
     // Collapse burst stacks → one tile / pager page per burst. The album still
     // physically holds every frame; we just display the cover. Counts come from
     // the FULL list so the tile can badge "BURST n".
-    val displayItems = remember(items) { collapseSecureBursts(items) }
+    // Sorted AFTER the collapse (N9; #52's rule) — the grid and the pager read this.
+    val displayItems = remember(items, viewModel.secureSort) {
+        sortSecureItems(collapseSecureBursts(items), viewModel.secureSort)
+    }
     val burstCounts = remember(items) {
         items.mapNotNull { it.burstId }.filter { it.isNotEmpty() }
             .groupingBy { it }.eachCount()
@@ -317,6 +321,9 @@ internal fun GalleryDetailView(
                         }
                     },
                     actions = {
+                        if (displayItems.size > 1 && !showAddPhotos && !showMovePicker) {
+                            AlbumSortMenu(viewModel.displaySecureSort) { viewModel.selectSecureSortField(it) }
+                        }
                         if (!readOnly && !showAddPhotos && !showMovePicker) {
                             // Move in from other secure albums (#31) — only when
                             // there is somewhere to pull from.

@@ -14,7 +14,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import com.simplephotos.data.SecureBlobIds
+import com.simplephotos.data.album.AlbumSort
+import com.simplephotos.data.album.AlbumSortField
+import com.simplephotos.data.album.DEFAULT_ALBUM_SORT
+import com.simplephotos.data.album.albumSortPrefKey
+import com.simplephotos.data.album.nextSort
+import com.simplephotos.data.album.parseAlbumSort
+import com.simplephotos.data.album.serialize
 import com.simplephotos.data.SecureSmartAlbum
 import com.simplephotos.data.SecureSmartAlbums
 import com.simplephotos.data.local.entities.PhotoEntity
@@ -120,6 +128,46 @@ class SecureGalleryViewModel @Inject constructor(
     // smart ids can't leak into deleteGallery/addPhotosToGallery).
     var selectedSmartAlbumId by mutableStateOf<String?>(null)
         private set
+
+    // ── Sort (N9) — the regular albums' Date / Name sort, per secure album ──
+
+    /** The user's choice for the open secure album, or null (feed order = date desc). */
+    var secureSort by mutableStateOf<AlbumSort?>(null)
+        private set
+
+    /** Concrete sort for the menu's visual state. */
+    val displaySecureSort: AlbumSort get() = secureSort ?: DEFAULT_ALBUM_SORT
+
+    /** The open album's id (real or smart), the key its sort is stored under. */
+    private val openAlbumId: String? get() = selectedGallery?.id ?: selectedSmartAlbumId
+
+    fun selectSecureSortField(field: AlbumSortField) {
+        val albumId = openAlbumId ?: return
+        val next = nextSort(displaySecureSort, field)
+        secureSort = next
+        viewModelScope.launch {
+            try {
+                dataStore.edit { it[albumSortPrefKey(secureSortAlbumKey(albumId))] = next.serialize() }
+            } catch (e: Exception) {
+                // The sort still applies this session; only persistence is lost.
+                Log.w(TAG, "could not persist secure sort for $albumId", e)
+            }
+        }
+    }
+
+    private fun loadSecureSort(albumId: String) {
+        secureSort = null
+        viewModelScope.launch {
+            val stored = try {
+                dataStore.data.first()[albumSortPrefKey(secureSortAlbumKey(albumId))]
+            } catch (e: Exception) {
+                Log.w(TAG, "could not read secure sort for $albumId", e)
+                null
+            }
+            // Ignore a late read for an album the user already left.
+            if (openAlbumId == albumId) secureSort = parseAlbumSort(stored)
+        }
+    }
 
     /** Non-empty secure smart albums, recomputed from the aggregate feed. */
     val smartAlbums: List<SecureSmartAlbum>
@@ -241,6 +289,7 @@ class SecureGalleryViewModel @Inject constructor(
         Log.d(TAG, "selectGallery: id=${gallery.id} name=${gallery.name} items=${gallery.itemCount}")
         selectedSmartAlbumId = null
         selectedGallery = gallery
+        loadSecureSort(gallery.id)
         loadItems(gallery.id)
         loadPhotos()
     }
@@ -253,6 +302,7 @@ class SecureGalleryViewModel @Inject constructor(
         Log.d(TAG, "selectSmartAlbum: id=$id")
         selectedGallery = null
         selectedSmartAlbumId = id
+        loadSecureSort(id)
         items = SecureSmartAlbums.filter(allItems, id)
     }
 

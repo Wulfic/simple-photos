@@ -1422,6 +1422,15 @@ body empty — "Uncaught exception"); not investigated.
   the dry run has 0 candidates for both a regenerated and a not-smaller photo.
   **Deploy:** server only, same procedure as N3f (fresh backup + `rollback-7212906` tag; migr 047
   stays harmless on rollback). Then dry run must = 1,412 − 25 = 1,387, and resume the apply.
+  **DONE 2026-12-01.** `0fae15f` deployed 07:45Z (backup `/root/sp-deploy-backups/n3g-20261201-074140/`,
+  image `rollback-7212906` = `535bf550d8ac`; migr 47, counts unchanged, 0 ERROR/WARN). Dry run 1,392
+  (not 1,387: the old binary never recorded batch 1's 5 not-smaller). Apply: 14 batches of 100, 0 failed,
+  0 changed, converged to **0 candidates**. **Totals (15 runs): 1,015 regenerated, 4,459 → 2,389 MB;
+  397 kept not-smaller.** Verified on the box: 1,015 repointed, 1,015 new files = row size, 1,015 old
+  rows+files in quarantine, 0 old ids live/referenced, 1,015/1,015 cache GIFs decode, health 200.
+  Run ids: `SELECT DISTINCT run_id FROM gif_thumb_regens` (also scratchpad `n3f_apply_rest2.log`).
+  **Owed:** owner looks at secure GIF tiles on both clients → then purge the 15 runs (4.46 GB in
+  `.quarantine/`), one run at a time with its confirm count. Undo per run until then.
 
 ### N3 NOT doing (and why)
 - Android `HttpLoggingInterceptor` at HEADERS for every request, release builds too — app-wide,
