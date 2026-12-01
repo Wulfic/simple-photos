@@ -623,6 +623,13 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       restore web/dist from the tgz + APK copy + `docker compose up -d --force-recreate`. Verify: HEAD,
       health, migr 47, restarts 0, APK sha = local, ANSI-stripped ERROR census, and the four discover
       endpoints answer 200 (401 unauthenticated = routed) — no auth'd calls as the owner.
+      **N7c DONE** `0dbc2ff` (JVM 463/463 +7, lint = baseline). **DEPLOYED 2026-12-01 10:02Z** box `0dbc2ff`
+      (backup `/root/sp-deploy-backups/n7-20261201-095920/` + `20261201-095954/`, image `rollback-99dd7e0`).
+      Verified: HEAD clean, health 200, restarts 0, migr max 47 (unchanged), served APK `04431098…` = local
+      (carries N12 + N6 + N7c), four endpoints routed (401 unauth), census = the 2 known ladder-probe ERRORs.
+      **Still owed (the proof):** during the next processing pass, discover sections stay up on both
+      clients; if anything fails, `client_logs` now has "<section> list failed" with the HTTP error and
+      the server logs `Database error: …`.
 - [ ] **N9 Secure albums have no sort options.** (owner 2026-11-30) The main gallery / albums
       offer sort choices; secure album views don't. Check both clients' secure album headers vs
       the regular album view's sort control; reuse that control, don't add a second one.
