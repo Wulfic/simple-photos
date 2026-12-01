@@ -1205,8 +1205,21 @@ body empty — "Uncaught exception"); not investigated.
 - Rollback A valid while 0 `moved` rows: `docker tag simple-photos-server:rollback-e6e111f
   simple-photos-server:latest` + `git -C /opt/simple-photos reset --hard e6e111f` + compose
   `up -d --force-recreate --no-build`; web/APK from the backup dir. Rollback B otherwise (§S6 plan).
-- **Owed:** owner OK → reclaim apply (second backup first) → both clients checked → purge.
-  Device: N5 (toggle off ⇒ no secure prompt).
+- **Reclaim APPLIED 2026-12-01 00:52–00:55Z** (owner OK). Backup first:
+  `/root/sp-deploy-backups/s-20261201-004120/` (counts = live); endpoint dry run = SQL mirror
+  (11,362 / 11,421 / 38,616,349,561 B). 12 batches, 0 skipped / 0 failed. Verified: gi 11,421 all
+  `moved`; 11,421/11,421 publish the original's blob AND thumb; 0 originals missing; 0 clone rows
+  left in `blobs` (65,556 → 54,194); quarantine 11,362 files / 37 GB; health 200; no ERROR.
+  Run ids (undo each: `POST /api/admin/maintenance/secure-clones/undo {run_id, apply:true}`):
+  c7d4bf50-198d-4aa2-a709-fb20fcef3983, 72fd178d-9850-4ac6-83bb-f01b860d87be,
+  923150eb-84ce-4192-b633-0cbae50dba37, fdd175a2-bfdf-4a64-89a0-8a6524862b5f,
+  7a386b82-644b-4150-888b-ed2d30c094b3, f7e154d8-b459-4f3c-98a7-4dcf7393d13a,
+  05e86311-b7e7-40ea-9110-8fb1172efef1, b761ccd0-3792-4165-be91-cd7d1a21bb3e,
+  aa1b231d-7123-4798-b585-6a697ba0d2d1, 818e9cdc-dbef-4e5c-8b58-1d40fe46f7ea,
+  31d89200-86af-4412-9ecc-9e52fb4d2870, 8f37bf75-913a-4a83-a271-c9713fcbb4f8.
+  **Rollback is now B only** (moved rows exist): undo runs first, or old image + DB restore.
+- **Owed:** owner checks secure albums on phone + web → purge (per run, `confirm_count` = rows,
+  the only unlink; frees 37 GB). Device: N5 (toggle off ⇒ no secure prompt).
 
 ### S NOT doing (and why)
 - Not replicating moved originals' `photos` rows to a backup (the backup keeps parity with the
