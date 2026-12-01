@@ -29,7 +29,8 @@ class SecureSmartAlbumsTest {
 
     @Test
     fun `isSmart only matches the secure-smart namespace`() {
-        assertTrue(SecureSmartAlbums.isSmart("secure-smart-all"))
+        // L1: the Secure Gallery is a real gallery now, not a smart album.
+        assertFalse(SecureSmartAlbums.isSmart("secure-smart-all"))
         assertTrue(SecureSmartAlbums.isSmart("secure-smart-videos"))
         assertFalse(SecureSmartAlbums.isSmart("smart-photos")) // main-gallery ns
         assertFalse(SecureSmartAlbums.isSmart("some-uuid"))
@@ -71,16 +72,14 @@ class SecureSmartAlbumsTest {
         )
         val byId = SecureSmartAlbums.compute(items).associateBy { it.id }
         assertFalse(byId.containsKey(SecureSmartAlbums.AUDIO)) // no audio → no tile
-        assertEquals(4, byId[SecureSmartAlbums.ALL]!!.count)
         assertEquals(3, byId[SecureSmartAlbums.PHOTOS]!!.count) // 2 photos + 1 gif
         assertEquals(1, byId[SecureSmartAlbums.GIFS]!!.count)
         assertEquals(1, byId[SecureSmartAlbums.VIDEOS]!!.count)
     }
 
     @Test
-    fun `NULL media_type lands in Photos and Secure Gallery only`() {
+    fun `NULL media_type lands in Photos only`() {
         val ids = SecureSmartAlbums.compute(listOf(item("x", null))).map { it.id }
-        assertTrue(ids.contains(SecureSmartAlbums.ALL))
         assertTrue(ids.contains(SecureSmartAlbums.PHOTOS))
         assertFalse(ids.contains(SecureSmartAlbums.GIFS))
         assertFalse(ids.contains(SecureSmartAlbums.VIDEOS))
@@ -96,7 +95,6 @@ class SecureSmartAlbumsTest {
             item("newer-photo", "photo"),
         )
         val byId = SecureSmartAlbums.compute(items).associateBy { it.id }
-        assertEquals("newest-video", byId[SecureSmartAlbums.ALL]!!.coverItem.id)
         assertEquals("old-photo", byId[SecureSmartAlbums.PHOTOS]!!.coverItem.id)
         assertEquals("newest-video", byId[SecureSmartAlbums.VIDEOS]!!.coverItem.id)
     }
@@ -112,14 +110,13 @@ class SecureSmartAlbumsTest {
     }
 
     @Test
-    fun `defs are ordered all, photos, gifs, videos, audio`() {
+    fun `defs are ordered photos, gifs, videos, audio`() {
         val allTypes = listOf(
             item("a", "photo"), item("b", "gif"),
             item("c", "video"), item("d", "audio"),
         )
         assertEquals(
             listOf(
-                SecureSmartAlbums.ALL,
                 SecureSmartAlbums.PHOTOS,
                 SecureSmartAlbums.GIFS,
                 SecureSmartAlbums.VIDEOS,

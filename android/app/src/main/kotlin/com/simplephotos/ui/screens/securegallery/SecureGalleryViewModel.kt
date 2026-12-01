@@ -108,6 +108,12 @@ class SecureGalleryViewModel @Inject constructor(
     var galleriesLoading by mutableStateOf(false)
         private set
 
+    /** The Secure Gallery (L1), or null on a server older than migration 048. */
+    val libraryGallery: SecureGallery? get() = SecureLibrary.split(galleries).first
+
+    /** User-created secure albums — everything listed except the Secure Gallery. */
+    val albumGalleries: List<SecureGallery> get() = SecureLibrary.split(galleries).second
+
     // Selected gallery detail
     var selectedGallery by mutableStateOf<SecureGallery?>(null)
         private set
@@ -117,8 +123,10 @@ class SecureGalleryViewModel @Inject constructor(
         private set
 
     // ── Secure smart albums (built-in, media-type derived) ──────────────────
-    // The aggregate feed across ALL secure galleries, fetched once after unlock
-    // and refreshed on every mutation. Smart-album membership derives from it.
+    // The Secure Gallery's feed (L1) — one row per secured photo — fetched after
+    // unlock and refreshed on every mutation. Smart albums filter it and an
+    // album's "Add photos" picker draws from it. A server older than migration
+    // 048 lists no library: the aggregate feed across all albums stands in.
     var allItems by mutableStateOf<List<SecureGalleryItem>>(emptyList())
         private set
     var allItemsLoading by mutableStateOf(false)
@@ -128,6 +136,12 @@ class SecureGalleryViewModel @Inject constructor(
     // smart ids can't leak into deleteGallery/addPhotosToGallery).
     var selectedSmartAlbumId by mutableStateOf<String?>(null)
         private set
+
+    /** What kind of view is open (decides which actions exist); null on the list. */
+    val viewKind: SecureViewKind?
+        get() = (selectedGallery?.id ?: selectedSmartAlbumId)?.let {
+            SecureLibrary.viewKind(it, libraryGallery?.id)
+        }
 
     // ── Sort (N9) — the regular albums' Date / Name sort, per secure album ──
 
@@ -234,7 +248,9 @@ class SecureGalleryViewModel @Inject constructor(
                 com.simplephotos.data.remote.GalleryTokenHolder.token = res.galleryToken
                 isAuthenticated = true
                 Log.i(TAG, "Unlock successful, token obtained")
-                loadGalleries()
+                // Galleries FIRST: which feed the smart albums read depends on
+                // whether the server lists a Secure Gallery.
+                fetchGalleries()
                 loadAllItems()
             } catch (e: Exception) {
                 Log.e(TAG, "Unlock failed", e)
@@ -246,35 +262,47 @@ class SecureGalleryViewModel @Inject constructor(
     }
 
     fun loadGalleries() {
-        viewModelScope.launch {
-            galleriesLoading = true
-            try {
-                val res = withContext(Dispatchers.IO) { secureGalleryRepository.listGalleries() }
-                galleries = res.galleries
-                Log.d(TAG, "Loaded ${galleries.size} galleries")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to load galleries", e)
-                error = "Failed to load galleries: ${e.message}"
-            } finally {
-                galleriesLoading = false
+        viewModelScope.launch { fetchGalleries() }
+    }
+
+    private suspend fun fetchGalleries() {
+        galleriesLoading = true
+        try {
+            val res = withContext(Dispatchers.IO) { secureGalleryRepository.listGalleries() }
+            galleries = res.galleries
+            // Keep an open album's header (name, count) in step with the list.
+            selectedGallery?.let { open ->
+                galleries.firstOrNull { it.id == open.id }?.let { selectedGallery = it }
             }
+            Log.d(TAG, "Loaded ${galleries.size} galleries (library=${libraryGallery != null})")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load galleries", e)
+            error = "Failed to load galleries: ${e.message}"
+        } finally {
+            galleriesLoading = false
         }
     }
 
     /**
-     * Load the aggregate item feed for the secure smart albums. If a smart album
-     * is currently open, its item list is re-derived from the fresh feed so a
+     * Load the Secure Gallery feed (the aggregate feed on a pre-048 server) for
+     * the smart albums and the album "Add photos" picker. If a smart album is
+     * currently open, its item list is re-derived from the fresh feed so a
      * mutation (remove) reflects immediately.
      */
     fun loadAllItems() {
         viewModelScope.launch {
             allItemsLoading = true
+            val libraryId = libraryGallery?.id
             try {
                 val res = withContext(Dispatchers.IO) {
-                    secureGalleryRepository.listAllItems(galleryToken)
+                    if (libraryId != null) secureGalleryRepository.listItems(libraryId, galleryToken)
+                    else secureGalleryRepository.listAllItems(galleryToken)
                 }
                 allItems = res.items
-                Log.d(TAG, "Loaded ${allItems.size} aggregate secure items")
+                val source = if (libraryId != null) "Secure Gallery" else "aggregate, pre-048 server"
+                Log.d(TAG, "Loaded ${allItems.size} secure items ($source)")
                 selectedSmartAlbumId?.let { items = SecureSmartAlbums.filter(allItems, it) }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load aggregate secure items", e)
@@ -296,7 +324,7 @@ class SecureGalleryViewModel @Inject constructor(
 
     /**
      * Open a built-in secure smart album. No per-gallery fetch and no picker
-     * prep (smart views are read-only) — items derive from the aggregate feed.
+     * prep (nothing is imported into a filter) — items derive from [allItems].
      */
     fun selectSmartAlbum(id: String) {
         Log.d(TAG, "selectSmartAlbum: id=$id")
@@ -446,7 +474,8 @@ class SecureGalleryViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { secureGalleryRepository.deleteGallery(gallery.id) }
-                Log.i(TAG, "Deleted gallery: ${gallery.id}")
+                // L1: its photos stay in the Secure Gallery (the server keeps them).
+                Log.i(TAG, "Deleted secure album ${gallery.id}; its ${gallery.itemCount} item(s) stay secure")
                 if (selectedGallery?.id == gallery.id) {
                     selectedGallery = null
                     items = emptyList()
@@ -497,63 +526,33 @@ class SecureGalleryViewModel @Inject constructor(
         }
     }
 
-    // ── Cross-secure-album move picker (#31) ────────────────────────────────
-    // Items in the user's OTHER secure albums — the source pool for moving media
-    // into the open album. Excludes the open album's own items and any item with
-    // no owning gallery id (older rows we can't route a move for).
-    val otherSecureItems: List<SecureGalleryItem>
+    // ── Album "Add photos" — FROM the Secure Gallery (L1) ────────────────────
+    // A custom album is a subset of the Secure Gallery, so it is filled from
+    // there: library photos not yet in the open album. This replaced the #31
+    // move picker, which pulled rows OUT of other albums — with a Secure Gallery
+    // a photo is never moved between albums, only added (web does the same).
+    val addableFromLibrary: List<SecureGalleryItem>
         get() {
-            val current = selectedGallery?.id ?: return emptyList()
-            return allItems.filter { it.galleryId != null && it.galleryId != current }
+            if (viewKind != SecureViewKind.ALBUM) return emptyList()
+            return SecureLibrary.addableToAlbum(allItems, items)
         }
 
     /**
-     * Move the given items (by id) from their current secure albums into the
-     * open album (#31). Each is isolated so one failure never aborts the rest.
+     * Add the picked Secure Gallery tiles (by item id) to the open album. A burst
+     * tile carries its whole stack; each add is isolated; 409 = already there.
      */
-    fun moveItemsIntoSelected(itemIds: List<String>) {
+    fun addFromLibrary(itemIds: List<String>) {
         val target = selectedGallery ?: return
         if (itemIds.isEmpty()) return
-        val pool = otherSecureItems
-        // A picked burst tile carries its whole stack (S5) — see planPull.
-        val moves = SecureMovePlan.planPull(pool, itemIds.toSet())
-        val routable = pool.filter { it.galleryId != null }.map { it.id }.toSet()
-        val unrouted = itemIds.toSet().count { it !in routable }
-        if (unrouted > 0) Log.e(TAG, "  cannot move $unrouted picked tile(s): not in pool / no source gallery")
-        viewModelScope.launch {
-            val outcomes = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    moves.map { mv ->
-                        async {
-                            try {
-                                secureGalleryRepository.moveItem(mv.sourceGalleryId, mv.itemId, target.id)
-                                true
-                            } catch (e: Exception) {
-                                Log.e(TAG, "  move failed for item ${mv.itemId}", e)
-                                false
-                            }
-                        }
-                    }.awaitAll()
-                }
-            }
-            val moved = outcomes.count { it }
-            // NOT `itemIds.size - moved`: one burst tile expands to several moves.
-            val failed = unrouted + outcomes.count { !it }
-            Log.i(TAG, "Moved $moved/${moves.size} items (${itemIds.size} tiles) into ${target.id} ($failed failed)")
-            if (failed > 0) {
-                error = "$failed item${if (failed != 1) "s" else ""} couldn't be moved"
-            }
-            loadItems(target.id)
-            loadGalleries()
-            loadAllItems()
-        }
+        addItemsTo(target.id, addableFromLibrary, itemIds)
     }
 
     // ── Push direction (#43, an ADD since Z1) ────────────────────────────────
-    // Real albums the current selection can be filed INTO. Excludes the open
-    // album; in a smart view (`selectedGallery` null) every album is a target.
+    // Custom albums the current selection can be filed INTO. Excludes the open
+    // album and the Secure Gallery (every secured photo is already there); in a
+    // smart view (`selectedGallery` null) every album is a target.
     val addTargets: List<SecureGallery>
-        get() = SecureMovePlan.addTargets(galleries, selectedGallery?.id)
+        get() = SecureMovePlan.addTargets(albumGalleries, selectedGallery?.id)
 
     /**
      * File the given selected items (by id) into [targetGalleryId] **without
@@ -571,10 +570,24 @@ class SecureGalleryViewModel @Inject constructor(
      */
     fun pushItemsTo(itemIds: List<String>, targetGalleryId: String) {
         if (itemIds.isEmpty()) return
-        val expanded = SecureMovePlan.expandBurstSelection(items, itemIds.toSet())
-        val adds = SecureMovePlan.planAddsToTarget(items, expanded)
+        addItemsTo(targetGalleryId, items, itemIds)
+    }
+
+    /**
+     * Add the tiles [itemIds] of [pool] to [targetGalleryId] — the one add path
+     * behind both [pushItemsTo] and [addFromLibrary] (web's `addItemsTo`).
+     * Expands bursts so a stack travels as one, dedups by clone, and isolates
+     * each add so one failure never aborts the rest.
+     */
+    private fun addItemsTo(
+        targetGalleryId: String,
+        pool: List<SecureGalleryItem>,
+        itemIds: List<String>,
+    ) {
+        val expanded = SecureMovePlan.expandBurstSelection(pool, itemIds.toSet())
+        val adds = SecureMovePlan.planAddsToTarget(pool, expanded)
         if (adds.isEmpty()) {
-            Log.i(TAG, "pushItemsTo: nothing to add (selection resolved to no items)")
+            Log.w(TAG, "addItemsTo: ${itemIds.size} tile(s) resolved to no items in a pool of ${pool.size}")
             return
         }
         viewModelScope.launch {
@@ -596,7 +609,7 @@ class SecureGalleryViewModel @Inject constructor(
                                     Log.i(TAG, "  item ${ad.itemId} already in $targetGalleryId (409)")
                                     AddOutcome.ALREADY
                                 } else {
-                                    Log.e(TAG, "  push add failed for item ${ad.itemId}", e)
+                                    Log.e(TAG, "  add failed for item ${ad.itemId}", e)
                                     AddOutcome.FAILED
                                 }
                             }
@@ -677,10 +690,12 @@ class SecureGalleryViewModel @Inject constructor(
      * Remove items from the selected secure gallery (mirrors the web's per-item
      * removal).
      *
-     * Whether the originals return to the regular gallery depends on whether
-     * this was their LAST secure membership — see
-     * [SecureGalleryRepository.removeItem]. The UI must have said which outcome
-     * it is before calling this; that verdict comes from `AlbumRemoval`.
+     * With a Secure Gallery (L1): removing from it — or from a smart view, whose
+     * rows ARE library rows — is "Move out of Secure" (the server drops every
+     * membership and the photo returns); removing from an album only un-files.
+     * On an older server the originals return only when this was their LAST
+     * secure membership. The UI must have said which outcome it is before
+     * calling this; that verdict comes from [SecureLibrary.removalDecision].
      *
      * Burst-aware: any target that belongs to a burst pulls in ALL sibling
      * frames sharing its `burst_id`, via the same [SecureMovePlan.expandForRemoval]

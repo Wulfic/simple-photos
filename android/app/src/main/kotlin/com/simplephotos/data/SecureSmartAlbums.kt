@@ -1,6 +1,7 @@
 /**
- * Secure smart albums — the built-in synthetic albums (Secure Gallery / Photos /
- * GIFs / Videos / Audio) derived from the aggregate secure-items feed. Membership
+ * Secure smart albums — the built-in synthetic albums (Photos / GIFs / Videos /
+ * Audio) derived from the Secure Gallery feed (L1; the aggregate feed on a server
+ * older than migration 048). Membership
  * is a pure function of each item's `media_type`; nothing is stored.
  *
  * Mirrors the web `secureSmartAlbums.ts`. The `secure-smart-*` id namespace
@@ -20,7 +21,6 @@ data class SecureSmartAlbum(
 )
 
 object SecureSmartAlbums {
-    const val ALL = "secure-smart-all"
     const val PHOTOS = "secure-smart-photos"
     const val GIFS = "secure-smart-gifs"
     const val VIDEOS = "secure-smart-videos"
@@ -32,11 +32,12 @@ object SecureSmartAlbums {
         val matches: (SecureGalleryItem) -> Boolean,
     )
 
-    // Ordered: Secure Gallery → Photos → GIFs → Videos → Audio. `PHOTOS` mirrors
+    // Ordered: Photos → GIFs → Videos → Audio. `PHOTOS` mirrors
     // the main gallery's `smart-photos` (includes GIFs) and adopts NULL
     // media_type (backup servers with no clone photos row) so nothing vanishes.
     private val DEFS = listOf(
-        Def(ALL, "Secure Gallery") { true },
+        // No derived "Secure Gallery" (L1): it is a real gallery the server
+        // always lists; these are filters over its items.
         Def(PHOTOS, "Photos") {
             it.mediaType == "photo" || it.mediaType == "gif" || it.mediaType == null
         },

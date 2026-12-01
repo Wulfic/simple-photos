@@ -1669,25 +1669,49 @@ N3f has its own undo (quarantine) — designed with it.
   (stale-while-revalidate) so the tab paints instantly — whatever the server fix is.
 
 ### Plan — one commit each, in order
-- [ ] **R1 server:** set-based person/pet tag rename in one transaction. RED: E2E/unit — rename a
+- [x] **R1 server:** `214b7d5`. set-based person/pet tag rename in one transaction. RED: E2E/unit — rename a
       cluster of N photos ⇒ tags correct, other clusters' tags untouched, single tx.
-- [ ] **R2 android:** rename checks the HTTP status; dialog has saving/error states. JVM +
+- [x] **R2 android:** `6e5f532`. rename checks the HTTP status; dialog has saving/error states. JVM +
       Robolectric test: failing response ⇒ dialog stays with error; success ⇒ closes.
-- [ ] **L1 server:** migr 048 (`kind`, unique partial index, backfill library rows for every
+- [x] **L1 server:** `f84c6c6`. migr 048 (`kind`, unique partial index, backfill library rows for every
       secured photo — one per canonical original, cloned verbatim from a donor row) + handlers
       (list/ensure, add-ensures-library, album remove = membership only, library remove =
       un-secure everywhere, library delete/rename refused, aggregate = library rows) + backup
       replication carries `kind` (old primary ⇒ default `album`). Migration reverse written and
       RUN in a test first. E2E: test_06/test_105 additions.
-- [ ] **L2 web:** Secure tab = Secure Gallery tile pinned first (+ Import), smart albums, then
+- [x] **L2 web:** `6e63d7a`. Secure tab = Secure Gallery tile pinned first (+ Import), smart albums, then
       albums (+ New). Secure Gallery/smart views: select ⇒ Add to album / Move out of Secure.
       Album view: Add photos picks FROM Secure Gallery; select ⇒ Remove from album / Add to
       album; album menu ⇒ Rename / Delete (confirm states count + "photos stay in Secure
       Gallery"). No per-tile trash icon.
-- [ ] **L3 android:** same shape as L2.
-- [ ] **Q android:** measure the selection lag (Robolectric recomposition count / trace) then fix.
+- [x] **L3 android:** same shape as L2. Concretely (2026-12-01, session 2):
+      - `data/SecureLibrary.kt` (pure, JVM-tested) = web `secureLibrary.ts`: `split`, `viewKind`,
+        `addableToAlbum`, plus `removalVerdict` (library/smart ⇒ Move out of Secure, album ⇒
+        un-file, no library ⇒ legacy Z1e count path).
+      - VM: smart albums + "add from" pool read the LIBRARY feed when the server lists one
+        (aggregate feed only on a pre-048 server); unlock loads galleries BEFORE that feed;
+        `addFromLibrary` replaces the #31 move picker (album→album move is now just an add);
+        add targets exclude the library.
+      - List: Secure Gallery card pinned first, smart albums, Albums (+ New). No per-tile trash.
+      - Detail: library ⇒ Import (regular-gallery picker); album ⇒ "Add photos" from Secure
+        Gallery + overflow "Delete album" (count prompt). Selection: Add to album + Remove
+        from album / Move out of Secure (verb per view).
+      - NOT doing: secure-album rename — no server endpoint and no web UI ever existed; the
+        "Rename" in L2's line above was never built on web either. Separate request if wanted.
+- [x] **Q android:** `e92bfab`. measure the selection lag (Robolectric recomposition count / trace) then fix.
 - [ ] **G android:** GIFs animate in every grid (main, albums, smart, secure) + viewer; web
       re-checked grid-by-grid for any grid not using `ThumbnailTile`.
+      Measured (code read, session 2): viewer already animates (decodes full bytes). A grid tile
+      animates only with a local file or a `.gif` thumb (`saveThumbnailToDisk` names by magic);
+      phone-uploaded GIFs have JPEG first-frame thumbs (N10) ⇒ still wherever the local file is
+      gone. Search + Trash + People/Pets/Memories/Trips never try the local file at all.
+      Plan (mirrors web `ThumbnailTile`'s `needsFullGifLoad`):
+      - pure `GifTileSource.resolve(...)` → Local / AnimatedThumb / NeedsFull / NotGif (JVM test);
+      - `FullGifCache` (Hilt singleton, entry point like `GalleryRowHeight`): decrypt the full GIF
+        ONCE to `cacheDir/gif_full/<blobId>.gif` (same plaintext class as the thumbs already on
+        disk), 2 in flight, de-duplicated, byte cap with oldest-first trim, every failure logged;
+      - `rememberGridImageModel(photo)` used by Gallery, AlbumDetail, Search, PhotoIds grids;
+        Trash keeps its still (it is a recovery list, and its rows have no PhotoEntity).
 - [ ] **D:** measure Pets/Memories/Trips latency → fix the slow handler(s) + client SWR cache.
 - [ ] **Deploy** (backup + rollback written first; migr 048 = DB snapshot is the rollback).
 

@@ -13,10 +13,15 @@ data class SecureGallery(
     val name: String,
     @SerializedName("created_at") val createdAt: String,
     @SerializedName("item_count") val itemCount: Int,
+    /** `library` = the Secure Gallery (L1, server migr 048); `album` or null = a custom album. */
+    val kind: String? = null,
     /** The album's first feed item (N3a); null for an empty album or an older server. */
     @SerializedName("cover_blob_id") val coverBlobId: String? = null,
     @SerializedName("cover_thumb_blob_id") val coverThumbBlobId: String? = null,
 )
+
+/** The user's Secure Gallery — every secured photo lives here (L1). */
+val SecureGallery.isLibrary: Boolean get() = kind == "library"
 
 data class SecureGalleryListResponse(
     val galleries: List<SecureGallery>

@@ -86,7 +86,7 @@ fun SecureGalleryScreen(
         return
     }
 
-    // ── Gallery Detail (real album) ───────────────────
+    // ── Gallery Detail (the Secure Gallery or a custom album) ──
     val sel = viewModel.selectedGallery
     if (sel != null) {
         GalleryDetailView(
@@ -101,7 +101,7 @@ fun SecureGalleryScreen(
         return
     }
 
-    // ── Smart Album Detail (read-only, media-type derived) ──
+    // ── Smart Album Detail (a media-type filter over the Secure Gallery) ──
     val smartId = viewModel.selectedSmartAlbumId
     if (smartId != null) {
         GalleryDetailView(
@@ -110,9 +110,8 @@ fun SecureGalleryScreen(
             itemsLoading = viewModel.allItemsLoading,
             error = viewModel.error,
             onBack = { viewModel.deselectGallery() },
-            onAddPhotos = { /* read-only: no target album */ },
+            onAddPhotos = { /* a filter: nothing is imported into it */ },
             viewModel = viewModel,
-            readOnly = true
         )
         return
     }
@@ -126,7 +125,6 @@ fun SecureGalleryScreen(
         onGalleryClick = { viewModel.selectGallery(it) },
         onSmartAlbumClick = { viewModel.selectSmartAlbum(it.id) },
         onCreateGallery = { viewModel.createGallery(it) },
-        onDeleteGallery = { viewModel.deleteGallery(it) },
         viewModel = viewModel
     )
 }

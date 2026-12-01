@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -54,21 +55,25 @@ internal fun GalleryDetailView(
     onBack: () -> Unit,
     onAddPhotos: (List<String>) -> Unit,
     viewModel: SecureGalleryViewModel,
-    // Read-only smart-album view: no target album to add into, so every "Add
-    // Photos" affordance is hidden. Per-item Remove still works (routed to the
-    // item's real owning album by the view model).
-    readOnly: Boolean = false,
 ) {
+    // L1: what this view offers depends on what it is — the Secure Gallery
+    // (Import from the regular gallery), a smart filter over it (nothing to
+    // add into), or a custom album (filled FROM the Secure Gallery, deletable).
+    val viewKind = viewModel.viewKind ?: SecureViewKind.ALBUM
+    val libraryId = viewModel.libraryGallery?.id
     var showAddPhotos by remember { mutableStateOf(false) }
     var selectedBlobIds by remember { mutableStateOf(emptySet<String>()) }
     // Internal viewer state — show secure items only, not the main gallery
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
 
-    // Cross-secure-album move picker (#31): pull media in from the user's OTHER
-    // secure albums. A photo lives in one secure album, so this is a move.
+    // An album's "Add photos" picker (L1): Secure Gallery photos not yet in it.
+    // Replaced the #31 move picker — a photo is added to albums, never moved.
     var showMovePicker by remember { mutableStateOf(false) }
     var moveSelectedIds by remember { mutableStateOf(emptySet<String>()) }
-    val otherSecureItems = viewModel.otherSecureItems
+    val addableFromLibrary = viewModel.addableFromLibrary
+    // Album menu → Delete album, confirmed with a count (no per-tile trash icon).
+    var showAlbumMenu by remember { mutableStateOf(false) }
+    var confirmDeleteAlbum by remember { mutableStateOf(false) }
 
     // ── Add-photos picker source state ──────────────────────────────────────
     var pickerTab by remember { mutableStateOf(PickerTab.All) }
@@ -142,21 +147,17 @@ internal fun GalleryDetailView(
         // The SAME expansion `removeItems` will apply, so the prompt counts the
         // batch that is actually removed rather than the tiles that were tapped.
         val expanded = SecureMovePlan.expandForRemoval(items, targets)
-        val memberships = expanded.map { item ->
-            // No owning album id means we cannot even name the membership set to
-            // count, which is unknown — not zero.
-            val owning = item.galleryId ?: viewModel.selectedGallery?.id
-            if (owning == null) null
-            else AlbumRemoval.otherSecureAlbumCount(item.galleries, owning)
-        }
-        // The album NAME must come from the OWNING album, not the open view: in
-        // a smart view `title` is "Videos", and naming that as the thing being
-        // removed from is wrong in the one dialog whose whole job is accuracy. A
-        // batch spanning several albums names none rather than the wrong one.
-        val owningName =
-            if (!readOnly) title
-            else expanded.mapNotNull { it.galleryName }.distinct().singleOrNull()
-        val verdict = AlbumRemoval.secureRemovalPrompt(memberships, owningName)
+        // L1: from the Secure Gallery or a smart view = Move out of Secure; from
+        // an album = un-file. No library (older server) = the Z1e count path.
+        // The album NAME is the open album's; a smart view's title ("Videos") is
+        // never the owning album, so it passes none.
+        val decision = SecureLibrary.removalDecision(
+            expanded = expanded,
+            libraryId = libraryId,
+            fallbackGalleryId = viewModel.selectedGallery?.id,
+            albumName = if (viewKind == SecureViewKind.ALBUM) title else null,
+        )
+        val verdict = decision.verdict
         AlertDialog(
             onDismissRequest = { pendingRemoval = null },
             title = { Text(verdict.prompt.title) },
@@ -168,7 +169,9 @@ internal fun GalleryDetailView(
                         viewModel.removeItems(targets)
                         exitSelection()
                         viewerIndex = null
-                    }) { Text("Remove") }
+                    }) {
+                        Text(if (decision.mode == SecureRemovalMode.LIBRARY) "Move out of Secure" else "Remove")
+                    }
                     // Recovery, not just a refusal — re-fetching the feeds is the
                     // only thing that can resolve the unknown.
                     is SecureRemovalVerdict.Blocked -> TextButton(onClick = {
@@ -179,6 +182,27 @@ internal fun GalleryDetailView(
             },
             dismissButton = {
                 TextButton(onClick = { pendingRemoval = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Deleting the open album (L1): its photos stay in the Secure Gallery, and
+    // the prompt says so with the count.
+    val openAlbum = viewModel.selectedGallery
+    if (confirmDeleteAlbum && openAlbum != null && viewKind == SecureViewKind.ALBUM) {
+        val prompt = AlbumRemoval.secureAlbumDeletePrompt(openAlbum.name, openAlbum.itemCount)
+        AlertDialog(
+            onDismissRequest = { confirmDeleteAlbum = false },
+            title = { Text(prompt.title) },
+            text = { Text(prompt.body) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteAlbum = false
+                    viewModel.deleteGallery(openAlbum)
+                }) { Text("Delete album", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteAlbum = false }) { Text("Cancel") }
             }
         )
     }
@@ -300,7 +324,11 @@ internal fun GalleryDetailView(
                             },
                             enabled = selectedItemIds.isNotEmpty()
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = "Remove selected")
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = if (viewKind == SecureViewKind.ALBUM) "Remove from album"
+                                    else "Move out of Secure",
+                            )
                         }
                     }
                 )
@@ -325,23 +353,45 @@ internal fun GalleryDetailView(
                         if (displayItems.size > 1 && !showAddPhotos && !showMovePicker) {
                             AlbumSortMenu(viewModel.displaySecureSort) { viewModel.selectSecureSortField(it) }
                         }
-                        if (!readOnly && !showAddPhotos && !showMovePicker) {
-                            // Move in from other secure albums (#31) — only when
-                            // there is somewhere to pull from.
-                            if (otherSecureItems.isNotEmpty()) {
-                                TextButton(onClick = {
-                                    showMovePicker = true
-                                    moveSelectedIds = emptySet()
-                                }) { Text("From secure") }
-                            }
-                            IconButton(onClick = {
-                                showAddPhotos = true
-                                selectedBlobIds = emptySet()
-                                pickerTab = PickerTab.All
-                                browsingAlbumId = null
-                                viewModel.selectPickerSource("all")
-                            }) {
-                                Icon(Icons.Default.Add, contentDescription = "Add Photos")
+                        if (!showAddPhotos && !showMovePicker) {
+                            when (viewKind) {
+                                // Photos come IN from the regular gallery here.
+                                SecureViewKind.LIBRARY -> IconButton(onClick = {
+                                    showAddPhotos = true
+                                    selectedBlobIds = emptySet()
+                                    pickerTab = PickerTab.All
+                                    browsingAlbumId = null
+                                    viewModel.selectPickerSource("all")
+                                }) {
+                                    Icon(Icons.Default.Add, contentDescription = "Import photos")
+                                }
+                                // An album is filled FROM the Secure Gallery.
+                                SecureViewKind.ALBUM -> {
+                                    IconButton(onClick = {
+                                        showMovePicker = true
+                                        moveSelectedIds = emptySet()
+                                    }) {
+                                        Icon(Icons.Default.Add, contentDescription = "Add photos from Secure Gallery")
+                                    }
+                                    Box {
+                                        IconButton(onClick = { showAlbumMenu = true }) {
+                                            Icon(Icons.Default.MoreVert, contentDescription = "Album options")
+                                        }
+                                        DropdownMenu(
+                                            expanded = showAlbumMenu,
+                                            onDismissRequest = { showAlbumMenu = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Delete album", color = MaterialTheme.colorScheme.error) },
+                                                onClick = {
+                                                    showAlbumMenu = false
+                                                    confirmDeleteAlbum = true
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                SecureViewKind.SMART -> Unit
                             }
                         }
                     }
@@ -364,16 +414,16 @@ internal fun GalleryDetailView(
             }
 
             if (showMovePicker) {
-                MoveFromSecurePanel(
-                    items = otherSecureItems,
+                AddFromLibraryPanel(
+                    items = addableFromLibrary,
                     selectedIds = moveSelectedIds,
                     viewModel = viewModel,
                     onToggle = { id ->
                         moveSelectedIds = if (id in moveSelectedIds)
                             moveSelectedIds - id else moveSelectedIds + id
                     },
-                    onMove = {
-                        viewModel.moveItemsIntoSelected(moveSelectedIds.toList())
+                    onAdd = {
+                        viewModel.addFromLibrary(moveSelectedIds.toList())
                         showMovePicker = false
                         moveSelectedIds = emptySet()
                     },
@@ -444,17 +494,31 @@ internal fun GalleryDetailView(
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("This album is empty.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (!readOnly) {
+                            Text(
+                                when (viewKind) {
+                                    SecureViewKind.LIBRARY ->
+                                        "Nothing in your Secure Gallery yet. Import photos to hide them here."
+                                    SecureViewKind.ALBUM -> "This album is empty."
+                                    SecureViewKind.SMART -> "Nothing here."
+                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 24.dp),
+                            )
+                            if (viewKind != SecureViewKind.SMART) {
                                 Spacer(Modifier.height(8.dp))
                                 Button(onClick = {
-                                    showAddPhotos = true
-                                    selectedBlobIds = emptySet()
-                                    pickerTab = PickerTab.All
-                                    browsingAlbumId = null
-                                    viewModel.selectPickerSource("all")
+                                    if (viewKind == SecureViewKind.LIBRARY) {
+                                        showAddPhotos = true
+                                        selectedBlobIds = emptySet()
+                                        pickerTab = PickerTab.All
+                                        browsingAlbumId = null
+                                        viewModel.selectPickerSource("all")
+                                    } else {
+                                        showMovePicker = true
+                                        moveSelectedIds = emptySet()
+                                    }
                                 }) {
-                                    Text("Add Photos")
+                                    Text(if (viewKind == SecureViewKind.LIBRARY) "Import photos" else "Add photos")
                                 }
                             }
                         }
@@ -717,22 +781,22 @@ private fun ColumnScope.AddPhotosPanel(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Move-from-secure panel — pick items from the user's OTHER secure albums (#31)
+// Add-from-library panel — an album picks from the Secure Gallery (L1)
 // ─────────────────────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ColumnScope.MoveFromSecurePanel(
+private fun ColumnScope.AddFromLibraryPanel(
     items: List<SecureGalleryItem>,
     selectedIds: Set<String>,
     viewModel: SecureGalleryViewModel,
     onToggle: (String) -> Unit,
-    onMove: () -> Unit,
+    onAdd: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    // Collapse bursts so one tile represents a stack. Picking it moves the WHOLE
-    // stack — SecureMovePlan.planPull expands it, exactly as a removal does —
-    // because moving only the cover split bursts across albums (TODO.md S5).
+    // Collapse bursts so one tile represents a stack. Picking it adds the WHOLE
+    // stack — the view model expands it through SecureMovePlan, as a removal
+    // does — because carrying only the cover split bursts (TODO.md S5).
     val display = remember(items) { collapseSecureBursts(items) }
     val burstCounts = remember(items) {
         items.mapNotNull { it.burstId }.filter { it.isNotEmpty() }.groupingBy { it }.eachCount()
@@ -749,7 +813,7 @@ private fun ColumnScope.MoveFromSecurePanel(
     ) {
         Text("Selected ${selectedIds.size}", style = MaterialTheme.typography.bodyMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onMove, enabled = selectedIds.isNotEmpty()) { Text("Move here") }
+            Button(onClick = onAdd, enabled = selectedIds.isNotEmpty()) { Text("Add here") }
             OutlinedButton(onClick = onCancel) { Text("Cancel") }
         }
     }
@@ -759,7 +823,11 @@ private fun ColumnScope.MoveFromSecurePanel(
             modifier = Modifier.fillMaxWidth().padding(32.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text("No other secure albums to move from.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Everything in your Secure Gallery is already in this album. " +
+                    "Import more photos into the Secure Gallery first.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         return
     }
