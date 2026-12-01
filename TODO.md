@@ -1190,6 +1190,24 @@ body empty — "Uncaught exception"); not investigated.
   Undo = `POST /api/admin/maintenance/secure-clones/undo {run_id, apply:true}` until purge.
   Purge (the only unlink, 36.9 GB) only after the owner has looked at both clients.
 
+### Deploys 2026-12-01 (S1..S5 + N5)
+- **#1** `e6e111f` → `08eb265` (`-NoWipe -SkipAssets`, APK with N5). Backup
+  `/root/sp-deploy-backups/s-20261201-001206/` (integrity ok, counts = live: 17,565 photos /
+  65,556 blobs / migr 43 / gi 11,421 / 11,362 clones); image `rollback-e6e111f` (`e3fa7fb14668`).
+- **#2** `08eb265` → `d568afc` (server only: reclaim dry-run query 300 s+ → 2 s). Backup
+  `/root/sp-deploy-backups/s-20261201-003528/` (migr 45, counts = live); image `rollback-08eb265`.
+- **Verified 00:39Z:** HEAD `d568afc` clean, image `30822c1dc46e` healthy, health 200, migr 45,
+  gi 11,421 all `clone`, protect trigger present, egi triggers 3 / indexes 4, reclaim route 401
+  unauthenticated, secure originals at 1970 = 0, counts unchanged.
+- **Reclaim dry run, read-only SQL mirror of the endpoint on live:** 11,362 candidates /
+  11,421 memberships / 36,827 MB; 0 kept for any reason. Apply-time file check (stat, read-only):
+  11,362/11,362 originals present at exactly the clone's size; 0 clone files missing. Vault 51%.
+- Rollback A valid while 0 `moved` rows: `docker tag simple-photos-server:rollback-e6e111f
+  simple-photos-server:latest` + `git -C /opt/simple-photos reset --hard e6e111f` + compose
+  `up -d --force-recreate --no-build`; web/APK from the backup dir. Rollback B otherwise (§S6 plan).
+- **Owed:** owner OK → reclaim apply (second backup first) → both clients checked → purge.
+  Device: N5 (toggle off ⇒ no secure prompt).
+
 ### S NOT doing (and why)
 - Not replicating moved originals' `photos` rows to a backup (the backup keeps parity with the
   clone era: membership + encrypted blob/thumb, no photo row). → F14.
