@@ -8,8 +8,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import com.simplephotos.security.SecureGalleryCredential
+import com.simplephotos.security.secureBiometricOffered
 
 @Composable
 fun SecureGalleryScreen(
@@ -27,31 +27,24 @@ fun SecureGalleryScreen(
         ) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
-    val encryptedPrefs = remember {
-        try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                "secure_gallery_prefs",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (_: Exception) { null }
-    }
-
     val hasStoredPassword = remember {
-        val has = encryptedPrefs?.getString("gallery_password", null) != null
+        val has = SecureGalleryCredential.read(context) != null
         Log.d("SecureGalleryBio", "canUseBiometric=$canUseBiometric hasStoredPassword=$has")
         has
     }
 
+    // N5: the app's Biometric Lock toggle decides; hardware + a stored password
+    // only make it possible. Not offered until the toggle has been read.
+    val biometricOffered = secureBiometricOffered(
+        appToggleOn = viewModel.biometricToggleOn == true,
+        hardwareReady = canUseBiometric,
+        hasStoredPassword = hasStoredPassword,
+    )
+
     // Launch biometric prompt
     val promptBiometric: () -> Unit = {
-        if (activity != null && canUseBiometric) {
-            val storedPw = encryptedPrefs?.getString("gallery_password", null)
+        if (activity != null && biometricOffered) {
+            val storedPw = SecureGalleryCredential.read(context)
             if (storedPw != null) {
                 Log.d("SecureGalleryBio", "Launching biometric prompt (stored password available)")
                 val executor = ContextCompat.getMainExecutor(context)
@@ -73,13 +66,13 @@ fun SecureGalleryScreen(
                 Log.w("SecureGalleryBio", "Biometric requested but no stored password")
             }
         } else {
-            Log.w("SecureGalleryBio", "Biometric requested but not available (activity=$activity canUseBiometric=$canUseBiometric)")
+            Log.w("SecureGalleryBio", "Biometric requested but not offered (activity=$activity offered=$biometricOffered toggle=${viewModel.biometricToggleOn} canUseBiometric=$canUseBiometric)")
         }
     }
 
     // ── Password Gate ─────────────────────────────────
     if (!viewModel.isAuthenticated) {
-        Log.d("SecureGalleryBio", "Showing PasswordGate: canUseBiometric=${canUseBiometric && hasStoredPassword}")
+        Log.d("SecureGalleryBio", "Showing PasswordGate: biometricOffered=$biometricOffered")
         PasswordGate(
             onBack = onBack,
             onUnlock = { password ->
@@ -87,7 +80,7 @@ fun SecureGalleryScreen(
             },
             isLoading = viewModel.authLoading,
             error = viewModel.authError,
-            canUseBiometric = canUseBiometric && hasStoredPassword,
+            canUseBiometric = biometricOffered,
             onBiometricRequest = promptBiometric
         )
         return

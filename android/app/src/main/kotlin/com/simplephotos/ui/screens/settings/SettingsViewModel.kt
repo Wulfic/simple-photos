@@ -9,8 +9,6 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.simplephotos.data.local.AppDatabase
 import com.simplephotos.data.local.entities.SyncStatus
 import com.simplephotos.data.remote.ApiService
@@ -22,6 +20,7 @@ import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_SERVER_URL
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_THUMBNAIL_SIZE
 import com.simplephotos.ui.screens.viewer.KEY_CELLULAR_DATA_SAVER
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_USERNAME
+import com.simplephotos.security.SecureGalleryCredential
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -228,22 +227,10 @@ class SettingsViewModel @Inject constructor(
                 if (response.isSuccessful) {
                     biometricEnabled = true
                     dataStore.edit { it[KEY_BIOMETRIC_ENABLED] = true }
-                    // Persist password for Secure Gallery biometric auto-unlock
-                    try {
-                        val masterKey = MasterKey.Builder(appContext)
-                            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                            .build()
-                        val encPrefs = EncryptedSharedPreferences.create(
-                            appContext,
-                            "secure_gallery_prefs",
-                            masterKey,
-                            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                        )
-                        encPrefs.edit().putString("gallery_password", password).apply()
-                    } catch (_: Exception) {
-                        // Non-fatal: biometric is enabled but gallery auto-unlock may not work
-                    }
+                    // Persist password for Secure Gallery biometric auto-unlock.
+                    // Non-fatal on failure (logged inside): biometric is on, but
+                    // the secure gate will ask for the password.
+                    SecureGalleryCredential.store(appContext, password)
                     onSuccess()
                 } else {
                     onError("Incorrect password")
@@ -261,21 +248,7 @@ class SettingsViewModel @Inject constructor(
             biometricEnabled = false
             dataStore.edit { it[KEY_BIOMETRIC_ENABLED] = false }
             // Clear stored Secure Gallery password when biometric is disabled
-            try {
-                val masterKey = MasterKey.Builder(appContext)
-                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                    .build()
-                val encPrefs = EncryptedSharedPreferences.create(
-                    appContext,
-                    "secure_gallery_prefs",
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
-                encPrefs.edit().remove("gallery_password").apply()
-            } catch (_: Exception) {
-                // Non-fatal
-            }
+            SecureGalleryCredential.clear(appContext)
         }
     }
 

@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import com.simplephotos.data.SecureBlobIds
 import com.simplephotos.data.SecureSmartAlbum
 import com.simplephotos.data.SecureSmartAlbums
@@ -22,6 +24,7 @@ import com.simplephotos.data.remote.dto.SecureGalleryItem
 import com.simplephotos.data.repository.AlbumRepository
 import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.data.repository.SecureGalleryRepository
+import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_BIOMETRIC_ENABLED
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -58,8 +61,28 @@ data class PickerAlbum(
 class SecureGalleryViewModel @Inject constructor(
     private val secureGalleryRepository: SecureGalleryRepository,
     private val photoRepository: PhotoRepository,
-    private val albumRepository: AlbumRepository
+    private val albumRepository: AlbumRepository,
+    private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
+
+    /**
+     * The app's Biometric Lock toggle (N5): the secure gate offers biometrics
+     * only when the user turned it on. `null` until read; read failures fail
+     * CLOSED to false (the password still works).
+     */
+    var biometricToggleOn by mutableStateOf<Boolean?>(null)
+        private set
+
+    init {
+        viewModelScope.launch {
+            biometricToggleOn = try {
+                dataStore.data.first()[KEY_BIOMETRIC_ENABLED] ?: false
+            } catch (e: Exception) {
+                Log.e(TAG, "could not read the Biometric Lock preference; not offering biometrics", e)
+                false
+            }
+        }
+    }
 
     // Auth gate
     var isAuthenticated by mutableStateOf(false)

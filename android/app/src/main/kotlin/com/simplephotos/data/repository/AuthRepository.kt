@@ -175,6 +175,11 @@ class AuthRepository @Inject constructor(
         // be told explicitly — same reasoning as the sync cursor above.
         secureGalleryRepository.forgetSecureBlobIds()
         dataStore.edit { SessionPrefs.clearForLogout(it) }
+        // The secure-album biometric credential is this account's PASSWORD and
+        // lives outside DataStore, so the clear above never reached it: it
+        // outlived every logout, and the secure gate kept prompting with the
+        // Biometric Lock toggle (which that clear DID reset) showing "off" (N5).
+        com.simplephotos.security.SecureGalleryCredential.clear(context)
         keyManager.clearKey()
         // Drop the secure-album unlock token so a re-login must re-unlock.
         com.simplephotos.data.remote.GalleryTokenHolder.token = null
