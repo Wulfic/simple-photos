@@ -1363,6 +1363,13 @@ body empty — "Uncaught exception"); not investigated.
   046 may stay (`set_ignore_missing(true)`, `db.rs:138`; old binary never reads it). Verify: migr 46,
   counts unchanged, health, 0 ERROR; then the ENDPOINT dry run must equal the mirror (1,412).
   **Apply waits for the owner** (rewrites 1,412 photo rows' thumb ids; old blobs to quarantine).
+  **Deployed 2026-12-01 07:19Z** `5232824` → `7212906`. Backup `/root/sp-deploy-backups/n3f-20261201-071651/`
+  (counts = live, migr 45); image `rollback-5232824` (`7fcb17779718`). Verified: migr 46, counts
+  unchanged, health 200, 0 ERROR/WARN. **Endpoint dry run = mirror: 1,412 / 5,620 MB, 179 ms.**
+  Apply method (once OK'd): scratchpad `n3f_api.ps1 -Mode apply -ExpectCandidates 1412 -Limit 25
+  -MaxBatches N` — each batch re-runs the dry run and confirms ITS count, stops on any
+  failure/change. ~ffmpeg per GIF ⇒ run a first batch of 25, check both clients, then the rest.
+  Undo per run: `POST .../gif-thumbnails/undo {run_id, apply:true}`; purge per run after the owner looks.
 
 ### N3 NOT doing (and why)
 - Android `HttpLoggingInterceptor` at HEADERS for every request, release builds too — app-wide,
