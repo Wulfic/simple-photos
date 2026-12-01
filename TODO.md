@@ -1806,18 +1806,46 @@ N3f has its own undo (quarantine) — designed with it.
 ### Plan — one commit each, in order
 - [x] **T0 docs:** stale TODO boxes (S2–S6, N3f/g done; N1/N3/N6/N7/N9–N12 shipped, device
       check owed) → checked, with one "Owed on device" list in §5.
-- [ ] **D1 android lint:** `BackStackTracker` + NavGraph wiring; lint 0 errors; then lint gated
+- [x] **D1 android lint:** `a70f374` (lint 0 err / 128 warn; JVM 510). `BackStackTracker` + NavGraph wiring; lint 0 errors; then lint gated
       in the ground rules.
-- [ ] **D2 tests(e2e):** test_85/86 home pin + home-exclusion test; server `infer_home`
+- [x] **D2** `ebacf98` test_85/86 home pin + home-exclusion test; server `infer_home`
       tie-break (unit test RED first).
-- [ ] **D3 tests(e2e):** test_71 on the real pipeline.
-- [ ] **D4 tests(e2e):** test_21 after verifying the 8 extra blobs.
-- [ ] **D5 android:** delete `planPull`/`moveItem`.
-- [ ] **W1 search GIFs:** server `SearchResult.encrypted_blob_id` (+E2E), web tile sniffs its
+- [x] **D3** `7985a9d` test_71 on the real pipeline. + **D3b** `eba94bf` test_67 opens the SQLCipher DB
+      (`helpers.open_server_db`, new pinned dep `sqlcipher3-wheels`) — 36 errors → 36 pass.
+- [x] **D4** `be82477` test_21: extras verified = encrypt-at-rest twins (assert derives them).
+      + **D6** `56ec296` test_19 read the server log as cp1252 (UnicodeDecodeError after test_07/43).
+- [x] **D5** `9194e2e` dead move path removed on BOTH clients (server `/move` kept for old APKs).
+- [x] **W1** `1754c1d` search GIFs: server `SearchResult.encrypted_blob_id` (+E2E), web tile sniffs its
       thumb and uses `useGifAutoplay` (vitest wiring RED first).
+      **Found while writing W1's E2E (RED on `9194e2e`):** server Search returned a photo moved into
+      the Secure Gallery — name + tile, no unlock. Search now uses `ELIGIBLE_PREDICATE` (same
+      commit; test_109).
+- [ ] **S7 server (found W1, code read — RED first):** the whole geo module (`geo/handlers.rs`,
+      ~20 `FROM photos` queries: locations, map, timeline, memories, trips + their photo lists,
+      counts) has no secure exclusion ⇒ secured photos likely surface in Places/Map/Timeline/
+      Memories/Trips. E2E: GPS photo → secure it → absent from every geo endpoint. Fix = the
+      shared `ELIGIBLE_PREDICATE` (alias `p`), plus a guard test that every geo `FROM photos`
+      carries it.
 - [ ] **N4 android:** `BackupTriage` (pure, JVM) + `ServerHashLookup.prefetch` (batched) +
       worker wiring + count query. RED: wiring test + count test.
-- [ ] **N8a measure:** export + offline evaluator → choose algorithm/params (numbers here).
+- [x] **N8a measure:** export + offline evaluator → choose algorithm/params (numbers here).
+      Evaluator = scratchpad `n8_eval3.py` (numpy, 10 s). Proxies over the 11,610 live faces:
+      `conflict` = two DISSIMILAR (< 0.5) faces of one photo in one person (near-certain merge
+      error; plain "same photo" is polluted by 89 duplicate detections/collage copies ≥ 0.8).
+      | variant | conflict | impure | biggest | split pairs ≥ .5 | people ≥3 | faces covered |
+      |---|---|---|---|---|---|---|
+      | live as stored | 348 | 229 | 1,554 (12%) | 8 | 440 | 7,621 |
+      | today's algorithm t=.42 | 316 | 172 | 1,445 (10%) | 8 | 451 | 7,580 |
+      | DBSCAN t=.42 k=3 (Immich-style) | 1,444† | 767 | 2,343 (27%) | 2 | 404 | 6,770 |
+      | **chosen** | **65** | **11** | **445 (0%)** | 16 | 432 | 7,111 |
+      († old metric, before the duplicate split — DBSCAN alone chains WORSE here.)
+      **Chosen:** link threshold 0.46; a face may LINK only if it is ≥ 48 px (long bbox edge) and
+      has ≥ 1 neighbour ≥ 0.46 — smaller/isolated faces only JOIN their best linkable neighbour's
+      person; centroid-linkage guard kept; **soft cannot-link**: never merge two clusters that
+      hold dissimilar (< 0.5) faces of the same photo; then a centroid merge pass at ≥ 0.5 under
+      the same cannot-link (recovers splits). Plain cannot-link (any shared photo) rejected:
+      duplicates/collages made split pairs 55–98. Threshold 0.5 rejected: −10% coverage for no
+      conflict gain once cannot-link is on.
 - [ ] **N8b server:** clustering algorithm change (unit tests on synthetic embeddings: chain
       through low-quality faces must not merge; same-person split halves must join).
 - [ ] **N8c server:** stable incremental assignment + ghost cleanup + manual corrections kept;
