@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.simplephotos.ui.components.rememberBytesRequest
 import com.simplephotos.ui.components.rememberThumbnailRequest
 import com.simplephotos.R
 import com.simplephotos.data.local.entities.PhotoEntity
@@ -109,10 +110,7 @@ internal fun SecureItemTile(
                 strokeWidth = 2.dp
             )
             gifBytes != null -> AsyncImage(
-                model = rememberThumbnailRequest(
-                    data = java.nio.ByteBuffer.wrap(gifBytes!!),
-                    crossfade = false,
-                ),
+                model = rememberBytesRequest(gifBytes!!),
                 contentDescription = "Secure photo",
                 modifier = Modifier.fillMaxSize().then(crop.modifier),
                 contentScale = crop.scale,
