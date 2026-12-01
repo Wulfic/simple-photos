@@ -1820,13 +1820,13 @@ N3f has its own undo (quarantine) — designed with it.
       **Found while writing W1's E2E (RED on `9194e2e`):** server Search returned a photo moved into
       the Secure Gallery — name + tile, no unlock. Search now uses `ELIGIBLE_PREDICATE` (same
       commit; test_109).
-- [ ] **S7 server (found W1, code read — RED first):** the whole geo module (`geo/handlers.rs`,
+- [x] **S7** `2f29549` (test_110 RED on all 7 endpoints, now green): the whole geo module (`geo/handlers.rs`,
       ~20 `FROM photos` queries: locations, map, timeline, memories, trips + their photo lists,
       counts) has no secure exclusion ⇒ secured photos likely surface in Places/Map/Timeline/
       Memories/Trips. E2E: GPS photo → secure it → absent from every geo endpoint. Fix = the
       shared `ELIGIBLE_PREDICATE` (alias `p`), plus a guard test that every geo `FROM photos`
       carries it.
-- [ ] **N4 android:** `BackupTriage` (pure, JVM) + `ServerHashLookup.prefetch` (batched) +
+- [x] **N4** `9e039c4` (JVM 522; RED check of the wiring guards was ambiguous — re-verify on device: next re-login pass logs `Backup triage` with lookupRequests ≈ rows/500): `BackupTriage` (pure, JVM) + `ServerHashLookup.prefetch` (batched) +
       worker wiring + count query. RED: wiring test + count test.
 - [x] **N8a measure:** export + offline evaluator → choose algorithm/params (numbers here).
       Evaluator = scratchpad `n8_eval3.py` (numpy, 10 s). Proxies over the 11,610 live faces:
