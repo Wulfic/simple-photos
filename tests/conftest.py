@@ -26,6 +26,7 @@ import pytest
 # Allow importing helpers from the tests directory
 sys.path.insert(0, os.path.dirname(__file__))
 from helpers import (
+    E2E_JWT_SECRET,
     APIClient,
     random_password,
     random_username,
@@ -159,7 +160,7 @@ default_quota_bytes = 0
 max_blob_size_bytes = 104857600
 
 [auth]
-jwt_secret = "e2e_test_jwt_secret_must_be_at_least_32_characters_long_for_security"
+jwt_secret = "{E2E_JWT_SECRET}"
 access_token_ttl_secs = 86400
 refresh_token_ttl_days = 30
 allow_registration = true

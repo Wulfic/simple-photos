@@ -10,12 +10,12 @@ generates locally (AI face/object detection, reverse geocoding).
 Strategy:
   1. Create one user on the primary, upload one photo.
   2. Insert synthetic AI / geo / tag / user-settings rows directly into
-     the primary's SQLite DB and patch the photos row with extended
-     EXIF + geo + subtype columns.  This bypasses the AI/geo runtimes
+     the primary's (SQLCipher) DB via helpers.open_server_db and patch the
+     photos row with extended EXIF + geo + subtype columns.  This bypasses the AI/geo runtimes
      (which need ONNX models / network) but exercises the exact same
      replication path on the wire.
   3. Trigger a backup sync.
-  4. Read the backup's SQLite DB directly and assert that every row
+  4. Read the backup's DB directly and assert that every row
      and column round-tripped intact.
 
 Each table / column-group is its own DDT row so a single regression
@@ -23,14 +23,16 @@ points to the exact field that broke.
 """
 
 import os
-import sqlite3
 import time
 from datetime import datetime, timezone
 
 import pytest
+import sqlcipher3
+
 from helpers import (
     APIClient,
     generate_test_jpeg,
+    open_server_db,
     random_username,
     trigger_and_wait,
     unique_filename,
@@ -70,7 +72,7 @@ def populated_and_synced(primary_admin, primary_server, backup_server,
 
     # ── Direct DB injection on primary ───────────────────────────────
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    pdb = sqlite3.connect(primary_server.db_path)
+    pdb = open_server_db(primary_server.db_path)
     try:
         pdb.execute(
             """UPDATE photos SET
@@ -160,8 +162,8 @@ def populated_and_synced(primary_admin, primary_server, backup_server,
 
 
 def _backup_row(query, params=()):
-    db = sqlite3.connect(f"file:{_state['backup_db']}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
+    db = open_server_db(_state['backup_db'], read_only=True)
+    db.row_factory = sqlcipher3.Row
     try:
         return db.execute(query, params).fetchone()
     finally:
@@ -169,8 +171,8 @@ def _backup_row(query, params=()):
 
 
 def _backup_rows(query, params=()):
-    db = sqlite3.connect(f"file:{_state['backup_db']}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
+    db = open_server_db(_state['backup_db'], read_only=True)
+    db.row_factory = sqlcipher3.Row
     try:
         return db.execute(query, params).fetchall()
     finally:
@@ -352,7 +354,7 @@ def test_metadata_pruning_after_delete(populated_and_synced, primary_admin,
     assert "vacation" in pre
 
     # Delete on primary directly (avoid auth complexity for system rows).
-    pdb = sqlite3.connect(s["primary_db"])
+    pdb = open_server_db(s["primary_db"])
     try:
         pdb.execute(
             "DELETE FROM photo_tags WHERE photo_id = ? AND user_id = ? AND tag = ?",

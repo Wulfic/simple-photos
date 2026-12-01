@@ -14,6 +14,31 @@ from typing import Optional
 import requests
 
 
+# The E2E servers' `[auth] jwt_secret` (conftest writes it into every config).
+# The server derives its SQLCipher key from it, so tests that must read or
+# seed the database directly open it with `open_server_db`.
+E2E_JWT_SECRET = "e2e_test_jwt_secret_must_be_at_least_32_characters_long_for_security"
+
+
+def open_server_db(db_path: str, *, read_only: bool = False):
+    """Open an E2E server's database the way the server does.
+
+    The database is SQLCipher-encrypted (server/src/db.rs `derive_db_key`:
+    passphrase = sha256("simple-photos-db-encryption:" + jwt_secret) as hex), so
+    Python's built-in `sqlite3` reports "file is not a database". Returns a
+    DB-API connection with `sqlite3`-compatible `Row` support via
+    `row_factory = sqlcipher3.Row`.
+    """
+    import sqlcipher3  # tests/requirements.txt: sqlcipher3-wheels
+
+    key = hashlib.sha256(f"simple-photos-db-encryption:{E2E_JWT_SECRET}".encode()).hexdigest()
+    target = f"file:{db_path}?mode=ro" if read_only else f"file:{db_path}"
+    db = sqlcipher3.connect(target, uri=True)
+    db.execute(f"PRAGMA key = '{key}'")
+    db.execute("SELECT count(*) FROM sqlite_master").fetchone()  # fail here, not mid-test
+    return db
+
+
 _client_counter = 0
 
 
