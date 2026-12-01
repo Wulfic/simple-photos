@@ -557,6 +557,11 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       `rollback-0fae15f`). Rollback: that image + `git reset --hard 0fae15f` + web-dist/APK from the
       backup. Verify: HEAD, health, migr 47, counts unchanged, secure feed items carry `filename`,
       0 ERROR.
+      **DEPLOYED 2026-12-01 08:18Z** `0fae15f` → `6b5a82c` (backup `/root/sp-deploy-backups/n9-20261201-081340/`,
+      image `rollback-0fae15f`). Verified: HEAD clean, health 200, migr 47, counts unchanged, 0 ERROR/WARN;
+      live aggregate feed 11,362/11,362 items carry `filename`. APK (N9c + N10a) staged at
+      `/downloads/android`. **Owed: owner installs the APK; checks sort on both clients + Android
+      secure GIF tiles animate.**
 - [ ] **N10 GIFs and videos don't autoplay in secure albums.** (owner 2026-11-30) They autoplay
       elsewhere (regular viewer/grid). Check which autoplay path the secure viewer/tiles skip —
       likely because secure media comes from decrypted blob bytes, not the server URL the
