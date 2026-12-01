@@ -9,6 +9,8 @@
 package com.simplephotos.ui.screens.library
 
 import android.util.Log
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -46,12 +48,16 @@ import com.simplephotos.ui.navigation.DetailNavBar
 import com.simplephotos.data.album.GridPhotoIds
 import com.simplephotos.data.album.gridPhotoIds
 import com.simplephotos.data.repository.AiRepository
+import com.simplephotos.data.repository.DiagnosticRepository
 import com.simplephotos.data.repository.GeoRepository
 import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.data.remote.dto.*
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_DIAGNOSTIC_LOGGING
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -419,7 +425,10 @@ fun PeopleScreen(
 class PersonDetailViewModel @Inject constructor(
     private val repo: AiRepository,
     private val photoRepo: PhotoRepository,
+    private val diagnosticRepository: DiagnosticRepository,
+    private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
+    val renameState = ClusterRenameState()
     var loading by mutableStateOf(true); private set
     var error by mutableStateOf<String?>(null); private set
     var grid by mutableStateOf(GridPhotoIds.EMPTY); private set
@@ -441,22 +450,20 @@ class PersonDetailViewModel @Inject constructor(
         }
     }
 
-    /** Rename this person (face cluster). Optimistically updates the title; on
-     *  failure logs, surfaces the error and leaves the old label. */
+    /** Rename this person (face cluster). [onDone] (close the dialog) runs only
+     *  on success; a failure stays in the dialog via [renameState] (R2). */
     fun rename(clusterId: Long, name: String, onDone: () -> Unit) {
         viewModelScope.launch {
-            val outcome = performClusterRename(name) {
-                withContext(Dispatchers.IO) { repo.renameFaceCluster(clusterId.toString(), it) }
-            }
+            val outcome = renameState.submit(
+                name,
+                rename = { withContext(Dispatchers.IO) { repo.renameFaceCluster(clusterId.toString(), it) } },
+                report = { reportRenameFailure(diagnosticRepository, dataStore, "face", clusterId, it) },
+            )
             when (outcome) {
-                is RenameOutcome.Renamed -> { label = outcome.label; error = null }
-                is RenameOutcome.Failed -> {
-                    Log.e(TAG, "Rename of face cluster $clusterId failed: ${outcome.message}")
-                    error = outcome.message
-                }
+                is RenameOutcome.Renamed -> { label = outcome.label; onDone() }
+                is RenameOutcome.Failed -> Unit
                 RenameOutcome.Skipped -> Unit
             }
-            onDone()
         }
     }
 }
@@ -489,7 +496,9 @@ fun PersonDetailScreen(
         RenameClusterDialog(
             current = vm.label,
             title = "Rename person",
-            onDismiss = { showRename = false },
+            saving = vm.renameState.saving,
+            error = vm.renameState.error,
+            onDismiss = { showRename = false; vm.renameState.clearError() },
             onConfirm = { newName -> vm.rename(clusterId, newName) { showRename = false } },
         )
     }
@@ -501,9 +510,11 @@ fun PersonDetailScreen(
  * "for a person/pet cluster" while hardcoding "Rename person" — reusing it for
  * pets (#39) without this would have shown a pet owner the word "person". */
 @Composable
-private fun RenameClusterDialog(
+internal fun RenameClusterDialog(
     current: String,
     title: String,
+    saving: Boolean,
+    error: String?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -516,17 +527,45 @@ private fun RenameClusterDialog(
                 value = value,
                 onValueChange = { value = it },
                 singleLine = true,
+                enabled = !saving,
                 label = { Text("Name") },
+                isError = error != null,
+                supportingText = error?.let { msg -> { Text("Couldn't rename: $msg") } },
             )
         },
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(value) },
-                enabled = value.trim().isNotEmpty(),
-            ) { Text("Save") }
+                enabled = value.trim().isNotEmpty() && !saving,
+            ) {
+                if (saving) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Saving…")
+                } else {
+                    Text("Save")
+                }
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Logcat + client_logs for a failed rename (R2: the owner's phone logs are the evidence). */
+private suspend fun reportRenameFailure(
+    diagnosticRepository: DiagnosticRepository,
+    dataStore: DataStore<Preferences>,
+    kind: String,
+    clusterId: Long,
+    message: String,
+) {
+    Log.e(TAG, "Rename of $kind cluster $clusterId failed: $message")
+    withContext(NonCancellable) {
+        val enabled = dataStore.data.first()[KEY_DIAGNOSTIC_LOGGING] ?: false
+        val diag = diagnosticRepository.createLogger(enabled)
+        diag.warn("ClusterRename", "$kind rename failed", mapOf("clusterId" to clusterId.toString(), "error" to message))
+        diag.flush()
+    }
 }
 
 // ── Pets list + detail ───────────────────────────────────────────────────────
@@ -589,7 +628,10 @@ fun PetsScreen(
 class PetDetailViewModel @Inject constructor(
     private val repo: AiRepository,
     private val photoRepo: PhotoRepository,
+    private val diagnosticRepository: DiagnosticRepository,
+    private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
+    val renameState = ClusterRenameState()
     var loading by mutableStateOf(true); private set
     var error by mutableStateOf<String?>(null); private set
     var grid by mutableStateOf(GridPhotoIds.EMPTY); private set
@@ -618,18 +660,16 @@ class PetDetailViewModel @Inject constructor(
      *  [PersonDetailViewModel.rename] via the shared [performClusterRename]. */
     fun rename(clusterId: Long, name: String, onDone: () -> Unit) {
         viewModelScope.launch {
-            val outcome = performClusterRename(name) {
-                withContext(Dispatchers.IO) { repo.renamePetCluster(clusterId.toString(), it) }
-            }
+            val outcome = renameState.submit(
+                name,
+                rename = { withContext(Dispatchers.IO) { repo.renamePetCluster(clusterId.toString(), it) } },
+                report = { reportRenameFailure(diagnosticRepository, dataStore, "pet", clusterId, it) },
+            )
             when (outcome) {
-                is RenameOutcome.Renamed -> { label = outcome.label; error = null }
-                is RenameOutcome.Failed -> {
-                    Log.e(TAG, "Rename of pet cluster $clusterId failed: ${outcome.message}")
-                    error = outcome.message
-                }
+                is RenameOutcome.Renamed -> { label = outcome.label; onDone() }
+                is RenameOutcome.Failed -> Unit
                 RenameOutcome.Skipped -> Unit
             }
-            onDone()
         }
     }
 }
@@ -662,7 +702,9 @@ fun PetDetailScreen(
         RenameClusterDialog(
             current = vm.label,
             title = "Rename pet",
-            onDismiss = { showRename = false },
+            saving = vm.renameState.saving,
+            error = vm.renameState.error,
+            onDismiss = { showRename = false; vm.renameState.clearError() },
             onConfirm = { newName -> vm.rename(clusterId, newName) { showRename = false } },
         )
     }

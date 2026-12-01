@@ -35,8 +35,10 @@ class AiRepository @Inject constructor(private val api: ApiService) {
     suspend fun listFaceClusterPhotos(clusterId: String): List<FaceClusterPhotoEntry> =
         api.listFaceClusterPhotos(clusterId)
 
+    /** Throws [RenameRejectedException] on a non-2xx (Retrofit won't, R2). */
     suspend fun renameFaceCluster(clusterId: String, name: String) {
-        api.renameFaceCluster(clusterId, FaceClusterRenameRequest(name))
+        val resp = api.renameFaceCluster(clusterId, FaceClusterRenameRequest(name))
+        requireRenameAccepted(resp.isSuccessful, resp.code())
     }
 
     /** Faces detected in one photo, with their current person labels. */
@@ -66,7 +68,23 @@ class AiRepository @Inject constructor(private val api: ApiService) {
     suspend fun listPetClusterPhotos(clusterId: String): List<PetClusterPhotoEntry> =
         api.listPetClusterPhotos(clusterId)
 
+    /** Throws [RenameRejectedException] on a non-2xx (Retrofit won't, R2). */
     suspend fun renamePetCluster(clusterId: String, name: String) {
-        api.renamePetCluster(clusterId, PetClusterRenameRequest(name))
+        val resp = api.renamePetCluster(clusterId, PetClusterRenameRequest(name))
+        requireRenameAccepted(resp.isSuccessful, resp.code())
     }
+}
+
+/**
+ * The server refused a rename. `ApiService.rename*Cluster` return
+ * `Response<Unit>`, and Retrofit does NOT throw for a non-2xx `Response` — so
+ * before R2 (TODO §4f) a 404/500 came back as a normal return and
+ * `performClusterRename` reported it as renamed.
+ */
+class RenameRejectedException(val code: Int) :
+    java.io.IOException("Server refused the rename (HTTP $code)")
+
+/** Throw [RenameRejectedException] unless the rename response is a 2xx. */
+fun requireRenameAccepted(isSuccessful: Boolean, code: Int) {
+    if (!isSuccessful) throw RenameRejectedException(code)
 }
