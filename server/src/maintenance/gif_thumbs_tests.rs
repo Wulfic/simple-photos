@@ -348,6 +348,115 @@ async fn a_regeneration_that_is_not_smaller_changes_nothing() {
     assert_eq!(blobs, 1, "no new blob row left behind");
 }
 
+/// `min_bytes = 0` makes every thumbnail "big", as a regenerated live GIF
+/// thumbnail is (CT132: avg 10 MB after regeneration — full animation).
+fn opts_all(apply: bool, confirm: Option<u64>) -> RegenOptions {
+    let mut o = opts(apply, confirm);
+    o.min_bytes = Some(0);
+    o
+}
+
+#[tokio::test]
+async fn a_regenerated_thumbnail_is_never_a_candidate_again() {
+    let (pool, root) = (test_pool().await, scratch_root());
+    if library(&pool, &root).await.is_none() {
+        return;
+    }
+    let r = regenerate(&pool, &root, Some(KEY), opts_all(true, Some(1)))
+        .await
+        .unwrap();
+    assert_eq!(r.regenerated, 1, "{r:?}");
+    let new_id = thumb_of(&pool, "P").await;
+
+    // The new thumbnail is still over min_bytes, but it is the generator's own
+    // output: the next scan must not offer it again.
+    let again = regenerate(&pool, &root, Some(KEY), opts_all(false, None))
+        .await
+        .unwrap();
+    assert_eq!((again.candidates, again.kept_done), (0, 1), "{again:?}");
+    assert_eq!(thumb_of(&pool, "P").await, new_id);
+}
+
+#[tokio::test]
+async fn a_not_smaller_thumbnail_is_never_a_candidate_again() {
+    let (pool, root) = (test_pool().await, scratch_root());
+    if library(&pool, &root).await.is_none() {
+        return;
+    }
+    sqlx::query("UPDATE blobs SET size_bytes = 600 WHERE id = 'T'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r = regenerate(&pool, &root, Some(KEY), opts_all(true, Some(1)))
+        .await
+        .unwrap();
+    assert_eq!(r.skipped_not_smaller, 1, "{r:?}");
+
+    let again = regenerate(&pool, &root, Some(KEY), opts_all(false, None))
+        .await
+        .unwrap();
+    assert_eq!((again.candidates, again.kept_done), (0, 1), "{again:?}");
+    assert_untouched(&pool, &root).await;
+}
+
+#[tokio::test]
+async fn batches_reach_photos_behind_the_biggest_ones() {
+    // Two photos; the bigger thumbnail sorts first. With limit 1, the second
+    // batch must process the OTHER photo, not re-pick the first.
+    let (pool, root) = (test_pool().await, scratch_root());
+    if library(&pool, &root).await.is_none() {
+        return;
+    }
+    assert!(make_source_gif(&root, "photos/q.gif"));
+    add_blob(&pool, &root, "T2", OLD_THUMB_BYTES - 1).await;
+    add_gif_photo(&pool, "Q", "photos/q.gif", "T2").await;
+
+    let mut o = opts_all(true, Some(2));
+    o.limit = Some(1);
+    let first = regenerate(&pool, &root, Some(KEY), o).await.unwrap();
+    assert_eq!((first.regenerated, first.remaining), (1, 1), "{first:?}");
+    assert_ne!(thumb_of(&pool, "P").await, "T");
+
+    let mut o = opts_all(true, Some(1));
+    o.limit = Some(1);
+    let second = regenerate(&pool, &root, Some(KEY), o).await.unwrap();
+    assert_eq!((second.regenerated, second.remaining), (1, 0), "{second:?}");
+    assert_ne!(thumb_of(&pool, "Q").await, "T2");
+}
+
+#[tokio::test]
+async fn an_undone_photo_is_a_candidate_again() {
+    let (pool, root) = (test_pool().await, scratch_root());
+    if library(&pool, &root).await.is_none() {
+        return;
+    }
+    let r = regenerate(&pool, &root, Some(KEY), opts_all(true, Some(1)))
+        .await
+        .unwrap();
+    let run = r.run_id.unwrap();
+    undo(&pool, &root, &run, true).await.unwrap();
+    assert_eq!(thumb_of(&pool, "P").await, "T");
+    let again = regenerate(&pool, &root, Some(KEY), opts_all(false, None))
+        .await
+        .unwrap();
+    assert_eq!((again.candidates, again.kept_done), (1, 0), "{again:?}");
+}
+
+#[tokio::test]
+async fn migration_047_documented_reverse_runs() {
+    let pool = test_pool().await;
+    sqlx::query("DROP TABLE IF EXISTS gif_thumb_kept")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE '%gif_thumb_kept%'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
+}
+
 #[tokio::test]
 async fn a_missing_source_gif_changes_nothing() {
     let (pool, root) = (test_pool().await, scratch_root());
@@ -360,6 +469,11 @@ async fn a_missing_source_gif_changes_nothing() {
         .unwrap();
     assert_eq!((r.regenerated, r.skipped_source_missing), (0, 1));
     assert_untouched(&pool, &root).await;
+    // Remembered, so the next batch moves on to other photos (N3g).
+    let again = regenerate(&pool, &root, Some(KEY), opts(false, None))
+        .await
+        .unwrap();
+    assert_eq!((again.candidates, again.kept_done), (0, 1), "{again:?}");
 }
 
 #[tokio::test]

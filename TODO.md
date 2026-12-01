@@ -542,6 +542,14 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       elsewhere (regular viewer/grid). Check which autoplay path the secure viewer/tiles skip —
       likely because secure media comes from decrypted blob bytes, not the server URL the
       regular autoplay path expects. Both clients unless measured otherwise.
+- [ ] **N11 Android backup only runs while the app is open — never in the background.** (owner
+      2026-12-01) Measure first, from the phone's own client logs (`/api/admin/client-logs`):
+      do backup workers run at all with the app closed (WorkManager periodic job scheduled?
+      constraints such as unmetered/charging never met? cancelled on app exit / process death?),
+      and does the FGS start from the background (Android 12+ forbids most background FGS starts
+      — cf. memory "Android FGS (Jul 1)" WorkManager DATA_SYNC vs Doze, "Android crash loop":
+      FGS lacked `foregroundServiceType`). Also check battery optimisation/"restricted" app state
+      on the S21+ before blaming code.
 - [ ] **N8 Face groupings still weak.** (owner 2026-11-26) Needs a measurement first: on the
       live library, count clusters, singleton rate, and a sample of mis-merges vs. splits
       (memory "8-issue triage": centroid linkage; "#48 face centering"). Decide split-vs-merge
@@ -1370,6 +1378,26 @@ body empty — "Uncaught exception"); not investigated.
   -MaxBatches N` — each batch re-runs the dry run and confirms ITS count, stops on any
   failure/change. ~ffmpeg per GIF ⇒ run a first batch of 25, check both clients, then the rest.
   Undo per run: `POST .../gif-thumbnails/undo {run_id, apply:true}`; purge per run after the owner looks.
+
+  **Apply 2026-12-01 (owner OK, this session):** fresh backup `/root/sp-deploy-backups/n3f-apply-20261201-072549/`
+  (integrity ok, counts = live, regens 0). Batch 1 run `54cde101-696d-4a45-9b53-ab003af05bdb`: 20 regenerated
+  (485.7 → 205.6 MB), 5 not smaller, 0 failed. Verified: 20 repointed, 20 new blob files = row size, 20 old in
+  quarantine with files, 20/20 cache GIFs decode (ffprobe in the container: native size, 128–468 frames).
+  **Batch 2 STOPPED by the script's own count guard** — dry run still 1,412 (not 1,387): see N3g.
+- [ ] **N3g fix(admin): GIF-thumb regeneration converges.** BUG (found live, nothing written): a
+  candidate is any server GIF whose thumb is > 256 KB, ordered biggest first. A regenerated thumb
+  (live avg 10 MB — full animation, owner's call) and a "not smaller" one stay candidates, so every
+  later batch re-picks the same biggest photos, re-encodes them, reports `not_smaller`, and never
+  reaches the rest; `remaining` (= candidates − batch) claims progress that isn't there. The unit
+  test "a second pass finds nothing" passed only because its regenerated thumb was < 256 KB.
+  **Fix:** migr 047 `gif_thumb_kept (thumb_blob_id PK, photo_id, size_bytes, reason, kept_at)`
+  — additive; reason `not_smaller` | `source_missing`. A photo is not a candidate when its CURRENT
+  thumb id is a non-undone `gif_thumb_regens.new_thumb_blob_id` or is in `gif_thumb_kept`. Keyed on
+  the thumb id, so an edited/replaced thumb is eligible again, and an undone run's photos are
+  eligible again. Dry run reports `kept_done`. Test (RED first): `min_bytes = 0` ⇒ after one apply,
+  the dry run has 0 candidates for both a regenerated and a not-smaller photo.
+  **Deploy:** server only, same procedure as N3f (fresh backup + `rollback-7212906` tag; migr 047
+  stays harmless on rollback). Then dry run must = 1,412 − 25 = 1,387, and resume the apply.
 
 ### N3 NOT doing (and why)
 - Android `HttpLoggingInterceptor` at HEADERS for every request, release builds too — app-wide,

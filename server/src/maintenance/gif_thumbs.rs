@@ -65,6 +65,9 @@ pub struct GifFacts {
     /// How many reference columns name the thumbnail blob — exactly 1 (this
     /// photo's own `encrypted_thumb_blob_id`) for a candidate.
     pub refs: i64,
+    /// 1 when this job already handled the CURRENT thumbnail: it is a
+    /// non-undone regeneration's output, or it is in `gif_thumb_kept`.
+    pub done: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,10 +79,15 @@ pub enum Verdict {
     ForeignBlob,
     /// `file_path` or the blob's `storage_path` is unsafe.
     BadPath,
+    /// This job already regenerated or kept the current thumbnail.
+    Done,
 }
 
 /// Pure: may this photo's thumbnail be regenerated?
 pub fn classify(f: &GifFacts) -> Verdict {
+    if f.done != 0 {
+        return Verdict::Done;
+    }
     if f.thumb_owner != f.user_id {
         return Verdict::ForeignBlob;
     }
@@ -109,7 +117,11 @@ fn facts_sql() -> String {
             SELECT id, COUNT(*) AS n FROM ({}) \
             WHERE id IN (SELECT thumb_blob_id FROM cand) GROUP BY id \
          ) \
-         SELECT cand.*, COALESCE(refs.n, 0) AS refs \
+         SELECT cand.*, COALESCE(refs.n, 0) AS refs, \
+                (EXISTS(SELECT 1 FROM gif_thumb_regens g \
+                        WHERE g.new_thumb_blob_id = cand.thumb_blob_id AND g.undone_at IS NULL) \
+                 OR EXISTS(SELECT 1 FROM gif_thumb_kept k \
+                           WHERE k.thumb_blob_id = cand.thumb_blob_id)) AS done \
          FROM cand LEFT JOIN refs ON refs.id = cand.thumb_blob_id \
          ORDER BY cand.thumb_size DESC, cand.photo_id",
         referenced_ids_sql()
@@ -139,6 +151,9 @@ pub struct RegenReport {
     pub kept_referenced: u64,
     pub kept_foreign_blob: u64,
     pub kept_bad_path: u64,
+    /// Already done: the thumbnail is this job's own output, or this job
+    /// already found that regenerating it would not shrink it.
+    pub kept_done: u64,
     pub regenerated: u64,
     pub old_bytes: i64,
     pub new_bytes: i64,
@@ -189,6 +204,7 @@ pub async fn regenerate(
             Verdict::Referenced => report.kept_referenced += 1,
             Verdict::ForeignBlob => report.kept_foreign_blob += 1,
             Verdict::BadPath => report.kept_bad_path += 1,
+            Verdict::Done => report.kept_done += 1,
         }
     }
     report.candidates = candidates.len() as u64;
@@ -204,6 +220,7 @@ pub async fn regenerate(
         candidates = report.candidates,
         candidate_bytes = report.candidate_bytes,
         kept_referenced = report.kept_referenced,
+        kept_done = report.kept_done,
         "[GIF-THUMBS] scan complete"
     );
 
@@ -295,6 +312,7 @@ async fn regenerate_one(
     let src = root.join(&src_rel);
     if !tokio::fs::try_exists(&src).await.unwrap_or(false) {
         tracing::warn!(photo_id = %f.photo_id, "[GIF-THUMBS] kept: source GIF not on disk");
+        record_kept(pool, f, "source_missing").await?;
         return Ok(Outcome::SourceMissing);
     }
 
@@ -324,6 +342,7 @@ async fn regenerate_one(
         let _ = tokio::fs::remove_file(&tmp).await;
         tracing::info!(photo_id = %f.photo_id, old = f.thumb_size, new = new_size,
             "[GIF-THUMBS] kept: regenerated thumbnail is not smaller");
+        record_kept(pool, f, "not_smaller").await?;
         return Ok(Outcome::NotSmaller);
     }
 
@@ -390,6 +409,29 @@ async fn regenerate_one(
         old: f.thumb_size,
         new: new_size,
     })
+}
+
+/// Remember that this photo's CURRENT thumbnail was looked at and kept, so the
+/// next scan does not offer it again (N3g). Keyed on the thumbnail id: if the
+/// photo later gets another thumbnail, that one is eligible. A failure here is
+/// an error, not a silent skip — without the row the job stops converging.
+async fn record_kept(pool: &sqlx::SqlitePool, f: &GifFacts, reason: &str) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT OR REPLACE INTO gif_thumb_kept (thumb_blob_id, photo_id, size_bytes, reason, kept_at) \
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&f.thumb_blob_id)
+    .bind(&f.photo_id)
+    .bind(f.thumb_size)
+    .bind(reason)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(pool)
+    .await
+    .map_err(|e| {
+        tracing::error!(photo_id = %f.photo_id, reason, "[GIF-THUMBS] could not record a kept thumbnail: {e}");
+        AppError::from(e)
+    })?;
+    Ok(())
 }
 
 /// The swap transaction. `Ok(false)` = something changed since the scan;

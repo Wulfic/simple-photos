@@ -25,7 +25,7 @@ def test_regeneration_is_a_dry_run_by_default_and_apply_needs_the_count(primary_
     assert report["run_id"] is None
     assert report["regenerated"] == 0
     assert report["min_bytes"] == 256 * 1024
-    for key in ("gifs", "candidates", "candidate_bytes", "kept_referenced", "sample"):
+    for key in ("gifs", "candidates", "candidate_bytes", "kept_referenced", "kept_done", "sample"):
         assert key in report, key
 
     r = primary_admin.post(REGEN, json_data={"apply": True})

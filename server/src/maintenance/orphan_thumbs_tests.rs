@@ -23,6 +23,10 @@ const NON_REFERENCE_COLUMNS: &[(&str, &str)] = &[
     // keep it alive.
     ("gif_thumb_regens", "old_thumb_blob_id"),
     ("gif_thumb_regens", "new_thumb_blob_id"),
+    // N3g kept log (migration 047): a thumbnail the photo still names through
+    // `photos.encrypted_thumb_blob_id`. Once the photo moves on, the row is
+    // history and must not keep the blob alive.
+    ("gif_thumb_kept", "thumb_blob_id"),
 ];
 
 /// The format CT132's rows actually carry (9-digit fraction + offset).
