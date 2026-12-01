@@ -569,6 +569,9 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       (sha `de8fce95…`) + SHA256SUMS; image tag `rollback-f5b196a`. Rollback: copy that APK back to
       `/opt/simple-photos/downloads/simple-photos.apk` (= N12 build). Verify: HEAD, health, served APK
       sha = local, ERROR census with ANSI stripped (expect only the 2 known ladder-probe lines).
+      **DEPLOYED 2026-12-01 09:35Z** box `99dd7e0` (backup `/root/sp-deploy-backups/n6-20261201-093428/`
+      + `20261201-093445/`, image `rollback-f5b196a`). Verified: HEAD clean, health 200, restarts 0, served
+      APK sha256 `3c7bc667…` = local build (carries N12 + N6), 0 ERROR/WARN (ANSI-stripped).
 - [ ] **N7 Smart albums don't show up while the server is processing photos.** (owner
       2026-11-26) Check: does the smart-album list endpoint block/skip while the
       conversion/AI/geo queues run (lock contention, a "pipeline busy" gate, an empty result on
