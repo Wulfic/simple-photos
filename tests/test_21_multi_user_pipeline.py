@@ -103,6 +103,22 @@ def _extract_blob_ids(response):
     return [b["id"] for b in blobs]
 
 
+def _assert_own_blobs(client, listed, expected_own, where):
+    """`/api/blobs` lists a user's own uploads AND the server's encrypt-at-rest
+    twins of their photos (`photos.encrypted_blob_id` / `encrypted_thumb_blob_id`,
+    created by the background migration on its own schedule). The test's claim
+    is about the uploads: exactly `expected_own` are visible, and anything else
+    listed must be one of this user's photo twins — never a stray blob."""
+    twins = set()
+    for p in client.encrypted_sync_all():
+        twins.update(b for b in (p.get("encrypted_blob_id"), p.get("encrypted_thumb_blob_id")) if b)
+    own = [b for b in listed if b not in twins]
+    assert sorted(own) == sorted(expected_own), (
+        f"{where}: blobs that are not photo twins must be exactly the visible uploads "
+        f"{sorted(expected_own)}, got {sorted(own)} ({len(twins)} twins excluded)"
+    )
+
+
 def _extract_trash_ids(response):
     """Extract trash IDs from a list_trash response."""
     items = response.get("items", [])
@@ -395,7 +411,7 @@ class TestMultiUserPopulate:
         )
         assert _state["user_b_blob_ids"][1] in b_blobs
         assert _state["user_b_blob_ids"][2] in b_blobs
-        assert len(b_blobs) == 2, f"User B: expected 2 visible blobs, got {len(b_blobs)}"
+        _assert_own_blobs(client_b, b_blobs, _state["user_b_blob_ids"][1:], "User B (primary)")
 
         # ── Verify primary: secure gallery isolation ──────────────────
         # Each user can only see their own galleries
@@ -710,9 +726,7 @@ class TestMultiUserBackupSync:
                 f"CROSS-CONTAMINATION: User A blob {bid} in User B blob listing on backup"
             )
 
-        assert len(blobs) == 2, (
-            f"User B: expected 2 visible blobs on backup, got {len(blobs)}"
-        )
+        _assert_own_blobs(client, blobs, _state["user_b_blob_ids"][1:], "User B (backup)")
 
     def test_backup_user_b_tags(self, backup_server):
         """User B's tag synced correctly."""
@@ -1206,9 +1220,7 @@ class TestMultiUserRecovery:
         )
         assert _state["user_b_blob_ids"][1] in b_blobs, "blobB2 not recovered"
         assert _state["user_b_blob_ids"][2] in b_blobs, "blobB3 not recovered"
-        assert len(b_blobs) == 2, (
-            f"User B: expected 2 visible blobs after recovery, got {len(b_blobs)}"
-        )
+        _assert_own_blobs(user_b, b_blobs, _state["user_b_blob_ids"][1:], "User B (recovered)")
 
         # User B tag
         tags_b1 = user_b.get_photo_tags(_state["user_b_photo_ids"][0])
