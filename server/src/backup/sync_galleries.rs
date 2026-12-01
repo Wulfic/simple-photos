@@ -16,8 +16,8 @@ pub async fn sync_secure_galleries_to_backup(
     api_key: &Option<String>,
 ) {
     // Fetch all galleries
-    let galleries: Vec<(String, String, String, String, String)> = match sqlx::query_as(
-        "SELECT id, user_id, name, password_hash, created_at FROM encrypted_galleries",
+    let galleries: Vec<(String, String, String, String, String, String)> = match sqlx::query_as(
+        "SELECT id, user_id, name, password_hash, created_at, kind FROM encrypted_galleries",
     )
     .fetch_all(pool)
     .await
@@ -74,9 +74,10 @@ pub async fn sync_secure_galleries_to_backup(
 
     let galleries_json: Vec<serde_json::Value> = galleries
         .iter()
-        .map(|(id, user_id, name, password_hash, created_at)| {
+        .map(|(id, user_id, name, password_hash, created_at, kind)| {
             serde_json::json!({
                 "id": id,
+                "kind": kind,
                 "user_id": user_id,
                 "name": name,
                 "password_hash": password_hash,

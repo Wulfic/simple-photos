@@ -70,6 +70,14 @@ pub async fn backup_sync_secure_galleries(
         let name = g["name"].as_str().unwrap_or_default();
         let password_hash = g["password_hash"].as_str().unwrap_or("account-auth");
         let created_at = g["created_at"].as_str().unwrap_or_default();
+        // A primary older than migration 048 sends no kind: every gallery it
+        // has is an album.
+        let kind = match g["kind"].as_str() {
+            Some(crate::gallery::secure_library::KIND_LIBRARY) => {
+                crate::gallery::secure_library::KIND_LIBRARY
+            }
+            _ => crate::gallery::secure_library::KIND_ALBUM,
+        };
 
         if id.is_empty() || user_id.is_empty() {
             continue;
@@ -78,17 +86,19 @@ pub async fn backup_sync_secure_galleries(
         gallery_ids.insert(id.to_string());
 
         sqlx::query(
-            "INSERT INTO encrypted_galleries (id, user_id, name, password_hash, created_at) \
-             VALUES (?, ?, ?, ?, ?) \
+            "INSERT INTO encrypted_galleries (id, user_id, name, password_hash, created_at, kind) \
+             VALUES (?, ?, ?, ?, ?, ?) \
              ON CONFLICT(id) DO UPDATE SET \
                name = excluded.name, \
-               password_hash = excluded.password_hash",
+               password_hash = excluded.password_hash, \
+               kind = excluded.kind",
         )
         .bind(id)
         .bind(user_id)
         .bind(name)
         .bind(password_hash)
         .bind(created_at)
+        .bind(kind)
         .execute(&mut *tx)
         .await?;
     }

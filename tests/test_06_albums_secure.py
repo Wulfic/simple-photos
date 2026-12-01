@@ -272,9 +272,11 @@ class TestSecureGalleryBlobIsolation:
         assert "blob_ids" in data
         assert blob["blob_id"] in data["blob_ids"]
 
-    def test_delete_gallery_restores_blob_to_main_gallery(self, user_client):
-        """Deleting a secure gallery should make the original blob visible again
-        in the main gallery, or at minimum the blob should still be downloadable."""
+    def test_delete_gallery_keeps_blob_secured_and_intact(self, user_client):
+        """L1 (TODO §4f, owner 2026-12-01): deleting a secure ALBUM keeps its
+        photos in the Secure Gallery — still hidden from the main gallery, and
+        the bytes intact behind the unlock token. (Before L1 this test asserted
+        the photo returned to the main gallery.)"""
         content = generate_random_bytes(512)
         blob = user_client.upload_blob("photo", content)
         bid = blob["blob_id"]
@@ -290,10 +292,12 @@ class TestSecureGalleryBlobIsolation:
         assert bid not in mid_blobs
 
         # Delete gallery
-        user_client.delete_secure_gallery(gallery["gallery_id"])
+        r = user_client.delete_secure_gallery(gallery["gallery_id"])
+        assert r.status_code == 204, r.text
 
-        # Original blob should be downloadable
-        r = user_client.download_blob(bid)
+        # Still secured: hidden from the main gallery, served only with the token.
+        assert bid not in _blob_ids(user_client), "deleting an album must not un-secure"
+        r = user_client.download_blob(bid, gallery_token=token)
         assert r.status_code == 200
         assert r.content == content
 

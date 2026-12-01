@@ -13,6 +13,10 @@ use uuid::Uuid;
 
 use crate::auth::middleware::AuthUser;
 use crate::error::AppError;
+use crate::gallery::secure_library::{
+    drop_other_memberships, ensure_album_in_library, ensure_in_library, ensure_library,
+    gallery_kind, KIND_LIBRARY,
+};
 use crate::sanitize;
 use crate::state::AppState;
 
@@ -85,6 +89,18 @@ pub const SECURE_ITEM_DATE: &str =
 pub const SECURE_ITEM_ORDER: &str =
     "COALESCE(p.taken_at, op.taken_at, p.created_at, op.created_at, gi.added_at) DESC, \
      gi.added_at DESC, gi.id ASC";
+
+/// [`SECURE_ITEM_ORDER`] for the aggregate feed, with a photo's Secure Gallery
+/// row ahead of its album rows (L1). [`collapse_by_clone`] takes a photo's LAST
+/// row as the tile's representative, so this makes the representative an album
+/// membership whenever the photo is in one: the shape every pre-L1 client
+/// filters the aggregate feed by (`gallery_id == album`). Without it the
+/// library twin (same date, same `added_at`) won about half the ties on random
+/// id, and photos vanished from those clients' album views (test_105).
+/// Requires `g` = `encrypted_galleries`.
+pub const SECURE_AGGREGATE_ORDER: &str =
+    "COALESCE(p.taken_at, op.taken_at, p.created_at, op.created_at, gi.added_at) DESC, \
+     (g.kind = 'library') DESC, gi.added_at DESC, gi.id ASC";
 
 /// The join that makes `p` — the **clone's own** `photos` row — available to
 /// [`SECURE_ITEM_PUBLISHED_BLOB_ID`]. Shared for the same reason the expression
@@ -451,6 +467,9 @@ pub async fn list_secure_galleries(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<SecureGalleryListResponse>, AppError> {
+    // The Secure Gallery always exists (L1): a user with nothing secured yet
+    // still gets the tile to import into.
+    ensure_library(&state.pool, &auth.user_id).await?;
     let galleries = sqlx::query_as::<_, SecureGalleryRecord>(&secure_gallery_list_sql())
         .bind(&auth.user_id)
         .fetch_all(&state.pool)
@@ -481,13 +500,13 @@ fn secure_gallery_list_sql() -> String {
             {SECURE_ITEM_CLONE_JOIN} \
             LEFT JOIN photos op ON op.id = gi.original_blob_id \
          ) \
-         SELECT g.id, g.name, g.created_at, \
+         SELECT g.id, g.name, g.created_at, g.kind, \
                 (SELECT COUNT(*) FROM encrypted_gallery_items WHERE gallery_id = g.id) AS item_count, \
                 r.cover_blob_id, r.cover_thumb_blob_id, r.cover_media_type, r.cover_crop_metadata \
          FROM encrypted_galleries g \
          LEFT JOIN ranked r ON r.gallery_id = g.id AND r.rn = 1 \
          WHERE g.user_id = ?1 \
-         ORDER BY g.created_at DESC"
+         ORDER BY (g.kind = 'library') DESC, g.created_at DESC"
     )
 }
 
@@ -573,21 +592,44 @@ pub async fn delete_secure_gallery(
     // Verify ownership BEFORE deleting items to prevent IDOR:
     // without this check any authenticated user who guesses a gallery UUID
     // could wipe another user's gallery items.
-    let result = sqlx::query("DELETE FROM encrypted_galleries WHERE id = ? AND user_id = ?")
-        .bind(&gallery_id)
-        .bind(&auth.user_id)
-        .execute(&state.pool)
-        .await?;
-
-    if result.rows_affected() == 0 {
-        return Err(AppError::NotFound);
+    let kind = gallery_kind(&state.pool, &auth.user_id, &gallery_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if kind == KIND_LIBRARY {
+        return Err(AppError::Conflict(
+            "The Secure Gallery can't be deleted".into(),
+        ));
     }
 
-    // Now safe to delete items — we've confirmed the caller owns the gallery.
-    sqlx::query("DELETE FROM encrypted_gallery_items WHERE gallery_id = ?")
+    // Deleting an ALBUM keeps its photos secure (L1, owner 2026-12-01): only
+    // its membership rows go. The net first: any row without a library twin
+    // gets one, or dropping it would silently un-secure the photo.
+    let mut tx = crate::db::begin_write(&state.pool).await?;
+    let repaired = ensure_album_in_library(&mut tx, &auth.user_id, &gallery_id).await?;
+    let items = sqlx::query("DELETE FROM encrypted_gallery_items WHERE gallery_id = ?")
         .bind(&gallery_id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    sqlx::query("DELETE FROM encrypted_galleries WHERE id = ? AND user_id = ?")
+        .bind(&gallery_id)
+        .bind(&auth.user_id)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
+
+    if repaired > 0 {
+        tracing::warn!(
+            gallery_id = %gallery_id,
+            repaired,
+            "[DIAG:SECURE_LIBRARY] Album rows had no Secure Gallery twin; added before delete"
+        );
+    }
+    tracing::info!(
+        gallery_id = %gallery_id,
+        memberships_dropped = items,
+        "[DIAG:SECURE_DELETE] Deleted secure album; its photos stay in the Secure Gallery"
+    );
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -608,14 +650,58 @@ pub async fn remove_gallery_item(
     Path((gallery_id, item_id)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
     // Verify gallery ownership first.
-    let owner: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM encrypted_galleries WHERE id = ? AND user_id = ?")
+    let kind = gallery_kind(&state.pool, &auth.user_id, &gallery_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    if kind != KIND_LIBRARY {
+        // Removing from an ALBUM keeps the photo secure (L1): drop this row
+        // only. Its library twin keeps it hidden — and keeps any legacy clone
+        // referenced, so no bytes are touched in either storage mode.
+        let mut tx = crate::db::begin_write(&state.pool).await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM encrypted_gallery_items WHERE id = ? AND gallery_id = ?)",
+        )
+        .bind(&item_id)
+        .bind(&gallery_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !exists {
+            return Err(AppError::NotFound);
+        }
+        if ensure_in_library(&mut tx, &auth.user_id, &item_id).await? {
+            tracing::warn!(
+                item_id = %item_id,
+                "[DIAG:SECURE_LIBRARY] Album row had no Secure Gallery twin; added before removal"
+            );
+        }
+        sqlx::query("DELETE FROM encrypted_gallery_items WHERE id = ? AND gallery_id = ?")
+            .bind(&item_id)
             .bind(&gallery_id)
-            .bind(&auth.user_id)
-            .fetch_one(&state.pool)
+            .execute(&mut *tx)
             .await?;
-    if owner == 0 {
-        return Err(AppError::NotFound);
+        tx.commit().await?;
+        tracing::info!(
+            gallery_id = %gallery_id,
+            item_id = %item_id,
+            "[DIAG:SECURE_REMOVE] Removed from secure album; still in the Secure Gallery"
+        );
+        return Ok(StatusCode::NO_CONTENT);
+    }
+
+    // Removing from the Secure Gallery = "Move out of Secure": every album
+    // membership of this photo goes first, then this row through the normal
+    // removal below (which, with no other reference left, returns the photo to
+    // the main gallery — or destroys a legacy clone it alone now owns).
+    let mut conn = state.pool.acquire().await?;
+    let dropped = drop_other_memberships(&mut conn, &auth.user_id, &item_id).await?;
+    drop(conn);
+    if dropped > 0 {
+        tracing::info!(
+            item_id = %item_id,
+            album_memberships_dropped = dropped,
+            "[DIAG:SECURE_REMOVE] Moving out of Secure: dropped the photo's album memberships"
+        );
     }
 
     // Look up the item — we need the cloned blob_id (and encrypted_*) to
@@ -801,15 +887,13 @@ pub async fn add_gallery_item(
     Path(gallery_id): Path<String>,
     Json(req): Json<AddGalleryItemRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), AppError> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM encrypted_galleries WHERE id = ? AND user_id = ?")
-            .bind(&gallery_id)
-            .bind(&auth.user_id)
-            .fetch_one(&state.pool)
-            .await?;
-
-    if count == 0 {
-        return Err(AppError::NotFound);
+    let kind = gallery_kind(&state.pool, &auth.user_id, &gallery_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    // An album add also secures the photo in the Secure Gallery (L1), so the
+    // library must exist before the twin row below is written.
+    if kind != KIND_LIBRARY {
+        ensure_library(&state.pool, &auth.user_id).await?;
     }
 
     // Determine the canonical "original" identity for this add: for a
@@ -885,6 +969,10 @@ pub async fn add_gallery_item(
         .bind(&donor.storage_mode)
         .execute(&state.pool)
         .await?;
+        if kind != KIND_LIBRARY {
+            let mut conn = state.pool.acquire().await?;
+            ensure_in_library(&mut conn, &auth.user_id, &item_id).await?;
+        }
 
         tracing::info!(
             gallery_id = %gallery_id,
@@ -969,6 +1057,10 @@ pub async fn add_gallery_item(
     .bind(STORAGE_MOVED)
     .execute(&state.pool)
     .await?;
+    if kind != KIND_LIBRARY {
+        let mut conn = state.pool.acquire().await?;
+        ensure_in_library(&mut conn, &auth.user_id, &item_id).await?;
+    }
 
     // What the feeds will publish for this item — through the SAME expression
     // and join, never re-derived here (the Z1f lesson).
@@ -1292,7 +1384,7 @@ pub async fn list_all_gallery_items(
          {SECURE_ITEM_CLONE_JOIN} \
          LEFT JOIN photos op ON op.id = gi.original_blob_id \
          WHERE g.user_id = ? \
-         ORDER BY {SECURE_ITEM_ORDER}"
+         ORDER BY {SECURE_AGGREGATE_ORDER}"
     ))
     .bind(&auth.user_id)
     .fetch_all(&state.pool)
@@ -1372,25 +1464,21 @@ pub async fn move_gallery_item(
     Json(req): Json<MoveGalleryItemRequest>,
 ) -> Result<StatusCode, AppError> {
     // Verify the caller owns the SOURCE gallery.
-    let owns_source: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM encrypted_galleries WHERE id = ? AND user_id = ?")
-            .bind(&gallery_id)
-            .bind(&auth.user_id)
-            .fetch_one(&state.pool)
-            .await?;
-    if owns_source == 0 {
-        return Err(AppError::NotFound);
-    }
+    let source_kind = gallery_kind(&state.pool, &auth.user_id, &gallery_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
 
     // Verify the caller owns the TARGET gallery.
-    let owns_target: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM encrypted_galleries WHERE id = ? AND user_id = ?")
-            .bind(&req.target_gallery_id)
-            .bind(&auth.user_id)
-            .fetch_one(&state.pool)
-            .await?;
-    if owns_target == 0 {
-        return Err(AppError::BadRequest("Target secure album not found".into()));
+    let target_kind = gallery_kind(&state.pool, &auth.user_id, &req.target_gallery_id)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("Target secure album not found".into()))?;
+
+    // Moving a row out of the Secure Gallery would strip the photo's library
+    // membership (L1); moving one in is just an add. Album → album only.
+    if source_kind == KIND_LIBRARY || target_kind == KIND_LIBRARY {
+        return Err(AppError::Conflict(
+            "Add to an album instead; photos stay in the Secure Gallery".into(),
+        ));
     }
 
     // Multi-album membership (Z1) makes a same-album duplicate reachable here in
@@ -1492,12 +1580,19 @@ pub async fn set_gallery_item_crop(
         return Err(AppError::NotFound);
     }
 
+    // One photo, one edit (L1): with the Secure Gallery holding every secured
+    // photo, a per-album crop would show the photo edited in the album and
+    // unedited in the Secure Gallery. The edit applies to all of this user's
+    // memberships of the photo (same `blob_id`).
     let result = sqlx::query(
-        "UPDATE encrypted_gallery_items SET crop_metadata = ? WHERE id = ? AND gallery_id = ?",
+        "UPDATE encrypted_gallery_items SET crop_metadata = ?1 \
+         WHERE blob_id = (SELECT blob_id FROM encrypted_gallery_items WHERE id = ?2 AND gallery_id = ?3) \
+           AND gallery_id IN (SELECT id FROM encrypted_galleries WHERE user_id = ?4)",
     )
     .bind(&req.crop_metadata)
     .bind(&item_id)
     .bind(&gallery_id)
+    .bind(&auth.user_id)
     .execute(&state.pool)
     .await?;
 

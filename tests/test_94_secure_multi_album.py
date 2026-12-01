@@ -57,6 +57,13 @@ def _items(client, gallery_id: str, token: str):
     return client.list_secure_gallery_items(gallery_id, token).get("items", [])
 
 
+def _library_id(client) -> str:
+    """The user's Secure Gallery (L1, migration 048)."""
+    return next(
+        g["id"] for g in client.list_secure_galleries()["galleries"] if g["kind"] == "library"
+    )
+
+
 def _all_items(client, token: str):
     """The aggregate feed the secure smart albums are derived from."""
     r = client.get("/api/galleries/secure/items", headers={"x-gallery-token": token})
@@ -251,6 +258,15 @@ class TestRemovalDoesNotDestroySharedBytes:
 
         rm = user_client.remove_secure_gallery_item(f["album_a"], f["item_a"])
         assert rm.status_code in (200, 204)
+        # L1 (TODO §4f): the last ALBUM membership is not the last membership —
+        # the Secure Gallery still holds it.
+        hidden = set(user_client.get_secure_gallery_blob_ids().get("blob_ids", []))
+        assert f["blob_id"] in hidden, "removing from an album must keep the photo secure"
+
+        lib = _library_id(user_client)
+        lib_item = next(i for i in _items(user_client, lib, f["token"]) if i["blob_id"] == f["blob_id"])
+        rm = user_client.remove_secure_gallery_item(lib, lib_item["id"])
+        assert rm.status_code in (200, 204)
 
         back = user_client.get(f"/api/blobs/{f['blob_id']}")
         assert back.status_code == 200, (
@@ -281,7 +297,8 @@ class TestAggregateFeedCollapsesMemberships:
         )
 
         gallery_ids = {g["id"] for g in mine[0].get("galleries", [])}
-        assert gallery_ids == {f["album_a"], f["album_b"]}, (
+        # L1: and the Secure Gallery, which holds every secured photo.
+        assert gallery_ids == {f["album_a"], f["album_b"], _library_id(user_client)}, (
             "the tile must carry every album it is in, so a client can route a "
             "'remove' — with N memberships, 'which album' is a real question"
         )
@@ -300,7 +317,11 @@ class TestAggregateFeedCollapsesMemberships:
         mine = [t for t in tiles if t.get("blob_id") == f["clone_blob_id"]]
 
         assert len(mine) == 1
-        assert [g["id"] for g in mine[0].get("galleries", [])] == [f["album_a"]]
+        # L1: the album and its Secure Gallery twin; the album stays the
+        # representative so a pre-L1 client filtering by album still finds it.
+        assert [g["id"] for g in mine[0].get("galleries", [])] == [
+            f["album_a"], _library_id(user_client)
+        ]
         assert mine[0]["gallery_id"] == f["album_a"]
         assert mine[0]["gallery_name"] == "Z1 Album A"
 

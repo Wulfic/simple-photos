@@ -87,8 +87,17 @@ class TestSecureAlbumRemove:
         # Sanity: original is hidden while it is in the secure gallery.
         assert original_id not in _blob_ids(user_client)
 
-        # Act: remove the item from the secure gallery.
-        r = user_client.remove_secure_gallery_item(gallery["gallery_id"], item_id)
+        # Act: move it out of Secure. Since L1 (TODO §4f) removing from an
+        # ALBUM keeps the photo in the Secure Gallery; removing it from the
+        # Secure Gallery itself is what returns it (and drops the album row).
+        library = next(
+            g for g in user_client.list_secure_galleries()["galleries"] if g["kind"] == "library"
+        )
+        lib_item = next(
+            i for i in user_client.list_secure_gallery_items(library["id"], token)["items"]
+            if i["blob_id"] == original_id
+        )
+        r = user_client.remove_secure_gallery_item(library["id"], lib_item["id"])
         assert r.status_code in (200, 204), (
             f"Expected 200/204 from remove, got {r.status_code}: {r.text}"
         )

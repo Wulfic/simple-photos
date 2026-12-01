@@ -140,6 +140,9 @@ pub struct SecureGalleryRecord {
     pub id: String,
     pub name: String,
     pub created_at: String,
+    /// `'library'` for the user's Secure Gallery (always listed first, cannot
+    /// be deleted), `'album'` for a user-created secure album (L1, migr 048).
+    pub kind: String,
     pub item_count: i64,
     /// The album's cover — its first item in feed order
     /// ([`crate::gallery::secure::SECURE_ITEM_ORDER`]), published with the same
