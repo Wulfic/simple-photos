@@ -40,7 +40,10 @@ import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_DIAGNOSTIC_LOGG
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_WIFI_ONLY_BACKUP
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import androidx.work.WorkInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -141,8 +144,27 @@ class BackupWorker @AssistedInject constructor(
         try {
             setForeground(buildForegroundInfo(text))
         } catch (e: Exception) {
-            diag.warn(TAG, "Could not run backup as foreground service: ${e.message}", emptyMap())
+            diag.warn(TAG, "Could not run backup as foreground service: ${e.message}", backgroundState())
         }
+    }
+
+    /**
+     * Why a background pass may be refused its foreground service (N11b):
+     * Android lets a background app start one only when the user has turned
+     * battery optimisation off for it. The standby bucket says how often the
+     * system lets the app run at all (10 active … 45 rare, 50 restricted).
+     */
+    private fun backgroundState(): Map<String, String> {
+        val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val ignoring = pm?.isIgnoringBatteryOptimizations(applicationContext.packageName)
+        val bucket = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            (applicationContext.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager)
+                ?.appStandbyBucket?.toString()
+        } else null
+        return mapOf(
+            "ignoringBatteryOptimizations" to (ignoring?.toString() ?: "unknown"),
+            "standbyBucket" to (bucket ?: "unknown"),
+        )
     }
 
     /**
@@ -178,6 +200,14 @@ class BackupWorker @AssistedInject constructor(
             localPref
         }
         val diag = DiagnosticLogger(api, loggingEnabled)
+        // Out here so a system stop (N11b) can say how far the pass got.
+        var uploaded = 0
+        var adopted = 0
+        var skipped = 0
+        var failed = 0
+        var purged = 0
+        var reached = 0
+        var total = 0
         try {
             diag.info(TAG, "Backup worker started", mapOf(
                 "runAttemptCount" to runAttemptCount.toString()
@@ -249,11 +279,6 @@ class BackupWorker @AssistedInject constructor(
             // re-uploading the same content under different filenames.
             val uploadedHashes = mutableSetOf<String>()
 
-            var uploaded = 0
-            var adopted = 0
-            var skipped = 0
-            var failed = 0
-            var purged = 0
 
             // Asked before any bytes move: the server may already hold this content
             // from an earlier install (TODO.md F2). One per pass, so a server that
@@ -268,7 +293,9 @@ class BackupWorker @AssistedInject constructor(
                 }
             )
 
+            total = genuinelyPending.size
             for (snapshot in genuinelyPending) {
+                reached++
                 // Re-read: this list was taken at pass start, and a long batch
                 // outlives it (manual import uploads its own rows; an earlier
                 // hash-dedup or twin collapse may already have settled this one).
@@ -423,6 +450,8 @@ class BackupWorker @AssistedInject constructor(
                                     "twinRowsCollapsed" to removed.toString()
                                 ))
                                 uploaded++
+                            } catch (e: CancellationException) {
+                                throw e // the system stopped the pass — not this row's failure (N11b)
                             } catch (e: Exception) {
                                 // FAILED, not SYNCED: a row marked synced with no
                                 // server identity is never retried and never
@@ -584,6 +613,10 @@ class BackupWorker @AssistedInject constructor(
                         ))
                         failed++
                     }
+                } catch (e: CancellationException) {
+                    // The system stopped the pass (N11b): leave this row as it was
+                    // for the next pass instead of failing it and every row after it.
+                    throw e
                 } catch (e: Exception) {
                     diag.error(TAG, "Upload failed: ${e.message}", mapOf(
                         "localId" to photo.localId,
@@ -657,6 +690,19 @@ class BackupWorker @AssistedInject constructor(
 
             diag.flush()
             Result.success()
+        } catch (e: CancellationException) {
+            // The system stopped this pass (N11b) — in the background that is
+            // usually the ~10 min cap on a worker refused its foreground service.
+            // Not a crash and not a retry: say how far it got, then let the
+            // cancellation propagate. NonCancellable, or the line never leaves.
+            val reason = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) stopReason else WorkInfo.STOP_REASON_UNKNOWN
+            withContext(NonCancellable) {
+                diag.warn(TAG, "Backup pass stopped by the system",
+                    backupStopContext(reason, reached, total, uploaded, adopted))
+                diag.flush()
+            }
+            Log.w(TAG, "Backup pass stopped by the system after $reached of $total (${stopReasonName(reason)})")
+            throw e
         } catch (e: Exception) {
             diag.error(TAG, "Backup worker crashed: ${e.message}", mapOf(
                 "exception" to (e::class.simpleName ?: "Unknown"),
