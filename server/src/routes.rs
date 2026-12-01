@@ -245,6 +245,19 @@ fn admin_routes() -> Router<AppState> {
             "/admin/maintenance/secure-clones/purge",
             post(crate::maintenance::handlers::purge_secure_clones),
         )
+        // Oversized GIF thumbnail regeneration (TODO.md §4e N3f) — dry run unless apply
+        .route(
+            "/admin/maintenance/gif-thumbnails",
+            post(crate::maintenance::handlers::regenerate_gif_thumbnails),
+        )
+        .route(
+            "/admin/maintenance/gif-thumbnails/undo",
+            post(crate::maintenance::handlers::undo_gif_thumbnails),
+        )
+        .route(
+            "/admin/maintenance/gif-thumbnails/purge",
+            post(crate::maintenance::handlers::purge_gif_thumbnails),
+        )
 }
 
 // ── Google Photos / metadata import ──────────────────────────────────

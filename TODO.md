@@ -1327,7 +1327,7 @@ body empty — "Uncaught exception"); not investigated.
   blob removed. Decode moved OFF the main thread (it ran in `LaunchedEffect` = UI thread) with
   `inSampleSize` ≤ 768 px. Covers from N3a. `loadItems` no longer logs one line per item (11k).
   JVM 399/399 (+13); RED: no cache-hit ⇒ 4 fail. Lint = baseline (1 NavGraph error, 127 warn).
-- [ ] **N3e deploy** (same backup/rollback as S), then re-measure on the box.
+- [x] **N3e deploy** (same backup/rollback as S), then re-measure on the box.
   **Plan (written before the deploy, 2026-12-01):** box `d568afc` → `c41659e`+docs. No migration,
   no data change: N3a adds response fields, N3b only affects NEWLY generated GIF thumbs, N3c/N3d
   are clients. Backup inside CT132 (`backup_s.sh` shape, dir `n3-<ts>`): keyed `sqlcipher_export`
@@ -1339,9 +1339,24 @@ body empty — "Uncaught exception"); not investigated.
   `git -C /opt/simple-photos reset --hard d568afc` + compose `up -d --force-recreate --no-build`;
   web-dist + APK from the backup dir. Safe with `moved` rows: d568afc IS the post-S binary.
   Never older than d568afc.
-- [ ] **N3f feat(admin): regenerate oversized GIF thumbs** — dry-run default, old thumb file
-  to quarantine + undo log, purge separate; owner OK at apply. Design after N3e (how the server
-  re-encrypts a thumb it encrypted: check `server_migrate_encrypt` key source first).
+  **DONE 2026-12-01 07:09Z** `d568afc` → `5232824`. Backup `/root/sp-deploy-backups/n3-20261201-070038/`
+  (integrity ok, counts = live: 17,566 photos / 54,196 blobs / migr 45 / gi 11,421 all `moved`);
+  image `rollback-d568afc` (`30822c1dc46e`). Verified: HEAD clean, image `7fcb17779718`, health 200,
+  counts unchanged, 0 ERROR / 0 WARN. Re-measure: album list 1.6 KB / 138 ms carries covers, and
+  all 6 covers = their album's first tile (was: 6+ MB of per-album lists per open); thumb GETs
+  unchanged (8/17 ms). Pre-deploy E2E slice: 159/160, the 1 = test_41 known-red, fixed `5232824`.
+  **Owed: owner checks both clients** (scroll, scroll-back, GIF autoplay, covers).
+- [ ] **N3f feat(admin): regenerate oversized GIF thumbs** — `POST /api/admin/maintenance/gif-thumbnails`
+  (+ `/undo`, `/purge`), migr 046 `gif_thumb_regens`. Key = `crypto::load_wrapped_key` (same as the
+  startup thumbnail repairs); envelope extracted to `encrypt_thumb_envelope` (one definition).
+  Per photo: N3b generator from `file_path` → encrypt → only if STRICTLY smaller: new blob, one
+  tx (re-prove, CAS repoint, F1 `referenced_by_any`/`path_used_elsewhere` on the old id, log,
+  old row → `quarantined_blobs` reason `gif_thumb_regen`), old file → `.quarantine/<run>/`.
+  The plaintext `.thumbnails/<id>.thumb.gif` cache is REPLACED, not quarantined (derived from the
+  untouched source). Undo = old thumb back; new blob becomes an F1 orphan. Unit 707/707 (+12,
+  real ffmpeg + decrypt; RED: no not-smaller guard ⇒ fail); E2E test_108 3/3.
+  **Live dry-run mirror (read-only, 2026-12-01):** 1,412 candidates / 5,620 MB of thumbs / 3,564 MB
+  of sources, 0 referenced elsewhere, 0 foreign, 1,412/1,412 sources on disk; scan 0.9 s.
 
 ### N3 NOT doing (and why)
 - Android `HttpLoggingInterceptor` at HEADERS for every request, release builds too — app-wide,

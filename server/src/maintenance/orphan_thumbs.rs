@@ -117,7 +117,7 @@ fn shared_paths_sql() -> String {
 
 /// True when the `blobs` row in scope (alias `blobs`) has a file some other row
 /// names. Used inside the move transaction, so it sees the same state it acts on.
-fn path_used_elsewhere_sql() -> String {
+pub(crate) fn path_used_elsewhere_sql() -> String {
     let mut parts: Vec<String> = PATH_COLUMNS
         .iter()
         .map(|(t, c)| {
@@ -152,7 +152,7 @@ fn sql_list(items: &[&str]) -> String {
 /// Every referenced id, one row each (may repeat). NULLs are filtered: a NULL
 /// inside a `NOT IN` subquery makes the whole predicate NULL, which would
 /// silently report zero orphans.
-fn referenced_ids_sql() -> String {
+pub(crate) fn referenced_ids_sql() -> String {
     REFERENCE_COLUMNS
         .iter()
         .map(|(t, c)| format!("SELECT {c} AS id FROM {t} WHERE {c} IS NOT NULL"))
@@ -161,7 +161,7 @@ fn referenced_ids_sql() -> String {
 }
 
 /// True when anything references the blob id bound as `?1`.
-fn referenced_by_any_sql() -> String {
+pub(crate) fn referenced_by_any_sql() -> String {
     REFERENCE_COLUMNS
         .iter()
         .map(|(t, c)| format!("EXISTS(SELECT 1 FROM {t} WHERE {c} = ?1)"))

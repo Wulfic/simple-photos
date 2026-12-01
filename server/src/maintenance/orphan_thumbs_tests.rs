@@ -17,6 +17,12 @@ const NON_REFERENCE_COLUMNS: &[(&str, &str)] = &[
     ("secure_clone_reclaims", "clone_blob_id"),
     ("secure_clone_reclaims", "old_encrypted_blob_id"),
     ("secure_clone_reclaims", "old_encrypted_thumb_blob_id"),
+    // N3f undo log (migration 046). The old thumb is in quarantine, not live;
+    // the new one is live through `photos.encrypted_thumb_blob_id` — and after
+    // an undo it is an orphan the sweeper SHOULD find, so the log must not
+    // keep it alive.
+    ("gif_thumb_regens", "old_thumb_blob_id"),
+    ("gif_thumb_regens", "new_thumb_blob_id"),
 ];
 
 /// The format CT132's rows actually carry (9-digit fraction + offset).

@@ -893,6 +893,31 @@ async fn build_thumbnail(
     generate_thumbnail_for_migration(full_path, file_data, &photo.mime_type).await
 }
 
+/// Encrypt thumbnail bytes in the v1 thumbnail envelope every client decodes
+/// (`{"v":1,"data":<base64>,...}`, then AES-GCM with the server key). The one
+/// definition shared by the migration, its repair passes and the N3f GIF
+/// thumbnail regeneration, so a regenerated thumbnail is byte-for-byte the same
+/// format a migrated one is.
+pub(crate) async fn encrypt_thumb_envelope(
+    thumb_bytes: Vec<u8>,
+    key: [u8; 32],
+) -> Result<Vec<u8>, String> {
+    tokio::task::spawn_blocking(move || {
+        let thumb_payload = serde_json::json!({
+            "v": 1,
+            "photo_blob_id": "",
+            "width": 256,
+            "height": 256,
+            "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &thumb_bytes),
+        });
+        let thumb_json = serde_json::to_vec(&thumb_payload)
+            .map_err(|e| format!("JSON serialize failed: {e}"))?;
+        crypto::encrypt(&key, &thumb_json).map_err(|e| format!("Thumbnail encrypt failed: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Encrypt task panicked: {e}"))?
+}
+
 /// Encrypt thumbnail bytes and write to storage. Returns params for DB insert.
 async fn encrypt_and_write_thumbnail(
     thumb_bytes: &[u8],
@@ -900,24 +925,7 @@ async fn encrypt_and_write_thumbnail(
     photo: &PlainPhotoRow,
     storage_root: &std::path::Path,
 ) -> Result<(String, String, i64, String, String, String), String> {
-    let thumb_payload = serde_json::json!({
-        "v": 1,
-        "photo_blob_id": "",
-        "width": 256,
-        "height": 256,
-        "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, thumb_bytes),
-    });
-    let thumb_json =
-        serde_json::to_vec(&thumb_payload).map_err(|e| format!("JSON serialize failed: {e}"))?;
-
-    let enc_thumb = {
-        let key_copy = *key;
-        let json_clone = thumb_json;
-        tokio::task::spawn_blocking(move || crypto::encrypt(&key_copy, &json_clone))
-            .await
-            .map_err(|e| format!("Encrypt task panicked: {e}"))?
-            .map_err(|e| format!("Thumbnail encrypt failed: {e}"))?
-    };
+    let enc_thumb = encrypt_thumb_envelope(thumb_bytes.to_vec(), *key).await?;
 
     let enc_thumb_hash = hex::encode(Sha256::digest(&enc_thumb));
     let blob_id = Uuid::new_v4().to_string();
@@ -966,24 +974,7 @@ async fn encrypt_and_store_repair_thumbnail(
     photo_id: &str,
     photo_user_id: &str,
 ) -> Result<(), String> {
-    let thumb_payload = serde_json::json!({
-        "v": 1,
-        "photo_blob_id": "",
-        "width": 256,
-        "height": 256,
-        "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, thumb_bytes),
-    });
-    let thumb_json =
-        serde_json::to_vec(&thumb_payload).map_err(|e| format!("JSON serialize failed: {e}"))?;
-
-    let enc_thumb = {
-        let key_copy = *key;
-        let json_clone = thumb_json;
-        tokio::task::spawn_blocking(move || crypto::encrypt(&key_copy, &json_clone))
-            .await
-            .map_err(|e| format!("Encrypt task panicked: {e}"))?
-            .map_err(|e| format!("Encrypt failed: {e}"))?
-    };
+    let enc_thumb = encrypt_thumb_envelope(thumb_bytes.to_vec(), *key).await?;
 
     let enc_thumb_hash = hex::encode(Sha256::digest(&enc_thumb));
     let blob_id = Uuid::new_v4().to_string();

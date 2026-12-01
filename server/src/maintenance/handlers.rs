@@ -7,7 +7,7 @@ use axum::Json;
 use serde::Deserialize;
 
 use super::orphan_thumbs::{self, PurgeReport, RestoreReport, SweepOptions, SweepReport};
-use super::secure_reclaim;
+use super::{gif_thumbs, secure_reclaim};
 use crate::audit::{self, AuditEvent};
 use crate::auth::middleware::AuthUser;
 use crate::error::AppError;
@@ -231,6 +231,133 @@ pub async fn purge_secure_clones(
             &headers,
             Some(serde_json::json!({
                 "action": "secure_clones_purge",
+                "run_id": report.run_id,
+                "purged": report.purged,
+                "bytes": report.bytes,
+                "failed": report.failed,
+            })),
+        )
+        .await;
+    }
+    Ok(Json(report))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct GifThumbRequest {
+    #[serde(default)]
+    pub apply: bool,
+    pub confirm_count: Option<u64>,
+    pub limit: Option<u32>,
+    /// Only thumbnails larger than this many bytes (default 256 KiB).
+    pub min_bytes: Option<i64>,
+}
+
+/// `POST /api/admin/maintenance/gif-thumbnails` — regenerate oversized
+/// server-made GIF thumbnails (TODO.md §4e N3f). Dry run unless `apply` +
+/// matching `confirm_count`.
+pub async fn regenerate_gif_thumbnails(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<GifThumbRequest>,
+) -> Result<Json<gif_thumbs::RegenReport>, AppError> {
+    require_admin(&state, &auth).await?;
+    let root = (**state.storage_root.load()).clone();
+    let key = if req.apply {
+        crate::crypto::load_wrapped_key(&state.pool, &state.config.auth.jwt_secret)
+            .await
+            .map_err(|e| AppError::Internal(format!("loading the server encryption key: {e}")))?
+    } else {
+        None
+    };
+    let report = gif_thumbs::regenerate(
+        &state.pool,
+        &root,
+        key,
+        gif_thumbs::RegenOptions {
+            apply: req.apply,
+            confirm_count: req.confirm_count,
+            limit: req.limit,
+            min_bytes: req.min_bytes,
+        },
+    )
+    .await?;
+    if req.apply {
+        audit::log(
+            &state,
+            AuditEvent::AdminAction,
+            Some(&auth.user_id),
+            &headers,
+            Some(serde_json::json!({
+                "action": "gif_thumbnails_regenerate",
+                "run_id": report.run_id,
+                "regenerated": report.regenerated,
+                "old_bytes": report.old_bytes,
+                "new_bytes": report.new_bytes,
+                "failed": report.failed,
+                "remaining": report.remaining,
+            })),
+        )
+        .await;
+    }
+    Ok(Json(report))
+}
+
+/// `POST /api/admin/maintenance/gif-thumbnails/undo`
+pub async fn undo_gif_thumbnails(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<RunRequest>,
+) -> Result<Json<gif_thumbs::UndoReport>, AppError> {
+    require_admin(&state, &auth).await?;
+    let root = (**state.storage_root.load()).clone();
+    let report = gif_thumbs::undo(&state.pool, &root, &req.run_id, req.apply).await?;
+    if req.apply {
+        audit::log(
+            &state,
+            AuditEvent::AdminAction,
+            Some(&auth.user_id),
+            &headers,
+            Some(serde_json::json!({
+                "action": "gif_thumbnails_undo",
+                "run_id": report.run_id,
+                "restored": report.restored,
+                "photo_changed": report.photo_changed,
+                "conflicts": report.conflicts,
+                "failed": report.failed,
+            })),
+        )
+        .await;
+    }
+    Ok(Json(report))
+}
+
+/// `POST /api/admin/maintenance/gif-thumbnails/purge` — the only unlink.
+pub async fn purge_gif_thumbnails(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<RunRequest>,
+) -> Result<Json<PurgeReport>, AppError> {
+    require_admin(&state, &auth).await?;
+    let root = (**state.storage_root.load()).clone();
+    let report = gif_thumbs::purge(
+        &state.pool,
+        &root,
+        &req.run_id,
+        req.apply,
+        req.confirm_count,
+    )
+    .await?;
+    if req.apply {
+        audit::log(
+            &state,
+            AuditEvent::AdminAction,
+            Some(&auth.user_id),
+            &headers,
+            Some(serde_json::json!({
+                "action": "gif_thumbnails_purge",
                 "run_id": report.run_id,
                 "purged": report.purged,
                 "bytes": report.bytes,
