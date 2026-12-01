@@ -80,6 +80,11 @@ export const secureGalleriesApi = {
         name: string;
         created_at: string;
         item_count: number;
+        /** The album's first feed item (N3a); null for an empty album. */
+        cover_blob_id?: string | null;
+        cover_thumb_blob_id?: string | null;
+        cover_media_type?: string | null;
+        cover_crop_metadata?: string | null;
       }>;
     }>("/galleries/secure"),
 

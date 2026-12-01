@@ -97,12 +97,33 @@ export function getGalleryToken(): string | null {
   }
 }
 
+/** Called whenever the unlock token is dropped — see {@link onGalleryTokenCleared}. */
+type ClearListener = () => void;
+const clearListeners = new Set<ClearListener>();
+
+/**
+ * Run `listener` every time the unlock token is dropped (lock, logout, a stale
+ * token on mount). In-memory caches of decrypted secure media register here so
+ * locking really forgets what was shown (N3). Returns an unsubscribe function.
+ */
+export function onGalleryTokenCleared(listener: ClearListener): () => void {
+  clearListeners.add(listener);
+  return () => clearListeners.delete(listener);
+}
+
 /** Drop the unlock token (on logout / lock). */
 export function clearGalleryToken(): void {
   try {
     sessionStorage.removeItem(STORAGE_KEY);
   } catch {
     /* non-fatal */
+  }
+  for (const listener of clearListeners) {
+    try {
+      listener();
+    } catch (err) {
+      console.warn("[galleryToken] a lock listener failed:", err);
+    }
   }
 }
 

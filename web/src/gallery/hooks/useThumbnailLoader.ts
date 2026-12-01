@@ -4,9 +4,11 @@
  *
  * Fallback chain (single implementation):
  *  1. Unified cache (hit → return immediately)
- *  2. IDB `thumbs` table → create blob URL → cache
- *  3. Encrypted thumb blob download → decrypt → blob URL → cache
- *  4. Server API fallback `/api/photos/{id}/thumbnail`
+ *  2. IDB `thumbs` table → create blob URL → cache (skipped for secure items)
+ *  3. Encrypted thumb blob download → decrypt → blob URL → cache, through the
+ *     shared limited queue in `cache/secureMedia.ts` (N3)
+ *  4. Server API fallback `/api/photos/{id}/thumbnail` (never for secure items:
+ *     their id is a blob id that endpoint cannot serve — it always 404'd)
  *
  * Step 2 reads the cache itself rather than taking bytes through
  * `ThumbnailSource`. Callers used to pass `photo.thumbnailData` straight from a
@@ -26,9 +28,9 @@
  */
 import { useState, useEffect, useRef, useCallback } from "react";
 import { thumbnailCache } from "../cache/thumbnailCache";
-import { blobsApi } from "../../api/blobs";
+import { requestEncryptedThumb } from "../cache/secureMedia";
 import { getThumb } from "../../db/thumbs";
-import { decryptPhotoBlob } from "../../crypto/blobEnvelope";
+import { isAnimatedGif } from "../../utils/gifSniff";
 import { useAuthStore } from "../../store/auth";
 import { appendGalleryTokenParam } from "../../utils/galleryToken";
 import type { ThumbnailSource, ThumbnailState, ThumbnailResult } from "../types";
@@ -40,15 +42,17 @@ export function useThumbnailLoader(
   const [state, setState] = useState<ThumbnailState>("loading");
   const [url, setUrl] = useState<string | null>(null);
   const [mimeType, setMimeType] = useState("image/jpeg");
+  const [animated, setAnimated] = useState<boolean | undefined>(undefined);
   const [retryCount, setRetryCount] = useState(0);
   const mountedRef = useRef(true);
   /** blobId this tile currently holds a cache pin on, if any. */
   const pinnedRef = useRef<string | null>(null);
 
-  const resolve = useCallback((resolvedUrl: string, mime: string) => {
+  const resolve = useCallback((resolvedUrl: string, mime: string, isAnimated: boolean | undefined) => {
     if (!mountedRef.current) return;
     setUrl(resolvedUrl);
     setMimeType(mime);
+    setAnimated(isAnimated);
     setState("cached");
   }, []);
 
@@ -83,6 +87,7 @@ export function useThumbnailLoader(
       releasePin();
       setState("placeholder");
       setUrl(null);
+      setAnimated(undefined);
       return;
     }
 
@@ -92,7 +97,7 @@ export function useThumbnailLoader(
     const cached = thumbnailCache.get(blobId);
     if (cached) {
       holdPin(blobId);
-      resolve(cached.url, cached.mimeType);
+      resolve(cached.url, cached.mimeType, cached.animated);
       return;
     }
 
@@ -104,48 +109,50 @@ export function useThumbnailLoader(
       const serverUrl = appendGalleryTokenParam(
         `/api/photos/${source.serverPhotoId}/thumbnail?token=${encodeURIComponent(token || "")}`,
       );
-      resolve(serverUrl, "image/jpeg");
+      // The server thumbnail of a GIF is not sniffed; treat it as a still so
+      // the tile fetches the full GIF, as it always has.
+      resolve(serverUrl, "image/jpeg", false);
       return;
     }
 
     setState("loading");
+    setAnimated(undefined);
     let cancelled = false;
+    /** Releases this tile's place in the download queue (N3). */
+    let releaseTicket: (() => void) | null = null;
     (async () => {
       // 2. Cached thumbnail bytes (thumbs table, or a not-yet-backfilled row).
-      try {
-        const cachedThumb = await getThumb(blobId);
-        if (cancelled) return;
-        if (cachedThumb && cachedThumb.data.byteLength > 0) {
-          const mime = source.thumbnailMimeType || cachedThumb.mime;
-          const { url: thumbUrl } = thumbnailCache.getOrCreate(blobId, cachedThumb.data, mime);
-          holdPin(blobId);
-          resolve(thumbUrl, mime);
-          return;
+      //    Secure items are never there — securing deletes the row — so skip
+      //    two IndexedDB reads per tile.
+      if (!source.secure) {
+        try {
+          const cachedThumb = await getThumb(blobId);
+          if (cancelled) return;
+          if (cachedThumb && cachedThumb.data.byteLength > 0) {
+            const mime = source.thumbnailMimeType || cachedThumb.mime;
+            const isAnimated = isAnimatedGif(cachedThumb.data);
+            const { url: thumbUrl } = thumbnailCache.getOrCreate(blobId, cachedThumb.data, mime, isAnimated);
+            holdPin(blobId);
+            resolve(thumbUrl, mime, isAnimated);
+            return;
+          }
+        } catch (err) {
+          // Fall through to the network paths — a cache read failing is not fatal.
+          console.warn(`[THUMB_LOADER] IDB thumb lookup failed for ${blobId}:`, err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
+          if (cancelled) return;
         }
-      } catch (err) {
-        // Fall through to the network paths — a cache read failing is not fatal.
-        console.warn(`[THUMB_LOADER] IDB thumb lookup failed for ${blobId}:`, err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
-        if (cancelled) return;
       }
 
-      // 4. Encrypted thumbnail blob — download + decrypt
+      // 4. Encrypted thumbnail blob — download + decrypt, through the shared
+      //    queue: limited, de-duplicated, and kept even if this tile leaves.
       if (source.encryptedThumbBlobId) {
+        const ticket = requestEncryptedThumb(blobId, source.encryptedThumbBlobId, !!source.secure);
+        releaseTicket = ticket.release;
         try {
-          const encData = await blobsApi.download(source.encryptedThumbBlobId);
-          if (cancelled) return;
-          const { payload, bytes } = await decryptPhotoBlob(encData);
-          if (cancelled) return;
-          if (!bytes.byteLength) throw new Error("No data in encrypted thumbnail payload");
-          const mime = payload.mime_type || "image/jpeg";
-          const { url: thumbUrl } = thumbnailCache.getOrCreate(
-            blobId,
-            bytes.buffer as ArrayBuffer,
-            mime,
-          );
-          if (!cancelled) {
-            holdPin(blobId);
-            resolve(thumbUrl, mime);
-          }
+          const thumb = await ticket.promise;
+          if (cancelled || !thumb) return;
+          holdPin(blobId);
+          resolve(thumb.url, thumb.mimeType, thumb.animated);
         } catch (err) {
           console.warn(`[THUMB_LOADER] Encrypted thumb download failed for ${blobId}:`, err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
           if (!cancelled) _tryServerFallback();
@@ -157,21 +164,31 @@ export function useThumbnailLoader(
       if (!cancelled) {
         setState("placeholder");
         setUrl(null);
+        setAnimated(false);
       }
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      releaseTicket?.();
+    };
 
     function _tryServerFallback() {
       // Last resort: try the server photos API directly. An HTTP URL, so any
       // pin this tile held no longer describes what it is displaying.
       releasePin();
       const token = useAuthStore.getState().accessToken;
-      if (token && blobId) {
+      if (source.secure) {
+        // `/photos/{id}/thumbnail` looks the id up as a PHOTO id; a secure
+        // tile's id is a blob id, so this only ever produced a 404 (N3).
+        setAnimated(false);
+        setState("error");
+      } else if (token && blobId) {
         const serverUrl = appendGalleryTokenParam(
           `/api/photos/${blobId}/thumbnail?token=${encodeURIComponent(token)}`,
         );
-        resolve(serverUrl, "image/jpeg");
+        resolve(serverUrl, "image/jpeg", false);
       } else {
+        setAnimated(false);
         setState("error");
       }
     }
@@ -182,6 +199,7 @@ export function useThumbnailLoader(
     source.serverSide,
     source.serverPhotoId,
     source.encryptedThumbBlobId,
+    source.secure,
     retryCount,
     resolve,
     holdPin,
@@ -193,5 +211,5 @@ export function useThumbnailLoader(
     setState("loading");
   }, []);
 
-  return { url, mimeType, state, retry };
+  return { url, mimeType, animated, state, retry };
 }

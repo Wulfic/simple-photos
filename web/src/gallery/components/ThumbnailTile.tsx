@@ -45,8 +45,6 @@ export default function ThumbnailTile({
   const [measuredCropStyle, setMeasuredCropStyle] = useState<CSSProperties | null>(null);
 
   const isGif = mediaType === "gif";
-  const hasAnimatedThumb = isGif && source.thumbnailMimeType === "image/gif";
-  const needsFullGifLoad = isGif && !hasAnimatedThumb;
 
   // Lazy visibility gate — only start loading when the tile enters the viewport
   useEffect(() => {
@@ -56,17 +54,27 @@ export default function ThumbnailTile({
       ([entry]) => {
         if (entry.isIntersecting) {
           setVisible(true);
-          if (!needsFullGifLoad) observer.disconnect(); // One-shot for non-GIF
+          if (!isGif) observer.disconnect(); // One-shot for non-GIF
         }
       },
       { rootMargin: `${Math.max(200, Math.round(window.innerHeight * 0.5))}px` },
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [needsFullGifLoad]);
+  }, [isGif]);
 
   // Thumbnail loading (cache → IDB → encrypted blob → server fallback)
   const thumb = useThumbnailLoader(source, visible);
+
+  // Does the thumbnail animate by itself? The row's recorded MIME when it has
+  // one; otherwise what the loader sniffed from the bytes (N3) — secure items
+  // never have a row, and without this every secure GIF fetched its full file.
+  // `undefined` (still loading) defers the decision rather than guessing.
+  const thumbAnimates =
+    source.thumbnailMimeType !== undefined
+      ? source.thumbnailMimeType === "image/gif"
+      : thumb.animated;
+  const needsFullGifLoad = isGif && thumbAnimates === false;
 
   // GIF autoplay (large GIFs only — small GIFs play directly from thumbnail)
   const gif = useGifAutoplay(

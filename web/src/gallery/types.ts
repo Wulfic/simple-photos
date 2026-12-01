@@ -25,6 +25,13 @@ export interface ThumbnailSource {
    * had to load every thumbnail before it could render one.
    */
   thumbnailMimeType?: string;
+  /**
+   * The item lives in a secure album (N3). Its decrypted thumbnail is
+   * forgotten on lock, it is never in the IndexedDB thumbs table (securing
+   * deletes the row), and a failed download does not fall back to the
+   * regular-photo thumbnail URL, which cannot serve a secure blob id.
+   */
+  secure?: boolean;
 }
 
 /** Loading state for a thumbnail. */
@@ -36,6 +43,13 @@ export interface ThumbnailResult {
   url: string | null;
   /** MIME type of the resolved thumbnail */
   mimeType: string;
+  /**
+   * Whether the resolved thumbnail is itself an animated GIF (sniffed from its
+   * bytes, N3). `undefined` while unknown — still loading. `false` once nothing
+   * animated is coming (a still, a placeholder, an error), which is what lets a
+   * GIF tile decide to fetch the full file.
+   */
+  animated?: boolean;
   /** Current loading state */
   state: ThumbnailState;
   /** Retry loading (e.g. after a transient error) */

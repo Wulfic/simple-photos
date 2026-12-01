@@ -64,6 +64,9 @@ interface Gallery {
   name: string;
   created_at: string;
   item_count: number;
+  /** The album's first feed item (N3a); null for an empty album. */
+  cover_blob_id?: string | null;
+  cover_thumb_blob_id?: string | null;
 }
 
 // Item shape from the secure-gallery API (per-album and aggregate). `gallery_id`
@@ -1172,9 +1175,8 @@ export default function SecureGallery() {
               >
                 <div className="aspect-square bg-surface-raised rounded mb-1.5 flex items-center justify-center overflow-hidden">
                   <SecureAlbumCover
-                    galleryId={g.id}
-                    galleryToken={galleryToken}
-                    itemCount={g.item_count}
+                    coverBlobId={g.cover_blob_id}
+                    coverThumbBlobId={g.cover_thumb_blob_id}
                   />
                 </div>
                 <p className="font-medium text-sm truncate flex items-center gap-1">
