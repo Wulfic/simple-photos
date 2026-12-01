@@ -15,6 +15,7 @@ import AppIcon from "../components/AppIcon";
 import { getErrorMessage } from "../utils/formatters";
 import { diagnosticLogger } from "../utils/diagnosticLogger";
 import { loadWithRetry } from "../utils/loadWithRetry";
+import { cachedDiscover, rememberDiscover, type DiscoverSection } from "../gallery/discoverCache";
 import { clusterFaceCropStyle } from "../utils/thumbnailCss";
 import { randomUuid } from "../utils/uuid";
 import { toast } from "../store/toast";
@@ -76,11 +77,16 @@ export default function Albums() {
   const [confirmDeleteSharedId, setConfirmDeleteSharedId] = useState<string | null>(null);
 
   // People clusters
-  const [peopleClusters, setPeopleClusters] = useState<FaceCluster[]>([]);
+  // D2: start from the lists last shown this session; the load replaces them.
+  const [peopleClusters, setPeopleClusters] = useState<FaceCluster[]>(
+    () => cachedDiscover<FaceCluster[]>("people") ?? [],
+  );
   const [peopleThumbUrls, setPeopleThumbUrls] = useState<Record<number, string>>({});
 
   // Pet clusters
-  const [petClusters, setPetClusters] = useState<PetCluster[]>([]);
+  const [petClusters, setPetClusters] = useState<PetCluster[]>(
+    () => cachedDiscover<PetCluster[]>("pets") ?? [],
+  );
   const [petThumbUrls, setPetThumbUrls] = useState<Record<number, string>>({});
 
   // Memories
@@ -88,7 +94,7 @@ export default function Albums() {
     id: string; name: string; city: string; country: string;
     date_label: string; photo_count: number;
     first_photo_id: string | null; first_thumb_path: string | null;
-  }>>([]);
+  }>>(() => cachedDiscover("memories") ?? []);
   const [memoryThumbUrls, setMemoryThumbUrls] = useState<Record<string, string>>({});
 
   // Trips (multi-day smart location albums)
@@ -97,7 +103,7 @@ export default function Albums() {
     country_code: string; start_date: string; end_date: string;
     date_label: string; photo_count: number; day_count: number;
     first_photo_id: string | null; first_thumb_path: string | null;
-  }>>([]);
+  }>>(() => cachedDiscover("trips") ?? []);
   const [tripThumbUrls, setTripThumbUrls] = useState<Record<string, string>>({});
 
   // Encrypted photos from IndexedDB (for smart album counts)
@@ -200,7 +206,7 @@ export default function Albums() {
   // trace. Every failure is now reported, what is shown stays, and the load is
   // retried. A disabled AI/geo feature answers [] — that is not an error.
   async function loadDiscoverSection<T>(
-    section: string,
+    section: DiscoverSection,
     load: () => Promise<T>,
     apply: (data: T) => void,
   ) {
@@ -212,7 +218,10 @@ export default function Albums() {
         diagnosticLogger.warn("Albums", `${section} list failed`, { attempt, willRetry, error });
       },
     });
-    if (data !== undefined && mountedRef.current) apply(data);
+    if (data !== undefined && mountedRef.current) {
+      rememberDiscover(section, data);
+      apply(data);
+    }
   }
 
   function loadPeopleClusters() {

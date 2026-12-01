@@ -581,10 +581,9 @@ function SearchResultTile({
     return () => observer.disconnect();
   }, []);
 
-  // Fetch and display thumbnail when visible.
-  // For GIFs: the server thumbnail endpoint returns an animated GIF, and
-  // _localThumbUrl (encrypted gallery) points to the full animated blob.
-  // Either way the thumbnail itself plays the animation — no extra load needed.
+  // Fetch and display thumbnail when visible. A GIF animates here only when its
+  // thumbnail is itself an animated GIF (server-made thumbs are; phone uploads
+  // store a still first frame — TODO §4f G, a known gap on this page).
   useEffect(() => {
     if (!visible) return;
     if (result._localThumbUrl) {
@@ -610,8 +609,8 @@ function SearchResultTile({
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
         setThumbSrc(objectUrl);
-      } catch {
-        // Thumbnail load failed
+      } catch (err) {
+        console.warn("[Search] thumbnail load failed", result.id, err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
       }
     })();
     return () => {

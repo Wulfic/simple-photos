@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  tileNeedsFullGif,
   isGifMime,
   isAnimatedGifThumbnail,
   needsFullGifLoad,
@@ -36,6 +37,17 @@ describe("gifDetection", () => {
 
   // Issue #18: GIFs must not use in-place metadata "Save" — the animated-GIF
   // thumbnail can't be re-baked that way, so edits must go through Save Copy.
+  describe("tileNeedsFullGif (G)", () => {
+    it("loads the full file only for a GIF whose thumbnail was sniffed as a still", () => {
+      expect(tileNeedsFullGif("gif", false)).toBe(true);
+      expect(tileNeedsFullGif("gif", true)).toBe(false);
+      // Not sniffed yet: decide later, never guess.
+      expect(tileNeedsFullGif("gif", undefined)).toBe(false);
+      expect(tileNeedsFullGif("photo", false)).toBe(false);
+      expect(tileNeedsFullGif(undefined, false)).toBe(false);
+    });
+  });
+
   describe("supportsInPlaceEditSave", () => {
     it("is false for GIFs (Save Copy only)", () => {
       expect(supportsInPlaceEditSave("gif")).toBe(false);

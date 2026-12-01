@@ -34,6 +34,16 @@ export function needsFullGifLoad(
 }
 
 /**
+ * True when a GIF tile must load its full file to animate (G, TODO §4f): its
+ * thumbnail was sniffed and is NOT an animated GIF. `undefined` (not sniffed
+ * yet) defers the decision rather than guessing — the same rule ThumbnailTile
+ * applies to its loader's `animated`.
+ */
+export function tileNeedsFullGif(mediaType: string | undefined, thumbAnimated: boolean | undefined): boolean {
+  return mediaType === "gif" && thumbAnimated === false;
+}
+
+/**
  * True when a media type supports a non-destructive, in-place "Save" of edits
  * (crop/rotate/brightness stored as `crop_metadata`, rendered live by a client
  * transform). GIFs do NOT: a metadata-only save never re-bakes the animated-GIF

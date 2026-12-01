@@ -9,6 +9,7 @@ import { create } from "zustand";
 import { clearGalleryToken } from "../utils/galleryToken";
 import { clearMaterializedAt } from "../utils/takeoutLatch";
 import { clearKey } from "../crypto/crypto";
+import { clearDiscoverCache } from "../gallery/discoverCache";
 
 interface AuthState {
   accessToken: string | null;
@@ -52,6 +53,8 @@ export const useAuthStore = create<AuthState>((set) => ({
     // Drop the persisted smart-album count summary (see usePhotoSummary) so the
     // next account on this browser never flashes the previous user's counts.
     localStorage.removeItem("sp_photo_summary_v1");
+    // The Albums page's remembered Discover lists (D2): this account's names.
+    clearDiscoverCache();
     // Drop the secure-album unlock token so a re-login must re-unlock.
     clearGalleryToken();
     // Always wipe the in-memory + sessionStorage AES key on logout. Doing it
