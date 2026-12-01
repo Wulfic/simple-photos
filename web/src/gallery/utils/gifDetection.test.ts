@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   tileNeedsFullGif,
+  searchGifSource,
   isGifMime,
   isAnimatedGifThumbnail,
   needsFullGifLoad,
@@ -45,6 +49,36 @@ describe("gifDetection", () => {
       expect(tileNeedsFullGif("gif", undefined)).toBe(false);
       expect(tileNeedsFullGif("photo", false)).toBe(false);
       expect(tileNeedsFullGif(undefined, false)).toBe(false);
+    });
+  });
+
+  describe("searchGifSource (W1)", () => {
+    it("loads a server result from its encrypted blob — phone uploads have no server file", () => {
+      expect(searchGifSource({ id: "p1", encrypted_blob_id: "b1" })).toEqual({ blobId: "b1" });
+    });
+    it("falls back to the server file by photo id when no blob is known", () => {
+      expect(searchGifSource({ id: "p1", encrypted_blob_id: null })).toEqual({ blobId: "p1", serverPhotoId: "p1" });
+      expect(searchGifSource({ id: "p1" })).toEqual({ blobId: "p1", serverPhotoId: "p1" });
+    });
+    it("a local result uses the blob its cached photo is stored under", () => {
+      expect(searchGifSource({ id: "b0", _gifBlobId: "s0" })).toEqual({ blobId: "s0" });
+    });
+  });
+
+  describe("Search tiles animate GIFs whose thumbnail is a still (W1 wiring)", () => {
+    const search = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../pages/Search.tsx"), "utf8");
+    it("uses the shared autoplay hook, gated on the sniffed thumbnail", () => {
+      expect(search).toContain("useGifAutoplay(");
+      expect(search).toContain("tileNeedsFullGif(result.media_type, thumbAnimated)");
+      expect(search).toContain("searchGifSource(result)");
+    });
+    it("sniffs both the fetched server thumb and the local cached thumb", () => {
+      // Server thumb: the fetched bytes are sniffed and land in tile state.
+      expect(search).toContain("isAnimatedGif(new Uint8Array(await blob.arrayBuffer()))");
+      expect(search).toContain("setThumbAnimated(animated)");
+      // Local thumb: sniffed at search time and carried on the result.
+      expect(search).toContain("thumbAnimated = isAnimatedGif(thumb.data)");
+      expect(search).toContain("_thumbAnimated: thumbAnimated");
     });
   });
 

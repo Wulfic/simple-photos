@@ -57,6 +57,9 @@ pub struct SearchResult {
     /// Number of frames in the burst group (only set on a burst representative),
     /// so clients can badge "BURST N" without a second round-trip.
     pub burst_count: Option<i64>,
+    /// The photo's encrypted blob. A GIF result whose thumbnail is a still
+    /// animates from this — phone uploads have no server-side file (F9).
+    pub encrypted_blob_id: Option<String>,
 }
 
 /// Wrapper for search results.

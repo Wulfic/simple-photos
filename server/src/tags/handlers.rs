@@ -12,6 +12,7 @@ use chrono::Utc;
 use crate::audit::{self, AuditEvent};
 use crate::auth::middleware::AuthUser;
 use crate::error::AppError;
+use crate::gallery::eligibility::ELIGIBLE_PREDICATE;
 use crate::sanitize;
 use crate::state::AppState;
 
@@ -239,18 +240,23 @@ pub async fn search_photos(
     let sql = format!(
         "SELECT DISTINCT p.id, p.filename, p.media_type, p.mime_type, p.thumb_path,
                 p.created_at, p.taken_at, p.latitude, p.longitude, p.width, p.height,
-                p.burst_id
+                p.burst_id, p.encrypted_blob_id
          FROM photos p
          LEFT JOIN photo_tags pt ON pt.photo_id = p.id AND pt.user_id = p.user_id
          LEFT JOIN shared_album_photos sap ON sap.photo_ref = p.id AND sap.ref_type = 'photo'
          LEFT JOIN shared_albums sa ON sa.id = sap.album_id
          WHERE p.user_id = ?
+           AND {ELIGIBLE_PREDICATE}
            AND {}
          ORDER BY p.created_at DESC
          LIMIT {}",
         where_clauses.join(" AND "),
         limit
     );
+
+    // `ELIGIBLE_PREDICATE` keeps secured photos out: a photo moved into the
+    // Secure Gallery keeps its `photos` row, and Search used to return it —
+    // name and tile — without an unlock (W1, TODO.md §4g).
 
     // Build the query with dynamic bindings
     let mut q = sqlx::query_as::<_, SearchRow>(&sql);
@@ -330,6 +336,7 @@ pub async fn search_photos(
                 tags,
                 burst_id: row.burst_id,
                 burst_count,
+                encrypted_blob_id: row.encrypted_blob_id,
             }
         })
         .collect();
@@ -351,4 +358,5 @@ struct SearchRow {
     width: Option<i32>,
     height: Option<i32>,
     burst_id: Option<String>,
+    encrypted_blob_id: Option<String>,
 }

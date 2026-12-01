@@ -43,6 +43,26 @@ export function tileNeedsFullGif(mediaType: string | undefined, thumbAnimated: b
   return mediaType === "gif" && thumbAnimated === false;
 }
 
+/** The fields of a Search result that say where its full GIF can be loaded. */
+export interface SearchGifFields {
+  id: string;
+  /** Server results: the photo's encrypted blob (`photos.encrypted_blob_id`). */
+  encrypted_blob_id?: string | null;
+  /** Local (IndexedDB) results: the blob the cached photo is stored under. */
+  _gifBlobId?: string;
+}
+
+/**
+ * Where a Search result's full GIF comes from (W1, TODO §4g). Its encrypted
+ * blob when one is known — phone uploads have no server-side file
+ * (`file_path = ''`, F9), so `/photos/:id/file` cannot serve them — else the
+ * server file by photo id (keyed by that id in the GIF cache).
+ */
+export function searchGifSource(r: SearchGifFields): { blobId: string; serverPhotoId?: string } {
+  const blobId = r._gifBlobId ?? r.encrypted_blob_id ?? undefined;
+  return blobId ? { blobId } : { blobId: r.id, serverPhotoId: r.id };
+}
+
 /**
  * True when a media type supports a non-destructive, in-place "Save" of edits
  * (crop/rotate/brightness stored as `crop_metadata`, rendered live by a client
