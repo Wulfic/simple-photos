@@ -202,7 +202,9 @@ returns a `batch_id`; undo restores `taken_at`, `photo_year`, `photo_month` and
 
 **SecureItem fields:** `id, blob_id, added_at, gallery_id, gallery_name?,
 galleries, encrypted_thumb_blob_id, width, height, media_type, photo_subtype,
-burst_id, duration_secs, motion_video_blob_id, crop_metadata, renditions`
+burst_id, duration_secs, motion_video_blob_id, crop_metadata, renditions, taken_at,
+filename` — `taken_at` is the date the feed is ordered by (newest first); `filename`
+is the photo's name, for a client-side Name sort (N9).
 
 > **A photo may be in several secure albums (Z1).** `gallery_id` names the album
 > this row is filed in — on the aggregate feed that is the *oldest* membership,

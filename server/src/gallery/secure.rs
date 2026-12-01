@@ -388,6 +388,8 @@ pub struct AllGalleryItemRow {
     pub crop_metadata: Option<String>,
     /// [`SECURE_ITEM_DATE`] — what the feed is ordered by.
     pub taken_at: Option<String>,
+    /// The photo's name (clone row, else the original) — for the Name sort (N9).
+    pub filename: Option<String>,
 }
 
 /// One tile of the aggregate feed after multi-album memberships are collapsed.
@@ -1150,6 +1152,7 @@ pub async fn list_gallery_items(
         // in the secure album can't leak back onto the regular-gallery original.
         crop_metadata: Option<String>,
         taken_at: Option<String>,
+        filename: Option<String>,
     }
 
     let items = sqlx::query_as::<_, GalleryItemRow>(&format!(
@@ -1166,7 +1169,8 @@ pub async fn list_gallery_items(
                 COALESCE(p.duration_secs, op.duration_secs) as duration_secs, \
                 COALESCE(p.motion_video_blob_id, op.motion_video_blob_id) as motion_video_blob_id, \
                 gi.crop_metadata as crop_metadata, \
-                {SECURE_ITEM_DATE} as taken_at \
+                {SECURE_ITEM_DATE} as taken_at, \
+                COALESCE(p.filename, op.filename) as filename \
          FROM encrypted_gallery_items gi \
          {SECURE_ITEM_CLONE_JOIN} \
          LEFT JOIN photos op ON op.id = gi.original_blob_id \
@@ -1227,6 +1231,7 @@ pub async fn list_gallery_items(
                 "motion_video_blob_id": r.motion_video_blob_id,
                 "crop_metadata": r.crop_metadata,
                 "taken_at": r.taken_at,
+                "filename": r.filename,
             })
         })
         .collect();
@@ -1280,7 +1285,8 @@ pub async fn list_all_gallery_items(
                 COALESCE(p.duration_secs, op.duration_secs) as duration_secs, \
                 COALESCE(p.motion_video_blob_id, op.motion_video_blob_id) as motion_video_blob_id, \
                 gi.crop_metadata as crop_metadata, \
-                {SECURE_ITEM_DATE} as taken_at \
+                {SECURE_ITEM_DATE} as taken_at, \
+                COALESCE(p.filename, op.filename) as filename \
          FROM encrypted_gallery_items gi \
          JOIN encrypted_galleries g ON g.id = gi.gallery_id \
          {SECURE_ITEM_CLONE_JOIN} \
@@ -1332,6 +1338,7 @@ pub async fn list_all_gallery_items(
                 "motion_video_blob_id": r.motion_video_blob_id,
                 "crop_metadata": r.crop_metadata,
                 "taken_at": r.taken_at,
+                "filename": r.filename,
             })
         })
         .collect();
@@ -1655,6 +1662,7 @@ mod tests {
             motion_video_blob_id: None,
             crop_metadata: None,
             taken_at: None,
+            filename: None,
         }
     }
 

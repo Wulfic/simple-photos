@@ -538,6 +538,18 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
 - [ ] **N9 Secure albums have no sort options.** (owner 2026-11-30) The main gallery / albums
       offer sort choices; secure album views don't. Check both clients' secure album headers vs
       the regular album view's sort control; reuse that control, don't add a second one.
+      **Measured (code read, 12-01):** both clients have the #52 Date/Name sort as pure, tested
+      logic (web `gallery/albumSort.ts` + `useAlbumSort` + `AlbumSortControl`; Android
+      `data/album/AlbumSort.kt` + the `AlbumDetailScreen` menu). Secure feeds publish `taken_at`
+      but NO `filename` ⇒ Name can't be sorted today. **Plan (mine):**
+      - **N9a server:** both secure feeds publish `filename` = `COALESCE(p.filename, op.filename)`
+        (same publish rule as the other fields; feed is unlock-gated). E2E: a moved row's item
+        carries the original's filename.
+      - **N9b web:** `useAlbumSort("secure:<id>")` + `AlbumSortControl` in the secure header; sort
+        AFTER burst collapse (the #52 rule); the viewer's `photoIds` follow the same order. No
+        choice ⇒ server order (= date desc, unchanged). Comparator shared, not copied.
+      - **N9c android:** same menu in `GalleryDetailView`, `sortAlbumItems` over the collapsed
+        list, choice persisted like regular albums.
 - [ ] **N10 GIFs and videos don't autoplay in secure albums.** (owner 2026-11-30) They autoplay
       elsewhere (regular viewer/grid). Check which autoplay path the secure viewer/tiles skip —
       likely because secure media comes from decrypted blob bytes, not the server URL the

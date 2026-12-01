@@ -72,6 +72,21 @@ def test_secure_items_sort_by_photo_date_not_add_order(user_client):
         "both feeds must agree on order and date"
 
 
+def test_secure_items_publish_their_filename(user_client):
+    """N9 (TODO §4): secure albums get the Date/Name sort, so both feeds must say
+    what the photo is called. Secured photos are moved rows: the name is the
+    original's."""
+    a = _register(user_client, "IMG_10.jpg", "2025-08-05T00:00:00.000Z")
+    b = _register(user_client, "IMG_2.jpg", "2024-01-01T00:00:00.000Z")
+    gid, token = _secure(user_client, "N9 names", [a, b])
+
+    items = user_client.list_secure_gallery_items(gid, token)["items"]
+    assert [i.get("filename") for i in items] == ["IMG_10.jpg", "IMG_2.jpg"], items
+
+    agg = [i for i in _aggregate(user_client, token) if i["gallery_id"] == gid]
+    assert [i.get("filename") for i in agg] == ["IMG_10.jpg", "IMG_2.jpg"], agg
+
+
 def test_a_repaired_secure_photo_moves_in_the_secure_grid(user_client):
     stuck = _register(user_client, "tiktok_1.mp4", EPOCH)
     dated = _register(user_client, "dated.jpg", "2021-01-01T00:00:00.000Z")
