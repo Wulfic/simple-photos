@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +39,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
+import com.simplephotos.ui.components.FastScroller
+import com.simplephotos.ui.components.asFastScrollTarget
 import com.simplephotos.ui.components.rememberThumbnailRequest
 import com.simplephotos.ui.navigation.DetailNavBar
 import com.simplephotos.data.album.GridPhotoIds
@@ -248,6 +251,7 @@ private fun PhotoIdsGridScaffold(
     // but the viewer pages LOCAL ids — see [GridPhotoIds]. Conflating the two is
     // what made every tap here resolve to no page (E3a).
     val photoIds = grid.serverIds
+    val idGrid = rememberLazyGridState()
     Scaffold(
         topBar = {
             Column {
@@ -282,34 +286,42 @@ private fun PhotoIdsGridScaffold(
                     modifier = Modifier.align(Alignment.Center).padding(16.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 110.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    items(photoIds, key = { it }) { id ->
-                        val url = if (serverBaseUrl.isNotEmpty())
-                            "$serverBaseUrl/api/photos/$id/thumb" else null
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .clickable { onPhotoClick(grid.viewerIdFor(id), grid.viewerIds) },
-                        ) {
-                            if (url != null) {
-                                AsyncImage(
-                                    model = rememberThumbnailRequest(data = url),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                else -> Box(modifier = Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 110.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        state = idGrid,
+                        contentPadding = PaddingValues(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(photoIds, key = { it }) { id ->
+                            val url = if (serverBaseUrl.isNotEmpty())
+                                "$serverBaseUrl/api/photos/$id/thumb" else null
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { onPhotoClick(grid.viewerIdFor(id), grid.viewerIds) },
+                            ) {
+                                if (url != null) {
+                                    AsyncImage(
+                                        model = rememberThumbnailRequest(data = url),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                             }
                         }
                     }
+                    // N6: smart albums can hold thousands; ids only, so no date bubble.
+                    FastScroller(
+                        target = remember(idGrid) { idGrid.asFastScrollTarget() },
+                        modifier = Modifier.matchParentSize(),
+                    )
                 }
             }
         }

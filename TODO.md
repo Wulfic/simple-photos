@@ -529,6 +529,33 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       secure, search, smart albums). Likely shape: one shared draggable thumb + date bubble
       (year/month) driven by the grid's `LazyGridState`, reused by every grid screen.
       **Owner 2026-11-26: Android only.**
+      **Measured (code read, 12-01):** every photo grid except two goes through
+      `ui/components/JustifiedGrid` (a `LazyColumn` of rows): main, album, secure album + secure
+      aggregate, secure add-picker, search, trash. The two others are `LazyVerticalGrid`s: the
+      smart-album / face / place photo grid (`LibraryFeatureScreens.PhotoIdsGridScaffold`) and the
+      regular album add-picker (`AlbumDetailScreen`). Main gallery has a bottom-end FAB (thumb must
+      stop above it). No existing scroll indicator anywhere.
+      **Plan (mine, Tier 1, one commit):**
+      - `ui/components/FastScroller.kt`: pure `FastScrollMath` (thumb fraction from first-visible
+        index + offset over `total − visible`; drag fraction → target index, 1.0 ⇒ last item;
+        show only when `total > 2 × visible`) + `fastScrollLabel(sort, takenAt, name)` ("Nov 2026";
+        first letter under a Name sort; null for no date). One `FastScrollTarget` interface with
+        `LazyListState` and `LazyGridState` adapters; one composable: right-edge thumb, appears while
+        scrolling, fades 1.5 s after, draggable only while visible (so hidden it never steals a
+        tile tap), jumps with `scrollToItem` (no animation over 11k photos), bubble with the label
+        while dragging.
+      - `JustifiedGrid` gets it by default (`scrollLabel`, `scrollbarBottomInset` params) ⇒ all
+        seven justified grids at once; the two `LazyVerticalGrid`s get it via the grid adapter.
+        Labels: main / album / secure / pickers = date (sort-aware where a sort exists); search
+        (relevance order) and trash = none.
+      - Tests (JVM): the math (bounds, empty, short list, 1.0 ⇒ last), the label (zone/locale
+        pinned, Name ⇒ letter, 0 ⇒ null), and a wiring test that every photo-grid screen gets a
+        scroller (source read; `SecureRemovalWiringTest` precedent) — RED before wiring.
+      NOT doing: web (owner: Android only); tap-on-track jump; year tick marks on the track;
+      animated scroll.
+      **DONE** (JVM 450/450: +17 math/label, +5 wiring, wiring RED before the call sites; lint =
+      baseline 1 err/128 warn). Owed on the phone: drag the thumb on main / album / secure /
+      smart-album grids; the main-grid thumb stops above the + button.
 - [ ] **N7 Smart albums don't show up while the server is processing photos.** (owner
       2026-11-26) Check: does the smart-album list endpoint block/skip while the
       conversion/AI/geo queues run (lock contention, a "pipeline busy" gate, an empty result on

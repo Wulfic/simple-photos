@@ -35,6 +35,7 @@ import com.simplephotos.ui.screens.album.AlbumRemoval
 import com.simplephotos.ui.screens.album.SecureRemovalVerdict
 import com.simplephotos.ui.theme.Violet
 import com.simplephotos.ui.components.AlbumSortMenu
+import com.simplephotos.ui.components.fastScrollLabel
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Gallery Detail View
@@ -469,6 +470,9 @@ internal fun GalleryDetailView(
                         getKey = { it.id },
                         targetRowHeight = com.simplephotos.ui.components.rememberGalleryRowHeight(),
                         gap = 2.dp,
+                        scrollLabel = {
+                            fastScrollLabel(viewModel.secureSort, secureTakenAtMillis(it.takenAt), it.filename)
+                        },
                     ) { item, widthDp, heightDp ->
                         val isSelected = item.id in selectedItemIds
                         Box(
@@ -666,6 +670,7 @@ private fun ColumnScope.AddPhotosPanel(
                 getKey = { it.localId },
                 targetRowHeight = com.simplephotos.ui.components.rememberGalleryRowHeight(),
                 gap = 2.dp,
+                scrollLabel = { p -> fastScrollLabel(null, p.takenAt, p.filename) },
             ) { photo, widthDp, heightDp ->
                 val blobId = photo.serverBlobId
                 val isSelected = blobId != null && blobId in selectedBlobIds
@@ -766,6 +771,7 @@ private fun ColumnScope.MoveFromSecurePanel(
             getKey = { it.id },
             targetRowHeight = com.simplephotos.ui.components.rememberGalleryRowHeight(),
             gap = 2.dp,
+            scrollLabel = { fastScrollLabel(null, secureTakenAtMillis(it.takenAt), it.filename) },
         ) { item, widthDp, heightDp ->
             val isSelected = item.id in selectedIds
             Box(

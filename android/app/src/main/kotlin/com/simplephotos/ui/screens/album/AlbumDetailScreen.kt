@@ -15,6 +15,7 @@ import com.simplephotos.ui.components.JustifiedGrid
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +38,9 @@ import coil.compose.AsyncImage
 import com.simplephotos.ui.components.AlbumPickerDialog
 import com.simplephotos.ui.components.AlbumSortMenu
 import com.simplephotos.ui.components.CloudBackupBadge
+import com.simplephotos.ui.components.FastScroller
+import com.simplephotos.ui.components.asFastScrollTarget
+import com.simplephotos.ui.components.fastScrollLabel
 import com.simplephotos.ui.components.TileSelectionCircle
 import com.simplephotos.ui.components.rememberThumbnailRequest
 import com.simplephotos.ui.navigation.DetailNavBar
@@ -290,21 +294,34 @@ fun AlbumDetailScreen(
                                 )
                             }
                         } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(100.dp),
-                                contentPadding = PaddingValues(2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                items(viewModel.allPhotos, key = { it.localId }) { photo ->
-                                    val selected = photo.localId in viewModel.selectedToAdd
-                                    AddPhotoTile(
-                                        photo = photo,
-                                        serverBaseUrl = viewModel.serverBaseUrl,
-                                        isSelected = selected,
-                                        onClick = { viewModel.toggleSelection(photo.localId) }
-                                    )
+                            val pickerGrid = rememberLazyGridState()
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(100.dp),
+                                    state = pickerGrid,
+                                    contentPadding = PaddingValues(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    items(viewModel.allPhotos, key = { it.localId }) { photo ->
+                                        val selected = photo.localId in viewModel.selectedToAdd
+                                        AddPhotoTile(
+                                            photo = photo,
+                                            serverBaseUrl = viewModel.serverBaseUrl,
+                                            isSelected = selected,
+                                            onClick = { viewModel.toggleSelection(photo.localId) }
+                                        )
+                                    }
                                 }
+                                // N6: the picker lists the whole library.
+                                FastScroller(
+                                    target = remember(pickerGrid) { pickerGrid.asFastScrollTarget() },
+                                    modifier = Modifier.matchParentSize(),
+                                    labelFor = { i ->
+                                        viewModel.allPhotos.getOrNull(i)
+                                            ?.let { fastScrollLabel(null, it.takenAt, it.filename) }
+                                    }
+                                )
                             }
                         }
                     }
@@ -354,6 +371,7 @@ fun AlbumDetailScreen(
                             getKey = { it.localId },
                             targetRowHeight = com.simplephotos.ui.components.rememberGalleryRowHeight(),
                             gap = 2.dp,
+                            scrollLabel = { p -> fastScrollLabel(viewModel.displaySort, p.takenAt, p.filename) },
                         ) { photo, widthDp, heightDp ->
                             AlbumPhotoTile(
                                 photo = photo,

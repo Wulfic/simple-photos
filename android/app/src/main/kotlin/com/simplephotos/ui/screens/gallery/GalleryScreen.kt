@@ -55,6 +55,7 @@ import com.simplephotos.ui.components.rememberGalleryRowHeight
 import com.simplephotos.ui.components.rememberThumbnailRequest
 import com.simplephotos.ui.components.canCompare
 import com.simplephotos.ui.components.compareTargets
+import com.simplephotos.ui.components.fastScrollLabel
 import com.simplephotos.data.collapseBursts
 import com.simplephotos.data.excludeSecure
 import com.simplephotos.data.local.AppDatabase
@@ -378,6 +379,9 @@ fun GalleryScreen(
                         targetRowHeight = targetRowHeight,
                         gap = 2.dp,
                         breakBefore = dayBreakIndices,
+                        scrollLabel = { p -> fastScrollLabel(null, p.takenAt, p.filename) },
+                        // Stop the thumb above the + FAB (56dp + its 16dp margin).
+                        scrollbarBottomInset = if (viewModel.isSelectionMode) 0.dp else 80.dp,
                         headerBefore = { itemIndex ->
                             val photo = photoItems[itemIndex]
                             val header = headerMap[photo.localId]

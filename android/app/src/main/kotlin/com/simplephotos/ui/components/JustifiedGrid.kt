@@ -140,6 +140,9 @@ private fun incompleteRowHeight(
  * @param headerBefore  Optional composable for section headers; receives the
  *                      item index and should emit content only when appropriate.
  * @param listState     Optional LazyListState for scroll position restoration.
+ * @param fastScroll    Draw the draggable [FastScroller] (N6). On for every photo grid.
+ * @param scrollLabel   Bubble text for an item while the thumb is dragged; null = no bubble.
+ * @param scrollbarBottomInset Keeps the thumb clear of a bottom-end FAB.
  * @param itemContent   Content for a single item; receives the item, width in dp,
  *                      and height in dp so it can size itself.
  */
@@ -153,6 +156,9 @@ fun <T> JustifiedGrid(
     breakBefore: Set<Int> = emptySet(),
     headerBefore: (@Composable (itemIndex: Int) -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
+    fastScroll: Boolean = true,
+    scrollLabel: ((item: T) -> String?)? = null,
+    scrollbarBottomInset: Dp = 0.dp,
     itemContent: @Composable (item: T, widthDp: Dp, heightDp: Dp) -> Unit
 ) {
     val density = LocalDensity.current
@@ -260,6 +266,25 @@ fun <T> JustifiedGrid(
                     Spacer(Modifier.height(gap))
                 }
             }
+        }
+
+        if (fastScroll) {
+            // The scroller works in LazyColumn slots (rows + headers); the bubble
+            // names the first photo of the slot the drag lands on.
+            val target = remember(listState) { listState.asFastScrollTarget() }
+            FastScroller(
+                target = target,
+                modifier = Modifier.matchParentSize(),
+                bottomInset = scrollbarBottomInset,
+                labelFor = scrollLabel?.let { label ->
+                    { slot ->
+                        renderEntries.getOrNull(slot)?.let { e ->
+                            val itemIdx = if (e.isHeader) e.headerItemIndex else e.row?.startIdx
+                            itemIdx?.let { items.getOrNull(it) }?.let(label)
+                        }
+                    }
+                }
+            )
         }
     }
 }
