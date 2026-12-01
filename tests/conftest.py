@@ -230,7 +230,7 @@ class ServerInstance:
         except TimeoutError:
             # Dump logs for debugging
             self.stop()
-            with open(self.log_path) as f:
+            with open(self.log_path, encoding="utf-8", errors="replace") as f:
                 print(f"\n=== {self.name} server logs ===")
                 print(f.read())
                 print("=== end logs ===\n")
@@ -251,7 +251,7 @@ class ServerInstance:
     def dump_logs(self):
         """Print server logs (useful on test failure)."""
         if os.path.exists(self.log_path):
-            with open(self.log_path) as f:
+            with open(self.log_path, encoding="utf-8", errors="replace") as f:
                 print(f"\n=== {self.name} server logs ===")
                 print(f.read()[-5000:])  # Last 5000 chars
                 print("=== end logs ===\n")

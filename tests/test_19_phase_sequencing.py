@@ -47,7 +47,7 @@ pytestmark = pytest.mark.skipif(
 def _read_server_log(server) -> str:
     """Read the full server log file."""
     if hasattr(server, "log_path") and os.path.exists(server.log_path):
-        with open(server.log_path) as f:
+        with open(server.log_path, encoding="utf-8", errors="replace") as f:
             return f.read()
     return ""
 
