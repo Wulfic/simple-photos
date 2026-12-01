@@ -119,4 +119,58 @@ class ServerHashLookupTest {
             assertTrue(fake.failures.isEmpty())
         }
     }
+
+    // ── prefetch (N4): one call per batch, not per photo ─────────────────
+
+    private fun hashes(n: Int) = (0 until n).map { "h%011d".format(it) }
+
+    @Test
+    fun `prefetch asks in batches of the server's cap and find then answers from them`() = runBlocking {
+        val held = "h00000000007"
+        val fake = Fake { batch ->
+            LookupHashesResponse(batch.filter { it == held }.associateWith { HashMatchDto("p7", "b7", null) })
+        }
+        val all = hashes(ServerHashLookup.MAX_BATCH + 1)
+
+        fake.lookup.prefetch(all)
+
+        assertEquals(listOf(ServerHashLookup.MAX_BATCH, 1), fake.calls.map { it.size })
+        assertEquals(HashLookup.Held("p7", "b7", null), fake.lookup.find(held))
+        assertSame(HashLookup.Absent, fake.lookup.find(all.last()))
+        assertEquals("find answered from the prefetch", 2, fake.calls.size)
+        assertEquals(2, fake.lookup.requests)
+    }
+
+    @Test
+    fun `prefetch skips hashes it already knows and duplicates`() = runBlocking {
+        val fake = Fake { LookupHashesResponse(emptyMap()) }
+        fake.lookup.prefetch(listOf("a", "b", "a"))
+        fake.lookup.prefetch(listOf("b", "c"))
+        assertEquals(listOf(listOf("a", "b"), listOf("c")), fake.calls)
+    }
+
+    @Test
+    fun `a failed batch is not cached, so find asks for those hashes one by one`() = runBlocking {
+        var failNext = true
+        val fake = Fake {
+            if (failNext) { failNext = false; throw IOException("reset") }
+            LookupHashesResponse(emptyMap())
+        }
+        fake.lookup.prefetch(listOf("a", "b"))
+        assertEquals(1, fake.failures.size)
+        assertFalse("a network error does not disable the lookup", fake.lookup.disabled)
+
+        assertSame(HashLookup.Absent, fake.lookup.find("a"))
+        assertEquals(listOf(listOf("a", "b"), listOf("a")), fake.calls)
+    }
+
+    @Test
+    fun `an old server disables the prefetch after one call`() = runBlocking {
+        val fake = Fake { throw http(404) }
+        fake.lookup.prefetch(hashes(ServerHashLookup.MAX_BATCH * 3))
+        assertEquals(1, fake.calls.size)
+        assertTrue(fake.lookup.disabled)
+        assertSame(HashLookup.Unknown, fake.lookup.find("h00000000001"))
+        assertEquals("disabled: no more calls", 1, fake.calls.size)
+    }
 }

@@ -46,17 +46,49 @@ class ServerHashLookup(
     var disabled: Boolean = false
         private set
 
+    /** Answers already fetched this pass — the lookup object lives for ONE pass. */
+    private val answers = HashMap<String, HashLookup>()
+
+    /** Network calls made, for the pass summary. */
+    var requests: Int = 0
+        private set
+
+    /**
+     * Ask about many hashes in batches of [MAX_BATCH] (the server's cap), so a
+     * re-login's thousands of rows cost tens of calls instead of one per photo
+     * (N4). A failed batch stops the prefetch; its hashes are simply not cached
+     * and [find] asks for them one by one, exactly as before.
+     */
+    suspend fun prefetch(hashes: Collection<String>) {
+        val todo = hashes.filter { it !in answers }.distinct()
+        for (batch in todo.chunked(MAX_BATCH)) {
+            if (disabled) return
+            val res = call(batch) ?: return
+            for (h in batch) answers[h] = answerFor(res, h)
+        }
+    }
+
     suspend fun find(hash: String): HashLookup {
+        answers[hash]?.let { return it }
         if (disabled) return HashLookup.Unknown
-        val res = try {
-            lookup(listOf(hash))
+        val res = call(listOf(hash)) ?: return HashLookup.Unknown
+        return answerFor(res, hash).also { answers[hash] = it }
+    }
+
+    private suspend fun call(hashes: List<String>): LookupHashesResponse? {
+        requests++
+        return try {
+            lookup(hashes)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             disabled = e is HttpException && e.code() in UNSUPPORTED
             onFailure(e, disabled)
-            return HashLookup.Unknown
+            null
         }
+    }
+
+    private fun answerFor(res: LookupHashesResponse, hash: String): HashLookup {
         val match = res.matches?.get(hash) ?: return HashLookup.Absent
         val photoId = match.photoId
         val blobId = match.encryptedBlobId
@@ -64,7 +96,9 @@ class ServerHashLookup(
         return HashLookup.Held(photoId, blobId, match.encryptedThumbBlobId)
     }
 
-    private companion object {
-        val UNSUPPORTED = setOf(404, 405)
+    companion object {
+        /** `LOOKUP_HASHES_MAX` in server/src/photos/models.rs. */
+        const val MAX_BATCH = 500
+        private val UNSUPPORTED = setOf(404, 405)
     }
 }

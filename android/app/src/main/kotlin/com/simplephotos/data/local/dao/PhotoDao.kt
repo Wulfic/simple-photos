@@ -32,13 +32,37 @@ interface PhotoDao {
     suspend fun getByStatus(status: SyncStatus): List<PhotoEntity>
 
     /**
-     * Count items still queued for upload/encryption on this device — PENDING or
-     * FAILED rows that were never successfully uploaded (no serverBlobId). Fed to
-     * the server's `/status/encryption/contribute` so the unified banner total
-     * includes local backup work the server can't see yet (TODO #2).
+     * Count what this device will really ENCRYPT and upload — fed to the server's
+     * `/status/encryption/contribute`, so the unified banner's "Encrypting
+     * photos… n/N" includes local backup work (TODO #2).
+     *
+     * Only rows a backup pass has hashed and found genuinely new: PENDING or
+     * FAILED, never uploaded, with a content hash that no SYNCED row holds. A
+     * row not hashed yet is unverified, and a row whose content a synced row
+     * already holds is a registration — neither is encryption (N4: after a
+     * re-login this counted 9,312 rows, of which ONE was uploaded). `NOT IN`
+     * over a subquery is materialized once by SQLite; no index needed (a Room
+     * version bump would wipe the mirror — see gotchas).
      */
-    @Query("SELECT COUNT(*) FROM photos WHERE (syncStatus = 'PENDING' OR syncStatus = 'FAILED') AND serverBlobId IS NULL")
+    @Query(
+        "SELECT COUNT(*) FROM photos WHERE (syncStatus = 'PENDING' OR syncStatus = 'FAILED') " +
+            "AND serverBlobId IS NULL AND photoHash IS NOT NULL " +
+            "AND photoHash NOT IN (SELECT photoHash FROM photos WHERE syncStatus = 'SYNCED' AND photoHash IS NOT NULL)"
+    )
     suspend fun countPendingUploads(): Int
+
+    /** Every content hash a SYNCED row holds — the backup triage's local-twin set, read once per pass. */
+    @Query("SELECT DISTINCT photoHash FROM photos WHERE syncStatus = 'SYNCED' AND photoHash IS NOT NULL")
+    suspend fun getSyncedHashes(): List<String>
+
+    /**
+     * Store a not-yet-uploaded row's FRESH content hash (the backup triage, N4).
+     * Unlike [setPhotoHashIfMissing] it overwrites — a file edited in place keeps
+     * its URI, so last pass's hash may be stale — but it never touches a row that
+     * has been uploaded, whose hash names what the server holds.
+     */
+    @Query("UPDATE photos SET photoHash = :hash WHERE localId = :localId AND serverBlobId IS NULL")
+    suspend fun setPendingPhotoHash(localId: String, hash: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(photo: PhotoEntity)

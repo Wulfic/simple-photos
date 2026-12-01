@@ -33,6 +33,7 @@ import com.simplephotos.data.remote.ApiService
 import com.simplephotos.data.remote.dto.LookupHashesRequest
 import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.data.repository.SyncRepository
+import com.simplephotos.data.sync.BackupTriage
 import com.simplephotos.data.sync.HashLookup
 import com.simplephotos.data.sync.ServerHashLookup
 import com.simplephotos.data.sync.canonicalBlobIds
@@ -262,24 +263,6 @@ class BackupWorker @AssistedInject constructor(
                 "failedCount" to db.photoDao().getByStatus(SyncStatus.FAILED).size.toString()
             ))
 
-            // Publish this device's queued-upload count so the server's unified
-            // encryption banner total includes local backup work (TODO #2). The
-            // foreground banner keeps this fresh on its own poll; this covers the
-            // background-worker case where no banner is on screen.
-            EncryptionContribution.report(api, applicationContext, db.photoDao().countPendingUploads())
-
-            // Promote to a foreground service for the actual upload so a long
-            // batch (large videos) isn't killed under Doze / background limits
-            // (TODO #9). Only when there's real work — empty checks stay silent.
-            if (genuinelyPending.isNotEmpty()) {
-                promoteToForeground("${genuinelyPending.size} item(s) to back up", diag)
-            }
-
-            // Track content hashes uploaded in this session to prevent
-            // re-uploading the same content under different filenames.
-            val uploadedHashes = mutableSetOf<String>()
-
-
             // Asked before any bytes move: the server may already hold this content
             // from an earlier install (TODO.md F2). One per pass, so a server that
             // lacks the route is detected once and then left alone.
@@ -292,6 +275,53 @@ class BackupWorker @AssistedInject constructor(
                     ))
                 }
             )
+
+            // N4 (TODO §4g): verify BEFORE announcing. After a re-login nearly every
+            // PENDING row is already on the server; hash them, ask in batches, adopt
+            // what is held — chunk by chunk, so a stopped pass keeps its progress —
+            // and only then say how much will really be encrypted.
+            val triageRows = genuinelyPending.filter { it.localPath != null }
+            if (triageRows.isNotEmpty()) {
+                promoteToForeground("Checking ${triageRows.size} item(s) against the server…", diag)
+            }
+            val byLocalId = triageRows.associateBy { it.localId }
+            val triage = BackupTriage(
+                hashOf = { row -> byLocalId[row.localId]?.let { triageHash(it) } },
+                syncedHashes = db.photoDao().getSyncedHashes().toSet(),
+                lookup = hashLookup,
+                adopt = { row, hash, held ->
+                    val photo = byLocalId.getValue(row.localId)
+                    adoptServerCopy(photo.localId, photo.filename, hash, held, diag)
+                },
+                remember = { row, hash -> db.photoDao().setPendingPhotoHash(row.localId, hash) },
+            ).run(triageRows.map { BackupTriage.Row(it.localId, askServer = it.serverPhotoId == null) })
+            adopted += triage.adopted
+            diag.info(TAG, "Backup triage", mapOf(
+                "candidates" to triageRows.size.toString(),
+                "adoptedFromServer" to triage.adopted.toString(),
+                "localTwins" to triage.localTwins.toString(),
+                "toUpload" to triage.toUpload.toString(),
+                "unreadable" to triage.unreadable.toString(),
+                "lookupRequests" to triage.lookupRequests.toString(),
+                "hashLookupDisabled" to hashLookup.disabled.toString()
+            ))
+
+            // Publish this device's queued-upload count so the server's unified
+            // encryption banner total includes local backup work (TODO #2) — now
+            // only what the triage found genuinely new. The foreground banner keeps
+            // this fresh on its own poll; this covers the background-worker case.
+            EncryptionContribution.report(api, applicationContext, db.photoDao().countPendingUploads())
+
+            // Promote to a foreground service for the actual upload so a long
+            // batch (large videos) isn't killed under Doze / background limits
+            // (TODO #9). Only when there's real work — empty checks stay silent.
+            if (triage.toUpload > 0) {
+                promoteToForeground("${triage.toUpload} item(s) to back up", diag)
+            }
+
+            // Track content hashes uploaded in this session to prevent
+            // re-uploading the same content under different filenames.
+            val uploadedHashes = mutableSetOf<String>()
 
             total = genuinelyPending.size
             for (snapshot in genuinelyPending) {
@@ -362,12 +392,16 @@ class BackupWorker @AssistedInject constructor(
                         ))
                     }
 
-                    // Small media is read once here (needed for thumbnail, EXIF,
-                    // subtype, and the v1 upload). Large media is never buffered —
-                    // photoData stays null and every step streams from the URI.
-                    val photoData: ByteArray? = if (useChunked) null else {
-                        val input = applicationContext.contentResolver.openInputStream(uri)
-                        if (input == null) {
+                    // The triage hashed this file earlier in THIS pass (N4): a row it
+                    // proved held or twinned needs no bytes, so they are read only for
+                    // an upload (or a twin's subtype sniff, below). Small media is read
+                    // whole (thumbnail, EXIF, subtype, v1 upload); large media is never
+                    // buffered — photoData stays null and every step streams the URI.
+                    val triaged = triage.hashes[photo.localId]
+                    var photoData: ByteArray? = null
+                    if (!useChunked && triaged == null) {
+                        photoData = readAllBytes(uri)
+                        if (photoData == null) {
                             diag.warn(TAG, "Cannot open content URI — inaccessible", mapOf(
                                 "localId" to photo.localId,
                                 "filename" to photo.filename,
@@ -376,28 +410,28 @@ class BackupWorker @AssistedInject constructor(
                             failed++
                             continue
                         }
-                        input.use { it.readBytes() }
                     }
 
                     // ── Content hash dedup ─────────────────────────────
                     // Short content hash (sha256(original)[..6]) keys cross-session
                     // dedup. Small media hashes the buffered bytes; large media
                     // streams a hash pass so it still never holds the whole file.
-                    val digestBytes = if (photoData != null) {
-                        java.security.MessageDigest.getInstance("SHA-256").digest(photoData)
+                    var contentHash: String
+                    if (triaged != null) {
+                        contentHash = triaged
                     } else {
-                        streamDigest(uri)
+                        val digestBytes = photoData?.let(::sha256) ?: streamDigest(uri)
+                        if (digestBytes == null) {
+                            diag.warn(TAG, "Cannot read content URI for hashing — inaccessible", mapOf(
+                                "localId" to photo.localId,
+                                "filename" to photo.filename,
+                                "uri" to localPath
+                            ))
+                            failed++
+                            continue
+                        }
+                        contentHash = contentHashHex(digestBytes)
                     }
-                    if (digestBytes == null) {
-                        diag.warn(TAG, "Cannot read content URI for hashing — inaccessible", mapOf(
-                            "localId" to photo.localId,
-                            "filename" to photo.filename,
-                            "uri" to localPath
-                        ))
-                        failed++
-                        continue
-                    }
-                    val contentHash = digestBytes.take(6).joinToString("") { "%02x".format(it) }
 
                     val isDupSession = contentHash in uploadedHashes
                     val existingSynced = if (!isDupSession) db.photoDao().getSyncedByHash(contentHash) else null
@@ -412,9 +446,12 @@ class BackupWorker @AssistedInject constructor(
                                 // Identical content ⇒ same subtype. Detect from the
                                 // plaintext bytes so dedup copies still classify
                                 // (mirrors the main upload path in PhotoRepository).
-                                val dedupSubtype = if (photoData != null && (photo.mediaType ?: "photo") == "photo") {
+                                val isPhoto = (photo.mediaType ?: "photo") == "photo"
+                                if (isPhoto && !useChunked && photoData == null) photoData = readAllBytes(uri)
+                                val sniffBytes = photoData
+                                val dedupSubtype = if (sniffBytes != null && isPhoto) {
                                     com.simplephotos.data.media.MediaSubtypeDetector.detect(
-                                        photoData, photo.width, photo.height
+                                        sniffBytes, photo.width, photo.height
                                     )
                                 } else com.simplephotos.data.media.MediaSubtype()
                                 val regReq = com.simplephotos.data.remote.dto.RegisterEncryptedPhotoRequest(
@@ -484,20 +521,37 @@ class BackupWorker @AssistedInject constructor(
                     if (photo.serverPhotoId == null) {
                         val held = hashLookup.find(contentHash)
                         if (held is HashLookup.Held) {
-                            db.photoDao().markSynced(
-                                photo.localId, held.photoId, held.blobId, held.thumbBlobId, contentHash
-                            )
-                            // Another row may already draw this server photo (D2).
                             // May delete THIS row; nothing below touches it.
-                            val removed = photoRepository.collapseTwinsOf(held.photoId)
-                            diag.debug(TAG, "Adopted server copy — nothing uploaded: ${photo.filename} → ${held.photoId}", mapOf(
-                                "localId" to photo.localId,
-                                "contentHash" to contentHash,
-                                "serverBlobId" to held.blobId,
-                                "twinRowsCollapsed" to removed.toString()
-                            ))
+                            adoptServerCopy(photo.localId, photo.filename, contentHash, held, diag)
                             adopted++
                             continue
+                        }
+                    }
+
+                    // An upload needs the bytes. A triaged file was hashed earlier in
+                    // this pass; if it was edited in place since, upload the bytes as
+                    // they are now, under THEIR hash.
+                    if (!useChunked && photoData == null) {
+                        val bytes = readAllBytes(uri)
+                        if (bytes == null) {
+                            diag.warn(TAG, "Cannot open content URI — inaccessible", mapOf(
+                                "localId" to photo.localId,
+                                "filename" to photo.filename,
+                                "uri" to localPath
+                            ))
+                            failed++
+                            continue
+                        }
+                        photoData = bytes
+                        val fresh = contentHashHex(sha256(bytes))
+                        if (fresh != contentHash) {
+                            diag.warn(TAG, "File changed since this pass hashed it — uploading its current bytes", mapOf(
+                                "localId" to photo.localId,
+                                "hashAtTriage" to contentHash,
+                                "hashNow" to fresh
+                            ))
+                            contentHash = fresh
+                            db.photoDao().setPendingPhotoHash(photo.localId, fresh)
                         }
                     }
 
@@ -913,6 +967,50 @@ class BackupWorker @AssistedInject constructor(
             Log.w(TAG, "querySize: fd length failed for $uri: ${e.message}")
             -1L
         }
+    }
+
+    /** The dedup content hash: sha256(original)[..6] as lowercase hex. */
+    private fun contentHashHex(digest: ByteArray): String =
+        digest.take(6).joinToString("") { "%02x".format(it) }
+
+    private fun sha256(bytes: ByteArray): ByteArray =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+
+    /** The whole file at [uri], or null when it cannot be opened. */
+    private fun readAllBytes(uri: android.net.Uri): ByteArray? =
+        applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+
+    /**
+     * The backup triage's hash for [photo] (N4): streamed, never buffered, so a
+     * large video costs no heap. Null when the file is gone or unreadable — the
+     * upload loop then purges or fails the row exactly as before.
+     */
+    private fun triageHash(photo: PhotoEntity): String? {
+        val uri = android.net.Uri.parse(photo.localPath ?: return null)
+        if (!localMediaExists(uri)) return null
+        return streamDigest(uri)?.let(::contentHashHex)
+    }
+
+    /**
+     * The server already holds this content (F2): take its photo instead of
+     * uploading — mark the row synced with the server's ids and collapse any row
+     * that already draws the same server photo (D2). May delete the row itself.
+     */
+    private suspend fun adoptServerCopy(
+        localId: String,
+        filename: String,
+        contentHash: String,
+        held: HashLookup.Held,
+        diag: DiagnosticLogger,
+    ) {
+        db.photoDao().markSynced(localId, held.photoId, held.blobId, held.thumbBlobId, contentHash)
+        val removed = photoRepository.collapseTwinsOf(held.photoId)
+        diag.debug(TAG, "Adopted server copy — nothing uploaded: $filename → ${held.photoId}", mapOf(
+            "localId" to localId,
+            "contentHash" to contentHash,
+            "serverBlobId" to held.blobId,
+            "twinRowsCollapsed" to removed.toString()
+        ))
     }
 
     /**
