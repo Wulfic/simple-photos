@@ -18,7 +18,6 @@ import com.simplephotos.data.remote.dto.SecureGalleryCreateRequest
 import com.simplephotos.data.remote.dto.SecureGalleryCreateResponse
 import com.simplephotos.data.remote.dto.SecureGalleryItemsResponse
 import com.simplephotos.data.remote.dto.SecureGalleryListResponse
-import com.simplephotos.data.remote.dto.SecureGalleryMoveItemRequest
 import com.simplephotos.data.remote.dto.SecureGallerySetCropRequest
 import com.simplephotos.data.remote.dto.SecureGalleryUnlockRequest
 import com.simplephotos.data.remote.dto.SecureGalleryUnlockResponse
@@ -191,17 +190,6 @@ class SecureGalleryRepository @Inject constructor(
             Log.w(TAG, "could not persist the secure id set; a cold start " +
                 "before the next successful fetch will have no fallback", e)
         }
-    }
-
-    /**
-     * Move an item from [sourceGalleryId] into [targetGalleryId] (#31,
-     * cross-secure-album picker). A photo lives in at most one secure album, so
-     * this reassigns membership rather than copying.
-     */
-    suspend fun moveItem(sourceGalleryId: String, itemId: String, targetGalleryId: String) {
-        api.moveSecureGalleryItem(
-            sourceGalleryId, itemId, SecureGalleryMoveItemRequest(targetGalleryId)
-        )
     }
 
     /**

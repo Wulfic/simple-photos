@@ -1,15 +1,16 @@
 /**
- * Pure planning for the cross-secure-album flows: the push direction (#43,
- * select items in the OPEN album and file them elsewhere) and the removal that
- * shares its burst rules.
+ * Pure planning for filing secure items into other albums (#43, select items in
+ * the OPEN album and file them elsewhere) and the removal that shares its burst
+ * rules.
  *
  * **The one-secure-album rule is gone (Z1).** A photo may live in several secure
  * albums at once, sharing a single encrypted clone; what survives is only "at
  * most once per *album*". That splits what used to be one operation into two,
  * and they are not interchangeable:
  *
- *  - **MOVE** (`moveItem`) — reassigns the membership row, so the photo leaves
- *    the source album. Still what the #31 *pull* picker wants: "bring these here".
+ *  - **MOVE** — reassigned the membership row, so the photo left the source
+ *    album. Only the #31 pull picker used it; L3 replaced that picker with "Add
+ *    photos" from the Secure Gallery, so the client move path is gone.
  *  - **ADD** (`addItem`) — an additional membership row against the same clone,
  *    so the photo is in both albums. This is what a "+"-shaped affordance means
  *    everywhere else in the app, and it is what the #43 push flow was silently
@@ -117,29 +118,6 @@ object SecureMovePlan {
             !it.burstId.isNullOrEmpty() && (it.galleryId to it.burstId) in burstKeys
         }
         return (targets + siblings).distinctBy { it.id }
-    }
-
-    /** A single pull move: reassign [itemId] from [sourceGalleryId] into the open album. */
-    data class Move(val sourceGalleryId: String, val itemId: String)
-
-    /**
-     * Resolve the tiles picked in the "Move here" panel (#31) to concrete moves.
-     *
-     * The panel shows one tile per burst, and this used to move only that tile's
-     * id — splitting the burst across two albums (TODO.md S5). A picked tile now
-     * carries its whole stack from its own source album, via the SAME gallery-
-     * scoped expansion a removal uses ([expandForRemoval]), so a burst behaves
-     * identically everywhere. Mirrors web's `resolveSecureMoves`.
-     *
-     * Tiles not in [pool], and items with no owning album, cannot be routed and
-     * are dropped — the caller counts them as failures.
-     */
-    fun planPull(pool: List<SecureGalleryItem>, selectedIds: Set<String>): List<Move> {
-        val byId = pool.associateBy { it.id }
-        val tiles = selectedIds.mapNotNull { byId[it] }
-        return expandForRemoval(pool, tiles).mapNotNull { item ->
-            item.galleryId?.let { Move(sourceGalleryId = it, itemId = item.id) }
-        }
     }
 
     /**

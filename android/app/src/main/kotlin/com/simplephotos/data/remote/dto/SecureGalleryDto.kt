@@ -129,11 +129,6 @@ data class SecureBlobIdsResponse(
     @SerializedName("blob_ids") val blobIds: List<String>
 )
 
-/** Move a secure item into another of the user's secure albums (#31). */
-data class SecureGalleryMoveItemRequest(
-    @SerializedName("target_gallery_id") val targetGalleryId: String
-)
-
 /** Persist (or clear, with null) a secure item's crop/edit metadata (#31). */
 data class SecureGallerySetCropRequest(
     @SerializedName("crop_metadata") val cropMetadata: String?

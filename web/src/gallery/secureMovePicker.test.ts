@@ -1,61 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
-  otherSecureAlbumItems,
-  resolveSecureMoves,
   expandSecureSelection,
   expandBurstStacks,
   collapseBurstStacks,
   secureMoveTargets,
-  type MovableSecureItem,
   type BurstMovableItem,
 } from "./secureMovePicker";
-
-const items: MovableSecureItem[] = [
-  { id: "a", gallery_id: "g1" },
-  { id: "b", gallery_id: "g2" },
-  { id: "c", gallery_id: "g2" },
-  { id: "d", gallery_id: null }, // older row, no owning gallery
-  { id: "e", gallery_id: "g1" },
-];
-
-describe("otherSecureAlbumItems", () => {
-  it("excludes the open album's own items", () => {
-    const pool = otherSecureAlbumItems(items, "g1");
-    expect(pool.map((i) => i.id)).toEqual(["b", "c"]);
-  });
-
-  it("excludes items with no owning gallery id (can't route a move)", () => {
-    const pool = otherSecureAlbumItems(items, "g2");
-    // a + e are from g1; d has no gallery_id → dropped
-    expect(pool.map((i) => i.id)).toEqual(["a", "e"]);
-  });
-
-  it("returns empty when everything is in the open album", () => {
-    expect(otherSecureAlbumItems([{ id: "a", gallery_id: "g1" }], "g1")).toEqual([]);
-  });
-});
-
-describe("resolveSecureMoves", () => {
-  it("maps each selected id to its source gallery + item", () => {
-    const pool = otherSecureAlbumItems(items, "g1"); // b, c (both g2)
-    const moves = resolveSecureMoves(pool, ["b", "c"]);
-    expect(moves).toEqual([
-      { sourceGalleryId: "g2", itemId: "b" },
-      { sourceGalleryId: "g2", itemId: "c" },
-    ]);
-  });
-
-  it("drops selections not present in the pool", () => {
-    const pool = otherSecureAlbumItems(items, "g1"); // b, c
-    const moves = resolveSecureMoves(pool, ["b", "zzz"]);
-    expect(moves).toEqual([{ sourceGalleryId: "g2", itemId: "b" }]);
-  });
-
-  it("drops selections whose item lacks a source gallery", () => {
-    const moves = resolveSecureMoves([{ id: "d", gallery_id: null }], ["d"]);
-    expect(moves).toEqual([]);
-  });
-});
 
 // ── Push direction (#43) ─────────────────────────────────────────────────────
 
@@ -113,7 +63,7 @@ describe("expandBurstStacks (TODO.md S2)", () => {
   });
 });
 
-describe("the pull picker carries whole bursts (TODO.md S5)", () => {
+describe("secure pickers draw one tile per burst stack (TODO.md S5)", () => {
   const pool: BurstMovableItem[] = [
     { id: "p", gallery_id: "g2", burst_id: null },
     { id: "s1", gallery_id: "g2", burst_id: "stack" },
@@ -134,17 +84,6 @@ describe("the pull picker carries whole bursts (TODO.md S5)", () => {
     expect(collapseBurstStacks(twoAlbums).map((i) => i.id)).toEqual(["a1", "b1"]);
   });
 
-  it("moving the stack's tile moves every frame from its source album", () => {
-    // Android moved only the cover here, splitting the burst across two albums.
-    const moves = resolveSecureMoves(pool, ["s1"]);
-    expect(moves.map((m) => m.itemId).sort()).toEqual(["s1", "s2", "s3"]);
-    expect(new Set(moves.map((m) => m.sourceGalleryId))).toEqual(new Set(["g2"]));
-  });
-
-  it("picking a frame twice, or a frame and its cover, moves each frame once", () => {
-    const moves = resolveSecureMoves(pool, ["s1", "s2", "s1"]);
-    expect(moves.map((m) => m.itemId).sort()).toEqual(["s1", "s2", "s3"]);
-  });
 });
 
 // `planSecureMovesToTarget`'s three tests were deleted with it (Z1f). They

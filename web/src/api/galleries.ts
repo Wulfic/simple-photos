@@ -153,21 +153,6 @@ export const secureGalleriesApi = {
     ),
 
   /**
-   * Move an item from one secure album to another (#31, cross-secure-album
-   * picker). A photo may live in at most one secure album, so pulling media in
-   * "from other secure albums" is a MOVE, not a copy — the server just reassigns
-   * the membership. See server/src/gallery/secure.rs::move_gallery_item.
-   */
-  moveItem: (sourceGalleryId: string, itemId: string, targetGalleryId: string) =>
-    request<void>(
-      `/galleries/secure/${sourceGalleryId}/items/${itemId}/move`,
-      {
-        method: "POST",
-        body: JSON.stringify({ target_gallery_id: targetGalleryId }),
-      }
-    ),
-
-  /**
    * Persist (or clear, with `null`) non-destructive crop/edit metadata for a
    * secure item (#31). See server/src/gallery/secure.rs::set_gallery_item_crop.
    */

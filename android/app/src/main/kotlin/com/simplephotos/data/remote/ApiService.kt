@@ -752,14 +752,6 @@ interface ApiService {
         @Path("item_id") itemId: String,
     ): Response<Unit>
 
-    // ── Secure gallery item move (cross-secure-album picker, #31) ─────────
-    @POST("api/galleries/secure/{id}/items/{item_id}/move")
-    suspend fun moveSecureGalleryItem(
-        @Path("id") sourceGalleryId: String,
-        @Path("item_id") itemId: String,
-        @Body request: SecureGalleryMoveItemRequest,
-    ): Response<Unit>
-
     // ── Secure gallery item crop/edit persistence (#31) ──────────────────
     @PUT("api/galleries/secure/{id}/items/{item_id}/crop")
     suspend fun setSecureGalleryItemCrop(
