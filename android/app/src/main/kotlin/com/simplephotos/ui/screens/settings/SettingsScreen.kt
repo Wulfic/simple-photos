@@ -22,8 +22,10 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -328,9 +330,15 @@ fun SettingsScreen(
                 Spacer(Modifier.height(12.dp))
                 // N11c — battery optimisation off = Android lets a background pass
                 // keep its foreground service instead of cutting it at ~10 min.
-                LifecycleResumeEffect(Unit) {
-                    viewModel.refreshBackgroundBackup()
-                    onPauseOrDispose { }
+                // Re-read on every resume: the user grants it in a system dialog.
+                // NOT `LifecycleResumeEffect` — it crashes on this Compose UI (N12).
+                val backupLifecycle = LocalLifecycleOwner.current
+                DisposableEffect(backupLifecycle) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshBackgroundBackup()
+                    }
+                    backupLifecycle.lifecycle.addObserver(observer)
+                    onDispose { backupLifecycle.lifecycle.removeObserver(observer) }
                 }
                 val backupContext = LocalContext.current
                 Row(

@@ -621,6 +621,21 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       closed in `onCleared` = lock); the tile shows the still, then swaps to the full GIF; a failed
       full load logs and keeps the still. Wiring test (source read, `SecureRemovalWiringTest`
       precedent). Ship with the next APK.
+- [ ] **N12 Opening Settings crashes the app (REGRESSION from the N11 APK).** (owner 2026-12-01:
+      "clicking settings closes the app" — so the N11c "Allow" step is unreachable.)
+      **Measured (phone crash logs, `client_logs` tag `AndroidCrash`, 5 crashes 08:49–08:52Z, S21+
+      Android 15):** `IllegalStateException: CompositionLocal LocalLifecycleOwner not present` at
+      `LifecycleResumeEffect` ← `SettingsScreen.kt:331` — the N11c resume refresh. Every
+      `androidx.lifecycle.compose.*` effect (lifecycle 2.8.0) reads lifecycle's OWN
+      `LocalLifecycleOwner`, which only Compose UI ≥ 1.7 provides; our BOM 2024.05.00 is UI 1.6.
+      Compiles, crashes on first composition. The N11c test asserted `LifecycleResumeEffect` was
+      present — the suite pinned the crash.
+      **Plan (mine, Tier 1, one commit):** resume refresh via the app's existing pattern
+      (`androidx.compose.ui.platform.LocalLifecycleOwner` + `DisposableEffect` +
+      `LifecycleEventObserver`, as `AlbumListScreen`/`FolderSelectionScreen`); fix the N11c test;
+      add an app-wide guard test that fails on ANY `androidx.lifecycle.compose.` reference in main
+      sources while the BOM is < 2024.09 (UI 1.7) — RED on `a4a45fc` first. NOT doing: a Compose BOM
+      bump (whole-UI regression surface for one call site). Deploy: APK only, backup first.
 - [ ] **N8 Face groupings still weak.** (owner 2026-11-26) Needs a measurement first: on the
       live library, count clusters, singleton rate, and a sample of mis-merges vs. splits
       (memory "8-issue triage": centroid linkage; "#48 face centering"). Decide split-vs-merge

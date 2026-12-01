@@ -39,7 +39,11 @@ class BackgroundBackupSettingTest {
     fun `the setting shows the real state and re-reads it when the user comes back`() {
         assertTrue(vm.contains("isIgnoringBatteryOptimizations("))
         assertTrue(screen.contains("viewModel.refreshBackgroundBackup()"))
-        assertTrue(screen.contains("LifecycleResumeEffect"))
+        // Via the UI-provided owner + an observer. This used to assert
+        // `LifecycleResumeEffect`, which crashed Settings on open (N12 —
+        // see LifecycleComposeGuardTest).
+        assertTrue(screen.contains("LocalLifecycleOwner.current"))
+        assertTrue(screen.contains("Lifecycle.Event.ON_RESUME) viewModel.refreshBackgroundBackup()"))
     }
 
     @Test
