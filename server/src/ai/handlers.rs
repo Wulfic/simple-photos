@@ -452,6 +452,9 @@ pub async fn rename_face_cluster(
         return Err(AppError::BadRequest("Name too long (max 100 chars)".into()));
     }
 
+    // Label + tags in ONE write transaction (R1): a failure leaves neither
+    // changed, and the rename takes the write lock once instead of per photo.
+    let mut tx = crate::db::begin_write(&state.pool).await?;
     // Verify cluster belongs to user
     let result = sqlx::query(
         "UPDATE face_clusters SET label = ?1, updated_at = datetime('now') \
@@ -460,15 +463,16 @@ pub async fn rename_face_cluster(
     .bind(name)
     .bind(cluster_id)
     .bind(&auth.user_id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
 
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
 
-    // Update all associated photo tags
-    tagging::rename_cluster_tags(&state.pool, &auth.user_id, cluster_id, name).await?;
+    let photos = tagging::rename_cluster_tags(&mut tx, &auth.user_id, cluster_id, name).await?;
+    tx.commit().await?;
+    tracing::info!(cluster_id, photos, "Renamed face cluster");
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -923,6 +927,8 @@ pub async fn rename_pet_cluster(
         return Err(AppError::BadRequest("Name too long (max 100 chars)".into()));
     }
 
+    // Label + tags in ONE write transaction (R1), as for faces.
+    let mut tx = crate::db::begin_write(&state.pool).await?;
     let result = sqlx::query(
         "UPDATE pet_clusters SET label = ?1, updated_at = datetime('now') \
          WHERE id = ?2 AND user_id = ?3",
@@ -930,15 +936,16 @@ pub async fn rename_pet_cluster(
     .bind(name)
     .bind(cluster_id)
     .bind(&auth.user_id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
 
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
 
-    // Update all photo tags for this cluster
-    tagging::rename_pet_cluster_tags(&state.pool, &auth.user_id, cluster_id, name).await?;
+    let photos = tagging::rename_pet_cluster_tags(&mut tx, &auth.user_id, cluster_id, name).await?;
+    tx.commit().await?;
+    tracing::info!(cluster_id, photos, "Renamed pet cluster");
 
     Ok(StatusCode::NO_CONTENT)
 }
