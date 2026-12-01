@@ -520,3 +520,28 @@ async fn migration_045_documented_reverse_runs() {
     .unwrap();
     assert_eq!(left, 0);
 }
+
+/// The `clone_referenced` predicate in SQL, through each column it covers: a
+/// clone some photo names as its blob, thumbnail or motion video is not a
+/// redundant copy and must be kept.
+#[tokio::test]
+async fn a_clone_any_photo_references_is_kept() {
+    for column in [
+        "encrypted_blob_id",
+        "encrypted_thumb_blob_id",
+        "motion_video_blob_id",
+    ] {
+        let (pool, root) = (test_pool().await, scratch_root());
+        library(&pool, &root).await;
+        sqlx::query(&format!(
+            "INSERT INTO photos (id, user_id, filename, file_path, mime_type, created_at, {column}) \
+             VALUES ('R', ?, 'r.jpg', '', 'image/jpeg', '2026-08-07T00:00:00Z', 'C')"
+        ))
+        .bind(USER)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let r = reclaim(&pool, &root, opts(false, None)).await.unwrap();
+        assert_eq!((r.candidates, r.kept_clone_referenced), (0, 1), "{column}");
+    }
+}

@@ -121,6 +121,11 @@ pub fn classify(f: &CloneFacts) -> Verdict {
 
 /// Every legacy clone with the facts [`classify`] needs. `?1` = an optional
 /// single clone id (the apply-time re-check), NULL for all.
+///
+/// `clone_referenced` is a NON-correlated `IN (… UNION …)`: SQLite builds it
+/// once. The first version was a correlated `EXISTS(… a = x OR b = x OR c = x)`,
+/// which no index can serve — on the live library (11,362 clones × 17,565
+/// photos) the dry run did not finish in 300 s.
 fn facts_sql() -> String {
     format!(
         "SELECT c.clone_blob_id, c.clone_owner, c.clone_size, c.clone_path, c.clone_hash, \
@@ -138,9 +143,11 @@ fn facts_sql() -> String {
                   SUM(CASE WHEN cb.user_id IS NOT NULL AND g.user_id <> cb.user_id THEN 1 ELSE 0 END) \
                     AS foreign_galleries, \
                   EXISTS(SELECT 1 FROM photos cp WHERE cp.id = gi.blob_id) AS clone_has_photo_row, \
-                  EXISTS(SELECT 1 FROM photos rp WHERE rp.encrypted_blob_id = gi.blob_id \
-                           OR rp.encrypted_thumb_blob_id = gi.blob_id \
-                           OR rp.motion_video_blob_id = gi.blob_id) AS clone_referenced \
+                  gi.blob_id IN ( \
+                    SELECT encrypted_blob_id FROM photos WHERE encrypted_blob_id IS NOT NULL \
+                    UNION SELECT encrypted_thumb_blob_id FROM photos WHERE encrypted_thumb_blob_id IS NOT NULL \
+                    UNION SELECT motion_video_blob_id FROM photos WHERE motion_video_blob_id IS NOT NULL \
+                  ) AS clone_referenced \
            FROM encrypted_gallery_items gi \
            JOIN encrypted_galleries g ON g.id = gi.gallery_id \
            LEFT JOIN blobs cb ON cb.id = gi.blob_id \
