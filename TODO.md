@@ -600,6 +600,13 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
         so the Play policy on that permission does not apply.
       NOT doing: UIDT jobs (API 34+, must start while visible — doesn't fit periodic backup);
       a persistent always-on service.
+      **DONE:** N11a `d0277dd` (+7 JVM), N11b `0a169e2` (+5; also: per-item catches swallowed
+      cancellation ⇒ a stop failed every remaining row), N11c `a4a45fc` (+3; lint +1 `BatteryLife`
+      warning, left visible — decisions.md). JVM 427/427. **Deploy:** APK only (`-NoWipe -SkipAssets
+      -SkipWebBuild`; server code unchanged since `6b5a82c`), backup `n11-<ts>` first (APK copy).
+      **Owed on the phone:** install; Settings → Backup → "Allow"; then the next big batch's logs
+      should show NO "Could not run backup as foreground service" and, if cut, a "Backup pass
+      stopped by the system" line with its reason.
       **Owner 2026-12-01: grid tiles, both clients.** Measured (code read, 12-01): regular grids on
       BOTH clients show videos as a still + ▶ badge — no grid video autoplay exists anywhere, so
       secure video tiles already match (decision: parity, no video-in-grid playback; flag to owner).
