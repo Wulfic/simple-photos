@@ -18,6 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import android.util.Log
 import android.widget.Toast
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -319,6 +324,54 @@ fun SettingsScreen(
                         checked = viewModel.wifiOnlyBackup,
                         onCheckedChange = { viewModel.toggleWifiOnlyBackup() }
                     )
+                }
+                Spacer(Modifier.height(12.dp))
+                // N11c — battery optimisation off = Android lets a background pass
+                // keep its foreground service instead of cutting it at ~10 min.
+                LifecycleResumeEffect(Unit) {
+                    viewModel.refreshBackgroundBackup()
+                    onPauseOrDispose { }
+                }
+                val backupContext = LocalContext.current
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp)) {
+                        Text("Background backup")
+                        Text(
+                            when (viewModel.backgroundBackupAllowed) {
+                                true -> "Allowed — large backups keep going with the app closed"
+                                false -> "Limited — Android pauses large backups after ~10 minutes in the background"
+                                null -> "Checking…"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (viewModel.backgroundBackupAllowed == false) {
+                        TextButton(onClick = {
+                            val ask = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${backupContext.packageName}")
+                            )
+                            try {
+                                backupContext.startActivity(ask)
+                            } catch (e: ActivityNotFoundException) {
+                                // Some vendors drop the direct dialog: open the list instead.
+                                Log.w("SettingsScreen", "no battery-optimisation dialog; opening the list", e)
+                                try {
+                                    backupContext.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                } catch (e2: ActivityNotFoundException) {
+                                    Log.e("SettingsScreen", "no battery-optimisation settings screen at all", e2)
+                                    Toast.makeText(backupContext,
+                                        "Open Android Settings → Apps → Simple Photos → Battery → Unrestricted",
+                                        Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }) { Text("Allow") }
+                    }
                 }
             }
 

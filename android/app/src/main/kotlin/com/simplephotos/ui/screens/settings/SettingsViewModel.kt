@@ -283,6 +283,21 @@ class SettingsViewModel @Inject constructor(
     }
 
     /**
+     * N11c — has the user turned battery optimisation off for the app? Only
+     * then may a background backup pass run as a foreground service (and so
+     * past Android's ~10 min cap). `null` until read.
+     */
+    var backgroundBackupAllowed by mutableStateOf<Boolean?>(null)
+        private set
+
+    /** Re-read the exemption — on open, and whenever the user returns from the system dialog. */
+    fun refreshBackgroundBackup() {
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        backgroundBackupAllowed = pm?.isIgnoringBatteryOptimizations(appContext.packageName)
+        if (pm == null) android.util.Log.w("SettingsViewModel", "no PowerManager — background backup state unknown")
+    }
+
+    /**
      * Toggle Wi-Fi-only backup (N11a) and re-arm the schedule so the change
      * applies to the periodic and new-media backups right away.
      */
