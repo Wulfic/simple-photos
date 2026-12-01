@@ -636,6 +636,15 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       add an app-wide guard test that fails on ANY `androidx.lifecycle.compose.` reference in main
       sources while the BOM is < 2024.09 (UI 1.7) — RED on `a4a45fc` first. NOT doing: a Compose BOM
       bump (whole-UI regression surface for one call site). Deploy: APK only, backup first.
+      **DONE** `7be1418` (JVM 428/428, guard RED on `a4a45fc` first; lint = baseline 1 err/128 warn).
+      **Deploy plan (written before it):** box `0504cf3` → `dev` HEAD via `deploy-fresh.ps1 -NoWipe
+      -SkipAssets -SkipWebBuild` (server code unchanged since `6b5a82c`; brief restart). Backup FIRST
+      `/root/sp-deploy-backups/n12-<ts>/` = live APK (34,718,618 B) + SHA256SUMS; image tag
+      `rollback-0504cf3`; the script adds its own DB snapshot. Dry run first. **Rollback:** APK =
+      `cp …/n12-<ts>/simple-photos.apk /opt/simple-photos/downloads/simple-photos.apk`; server =
+      `docker tag simple-photos-server:rollback-0504cf3 simple-photos-server:latest` + `git reset
+      --hard 0504cf3` + `docker compose up -d --force-recreate`. Verify: HEAD, health 200, APK sha =
+      local build, counts unchanged, 0 ERROR.
 - [ ] **N8 Face groupings still weak.** (owner 2026-11-26) Needs a measurement first: on the
       live library, count clusters, singleton rate, and a sample of mis-merges vs. splits
       (memory "8-issue triage": centroid linkage; "#48 face centering"). Decide split-vs-merge
