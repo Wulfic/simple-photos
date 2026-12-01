@@ -26,7 +26,9 @@ function item(
 
 describe("secureSmartAlbums", () => {
   it("isSecureSmartAlbum only matches the secure-smart namespace", () => {
-    expect(isSecureSmartAlbum("secure-smart-all")).toBe(true);
+    expect(isSecureSmartAlbum("secure-smart-photos")).toBe(true);
+    // L1: the Secure Gallery is a real gallery now, not a smart album.
+    expect(isSecureSmartAlbum("secure-smart-all")).toBe(false);
     expect(isSecureSmartAlbum("secure-smart-videos")).toBe(true);
     expect(isSecureSmartAlbum("smart-photos")).toBe(false); // main-gallery ns
     expect(isSecureSmartAlbum("some-real-uuid")).toBe(false);
@@ -62,12 +64,6 @@ describe("secureSmartAlbums", () => {
     expect(audio.filter(item("g", null))).toBe(false);
   });
 
-  it("all filter matches everything", () => {
-    const all = secureSmartAlbumDef("secure-smart-all")!;
-    expect(all.filter(item("a", "video"))).toBe(true);
-    expect(all.filter(item("b", null))).toBe(true);
-  });
-
   it("computeSecureSmartAlbums only returns non-empty albums with correct counts", () => {
     const items = [
       item("v1", "video"),
@@ -81,18 +77,16 @@ describe("secureSmartAlbums", () => {
     // No audio in the set → no Audio tile.
     expect(byId.has("secure-smart-audio")).toBe(false);
 
-    expect(byId.get("secure-smart-all")!.count).toBe(4);
     // Photos = photo + gif = 3 (2 photos + 1 gif)
     expect(byId.get("secure-smart-photos")!.count).toBe(3);
     expect(byId.get("secure-smart-gifs")!.count).toBe(1);
     expect(byId.get("secure-smart-videos")!.count).toBe(1);
   });
 
-  it("NULL media_type lands in Photos + Secure Gallery only", () => {
+  it("NULL media_type lands in Photos only", () => {
     const items = [item("x", null)];
     const albums = computeSecureSmartAlbums(items);
     const ids = albums.map((a) => a.id);
-    expect(ids).toContain("secure-smart-all");
     expect(ids).toContain("secure-smart-photos");
     expect(ids).not.toContain("secure-smart-gifs");
     expect(ids).not.toContain("secure-smart-videos");
@@ -108,7 +102,6 @@ describe("secureSmartAlbums", () => {
     ];
     const albums = computeSecureSmartAlbums(items);
     const byId = new Map(albums.map((a) => [a.id, a]));
-    expect(byId.get("secure-smart-all")!.coverItem.id).toBe("newest-video");
     // First photo encountered in DESC order is old-photo (index 1), because
     // input order is the contract — not re-sorted here.
     expect(byId.get("secure-smart-photos")!.coverItem.id).toBe("old-photo");
@@ -124,13 +117,12 @@ describe("secureSmartAlbums", () => {
     expect(filterSecureSmartAlbum(items, "secure-smart-videos").map((i) => i.id)).toEqual([
       "v",
     ]);
-    expect(filterSecureSmartAlbum(items, "secure-smart-all").length).toBe(2);
+    expect(filterSecureSmartAlbum(items, "secure-smart-all")).toEqual([]);
     expect(filterSecureSmartAlbum(items, "not-a-smart-id")).toEqual([]);
   });
 
-  it("defs are ordered all → photos → gifs → videos → audio", () => {
+  it("defs are ordered photos → gifs → videos → audio", () => {
     expect(SECURE_SMART_ALBUM_DEFS.map((d) => d.id)).toEqual([
-      "secure-smart-all",
       "secure-smart-photos",
       "secure-smart-gifs",
       "secure-smart-videos",

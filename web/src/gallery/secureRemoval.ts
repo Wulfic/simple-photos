@@ -22,7 +22,10 @@
  * `pendingRemoval` block over `SecureMovePlan.expandForRemoval`.
  */
 import {
+  moveOutOfSecurePrompt,
   otherSecureAlbumCount,
+  secureAlbumRemovalPrompt,
+  secureLibraryRemovalToast,
   secureRemovalPrompt,
   secureRemovalToast,
   type SecureRemovalVerdict,
@@ -44,7 +47,18 @@ export interface OpenSecureAlbum {
   id: string;
   /** Known for a real album opened from the grid; the viewer may not have it. */
   name?: string;
+  /**
+   * The user's Secure Gallery id (L1, server migration 048), when the server
+   * has one. With it, removal has exactly two meanings and needs no membership
+   * counting: from the Secure Gallery = "Move out of Secure" (every membership
+   * goes, the photo returns); from an album = un-file (it stays secure).
+   * Absent = an older server: the Z1d membership-count path below.
+   */
+  libraryId?: string;
 }
+
+/** Which removal the plan describes (L1). `legacy` = a pre-048 server. */
+export type SecureRemovalMode = "library" | "album" | "legacy";
 
 export interface SecureRemovalTarget<T> {
   item: T;
@@ -58,12 +72,14 @@ export interface SecureRemovalPlan<T> {
   /** Per target: how many OTHER secure albums hold it; `undefined` = unknown. */
   otherAlbums: (number | undefined)[];
   verdict: SecureRemovalVerdict;
+  mode: SecureRemovalMode;
 }
 
 export interface SecureRemovalResult {
   /** Per removed item: its other-album count, as the prompt described it. */
   removedCounts: number[];
   failed: number;
+  mode: SecureRemovalMode;
 }
 
 export interface SecureRemovalDeps {
@@ -93,6 +109,23 @@ export function planSecureRemoval<T extends RemovableSecureItem>(
     item,
     owningGalleryId: smartView ? (item.gallery_id ?? undefined) : open.id,
   }));
+  const libraryId = open.libraryId;
+  if (libraryId && targets.every((t) => t.owningGalleryId)) {
+    const fromLibrary = targets.every((t) => t.owningGalleryId === libraryId);
+    const fromAlbums = targets.every((t) => t.owningGalleryId !== libraryId);
+    if (fromLibrary || fromAlbums) {
+      return {
+        targets,
+        // Kept meaningful for any reader of the counts: out of the library =
+        // nothing else holds it any more; out of an album = the library does.
+        otherAlbums: targets.map(() => (fromLibrary ? 0 : 1)),
+        verdict: fromLibrary
+          ? moveOutOfSecurePrompt(targets.length)
+          : secureAlbumRemovalPrompt(targets.length, open.name),
+        mode: fromLibrary ? "library" : "album",
+      };
+    }
+  }
   // No owning album means we cannot even name the membership set — unknown,
   // which the prompt turns into a refusal rather than a guess.
   const otherAlbums = targets.map(({ item, owningGalleryId }) =>
@@ -110,7 +143,12 @@ export function planSecureRemoval<T extends RemovableSecureItem>(
     ),
   );
   const owningName = owningNames.size === 1 ? [...owningNames][0] : undefined;
-  return { targets, otherAlbums, verdict: secureRemovalPrompt(otherAlbums, owningName) };
+  return {
+    targets,
+    otherAlbums,
+    verdict: secureRemovalPrompt(otherAlbums, owningName),
+    mode: "legacy",
+  };
 }
 
 function membershipName(item: RemovableSecureItem, galleryId: string | undefined): string | undefined {
@@ -158,7 +196,7 @@ export async function executeSecureRemoval<T extends RemovableSecureItem>(
       console.warn("[secureRemoval] could not drop local cache row", item.blob_id, err);
     }
   }
-  return { removedCounts, failed };
+  return { removedCounts, failed, mode: plan.mode };
 }
 
 /** A removal's user-facing outcome. */
@@ -173,7 +211,12 @@ export interface SecureFlash {
  */
 export function secureRemovalOutcome(result: SecureRemovalResult): SecureFlash {
   return {
-    success: result.removedCounts.length > 0 ? secureRemovalToast(result.removedCounts) : "",
+    success:
+      result.removedCounts.length === 0
+        ? ""
+        : result.mode === "legacy"
+          ? secureRemovalToast(result.removedCounts)
+          : secureLibraryRemovalToast(result.removedCounts.length, result.mode === "library"),
     error:
       result.failed > 0
         ? `${result.failed} item${result.failed !== 1 ? "s" : ""} couldn't be removed.`

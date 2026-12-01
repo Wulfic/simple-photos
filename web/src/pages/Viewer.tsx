@@ -60,6 +60,8 @@ interface ViewerLocationState {
   secureGallery?: boolean;
   /** When opened from inside a secure gallery, the gallery id so back returns to it */
   secureAlbumId?: string;
+  /** The user's Secure Gallery id (L1): removal from it = move out of Secure. */
+  secureLibraryId?: string;
   /**
    * Burst group of the photo being opened, carried across burst-frame
    * navigation so the filmstrip survives a hop to a frame the IDB cache
@@ -127,6 +129,7 @@ export default function Viewer() {
   const albumId = navState.albumId;
   const secureGallery = navState.secureGallery ?? false;
   const secureAlbumId = navState.secureAlbumId;
+  const secureLibraryId = navState.secureLibraryId;
   const secureItems = navState.secureItems;
   // Burst context passed when hopping between frames via the filmstrip.
   const navBurstId = navState.burstId;
@@ -217,9 +220,12 @@ export default function Viewer() {
     // `secureItems` is the un-collapsed pool, so a burst — opened on ANY frame
     // via the strip — expands to its whole stack, like the grid's tile does.
     setPendingSecureRemoval(
-      planSecureRemoval(secureItems, [currentSecureItem], { id: secureAlbumId }),
+      planSecureRemoval(secureItems, [currentSecureItem], {
+        id: secureAlbumId,
+        libraryId: secureLibraryId,
+      }),
     );
-  }, [secureAlbumId, currentSecureItem, secureItems]);
+  }, [secureAlbumId, secureLibraryId, currentSecureItem, secureItems]);
 
   const confirmSecureRemoval = useCallback(async () => {
     if (!pendingSecureRemoval || removingSecure) return;
@@ -1166,10 +1172,10 @@ export default function Viewer() {
         <ConfirmDialog
           title={pendingSecureRemoval.verdict.title}
           body={pendingSecureRemoval.verdict.body}
-          confirmLabel="Remove"
+          confirmLabel={pendingSecureRemoval.mode === "library" ? "Move out of Secure" : "Remove"}
           cancelLabel="Cancel"
           busy={removingSecure}
-          busyLabel="Removing…"
+          busyLabel={pendingSecureRemoval.mode === "library" ? "Moving…" : "Removing…"}
           onConfirm={confirmSecureRemoval}
           onCancel={() => setPendingSecureRemoval(null)}
         />

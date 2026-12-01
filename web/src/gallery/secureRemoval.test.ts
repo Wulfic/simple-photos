@@ -78,7 +78,7 @@ describe("planSecureRemoval", () => {
   it("names no album rather than the wrong one for a smart-view batch across albums", () => {
     const p = item("p", { gallery_name: "Private" });
     const w = item("w", { gallery_id: "g2", gallery_name: "Work", galleries: [WORK] });
-    const plan = planSecureRemoval([p, w], [p, w], { id: "secure-smart-all" })!;
+    const plan = planSecureRemoval([p, w], [p, w], { id: "secure-smart-photos" })!;
     expect(plan.verdict.title).toContain("this secure album");
   });
 
@@ -96,7 +96,7 @@ describe("planSecureRemoval", () => {
 
   it("refuses when a smart-view item has no owning album id", () => {
     const orphan = item("o", { gallery_id: null });
-    const plan = planSecureRemoval([orphan], [orphan], { id: "secure-smart-all" })!;
+    const plan = planSecureRemoval([orphan], [orphan], { id: "secure-smart-photos" })!;
     expect(plan.targets[0].owningGalleryId).toBeUndefined();
     expect(plan.verdict.kind).toBe("blocked");
   });
@@ -124,7 +124,7 @@ describe("executeSecureRemoval", () => {
       "blob-b2",
       "blob-b3",
     ]);
-    expect(res).toEqual({ removedCounts: [0, 0, 0], failed: 0 });
+    expect(res).toEqual({ removedCounts: [0, 0, 0], failed: 0, mode: "legacy" });
   });
 
   it("isolates a failing item — the rest are still removed", async () => {
@@ -136,7 +136,7 @@ describe("executeSecureRemoval", () => {
       return undefined;
     });
     const res = await executeSecureRemoval(plan, d);
-    expect(res).toEqual({ removedCounts: [0, 0], failed: 1 });
+    expect(res).toEqual({ removedCounts: [0, 0], failed: 1, mode: "legacy" });
     // The failed item's cache row stays: it is still in the album.
     expect(d.dropCacheRow.mock.calls.map((c) => c[0])).not.toContain("blob-b2");
     expect(console.error).toHaveBeenCalled();
@@ -148,39 +148,81 @@ describe("executeSecureRemoval", () => {
     const d = deps();
     d.dropCacheRow.mockRejectedValue(new Error("idb closed"));
     const res = await executeSecureRemoval(plan, d);
-    expect(res).toEqual({ removedCounts: [0], failed: 0 });
+    expect(res).toEqual({ removedCounts: [0], failed: 0, mode: "legacy" });
     expect(console.warn).toHaveBeenCalled();
   });
 
   it("never calls the server for a target the plan could not route", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const orphan = item("o", { gallery_id: null });
-    const plan = planSecureRemoval([orphan], [orphan], { id: "secure-smart-all" })!;
+    const plan = planSecureRemoval([orphan], [orphan], { id: "secure-smart-photos" })!;
     const d = deps();
     const res = await executeSecureRemoval(plan, d);
     expect(d.removeItem).not.toHaveBeenCalled();
-    expect(res).toEqual({ removedCounts: [], failed: 1 });
+    expect(res).toEqual({ removedCounts: [], failed: 1, mode: "legacy" });
   });
 });
 
 describe("secureRemovalOutcome", () => {
   it("reports from the plan's counts", () => {
-    expect(secureRemovalOutcome({ removedCounts: [0], failed: 0 })).toEqual({
+    expect(secureRemovalOutcome({ removedCounts: [0], failed: 0, mode: "legacy" })).toEqual({
       success: "Photo returned to your gallery.",
       error: "",
     });
-    expect(secureRemovalOutcome({ removedCounts: [1], failed: 0 }).success).toMatch(
+    expect(secureRemovalOutcome({ removedCounts: [1], failed: 0, mode: "legacy" }).success).toMatch(
       /stays secured/,
     );
   });
 
   it("claims no success when nothing was removed, and counts failures", () => {
-    expect(secureRemovalOutcome({ removedCounts: [], failed: 2 })).toEqual({
+    expect(secureRemovalOutcome({ removedCounts: [], failed: 2, mode: "legacy" })).toEqual({
       success: "",
       error: "2 items couldn't be removed.",
     });
-    expect(secureRemovalOutcome({ removedCounts: [0], failed: 1 }).error).toBe(
+    expect(secureRemovalOutcome({ removedCounts: [0], failed: 1, mode: "legacy" }).error).toBe(
       "1 item couldn't be removed.",
+    );
+  });
+});
+
+describe("L1: with a Secure Gallery the plan needs no membership counting", () => {
+  const LIB = "lib-u1";
+  const libItem = (id: string, over: Partial<RemovableSecureItem> = {}) =>
+    item(id, { gallery_id: LIB, galleries: [], ...over });
+
+  it("removing from an album keeps the photos secure", () => {
+    const plan = planSecureRemoval(pool, [pool[0], pool[1]], { ...PRIVATE, libraryId: LIB })!;
+    expect(plan.mode).toBe("album");
+    expect(plan.targets.map((t) => t.owningGalleryId)).toEqual(["g1", "g1", "g1", "g1"]);
+    expect(plan.verdict.kind).toBe("confirm");
+    expect(plan.verdict.title).toBe("Remove 4 photos from “Private”?");
+    expect(plan.verdict.body).toMatch(/stay in your Secure Gallery/);
+  });
+
+  it("removing from the Secure Gallery (or a smart view of it) moves photos out of Secure", () => {
+    const lib = [libItem("x"), libItem("y")];
+    for (const open of [{ id: LIB, name: "Secure Gallery" }, { id: "secure-smart-photos" }]) {
+      const plan = planSecureRemoval(lib, lib, { ...open, libraryId: LIB })!;
+      expect(plan.mode).toBe("library");
+      expect(plan.targets.every((t) => t.owningGalleryId === LIB)).toBe(true);
+      expect(plan.verdict.title).toBe("Move 2 photos out of Secure?");
+    }
+  });
+
+  it("an unknown membership is never a reason to refuse once the library exists", () => {
+    // galleries: [] used to block (Z1d's unknown); the library makes the answer certain.
+    const plan = planSecureRemoval([libItem("x")], [libItem("x")], { id: LIB, libraryId: LIB })!;
+    expect(plan.verdict.kind).toBe("confirm");
+  });
+
+  it("toasts follow the mode", async () => {
+    const plan = planSecureRemoval(pool, [pool[0]], { ...PRIVATE, libraryId: LIB })!;
+    const res = await executeSecureRemoval(plan, {
+      removeItem: vi.fn().mockResolvedValue(undefined),
+      dropCacheRow: vi.fn().mockResolvedValue(undefined),
+    });
+    expect(secureRemovalOutcome(res).success).toBe(
+      "Removed from the album. It stays in your Secure Gallery.",
     );
   });
 });

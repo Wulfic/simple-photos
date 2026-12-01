@@ -24,7 +24,8 @@ export type SecureSmartAlbumDef = {
  * absent) falls back here so nothing silently vanishes from the union view.
  */
 export const SECURE_SMART_ALBUM_DEFS: SecureSmartAlbumDef[] = [
-  { id: "secure-smart-all", label: "Secure Gallery", filter: () => true },
+  // No "Secure Gallery" smart album any more (L1): the Secure Gallery is a real
+  // gallery the server always lists, and these are filters over its items.
   {
     id: "secure-smart-photos",
     label: "Photos",

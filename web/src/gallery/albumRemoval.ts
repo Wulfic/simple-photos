@@ -177,14 +177,55 @@ export function secureRemovalPrompt(
  * of the trash icon with no dialog and no statement of outcome (TODO.md S4) —
  * both clients must say the same thing, word for word.
  */
-export function secureAlbumDeletePrompt(albumName: string): RemovalPrompt {
+export function secureAlbumDeletePrompt(albumName: string, itemCount?: number): RemovalPrompt {
+  const title = `Delete secure album “${albumName}”?`;
+  if (itemCount === 0) return { title, body: "The album is deleted. It has no photos." };
+  const its = itemCount === undefined ? "Its photos" : `Its ${photoCount(itemCount)}`;
   return {
-    title: `Delete secure album “${albumName}”?`,
+    title,
     body:
-      `Every photo in this album will be removed from it. Photos that are also in ` +
-      `another secure album stay secured there; the rest return to your regular ` +
-      `gallery. The album itself is deleted.`,
+      `The album is deleted. ${its} stay in your Secure Gallery — nothing returns to ` +
+      `your regular gallery and nothing is deleted.`,
   };
+}
+
+/**
+ * Removing photos from a custom secure album (L1, TODO §4f). With the Secure
+ * Gallery holding every secured photo, this only un-files them from the album.
+ */
+export function secureAlbumRemovalPrompt(count: number, albumName?: string): SecureRemovalVerdict {
+  const where = albumName ? `“${albumName}”` : "this album";
+  return {
+    kind: "confirm",
+    title: `Remove ${photoCount(count)} from ${where}?`,
+    body:
+      `${count === 1 ? "It stays" : "They stay"} in your Secure Gallery and any other ` +
+      `secure albums. Nothing is deleted or unsecured.`,
+  };
+}
+
+/**
+ * Removing photos from the Secure Gallery itself: "Move out of Secure" (L1).
+ * The server drops every secure membership, so they all return.
+ */
+export function moveOutOfSecurePrompt(count: number): SecureRemovalVerdict {
+  return {
+    kind: "confirm",
+    title: `Move ${photoCount(count)} out of Secure?`,
+    body:
+      `${count === 1 ? "It leaves" : "They leave"} your Secure Gallery and every secure album, ` +
+      `and ${count === 1 ? "returns" : "return"} to your regular gallery. Nothing is deleted.`,
+  };
+}
+
+/** Toast after an L1 removal, by where it was removed from. */
+export function secureLibraryRemovalToast(count: number, fromLibrary: boolean): string {
+  if (fromLibrary) {
+    return count === 1 ? "Photo moved back to your gallery." : `${count} photos moved back to your gallery.`;
+  }
+  return count === 1
+    ? "Removed from the album. It stays in your Secure Gallery."
+    : `Removed ${count} from the album. They stay in your Secure Gallery.`;
 }
 
 /**

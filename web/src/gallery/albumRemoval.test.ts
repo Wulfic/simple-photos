@@ -7,6 +7,9 @@ import {
   secureRemovalPrompt,
   secureRemovalToast,
   secureAlbumDeletePrompt,
+  secureAlbumRemovalPrompt,
+  moveOutOfSecurePrompt,
+  secureLibraryRemovalToast,
   otherSecureAlbumCount,
 } from "./albumRemoval";
 
@@ -140,14 +143,36 @@ describe("secureRemovalPrompt", () => {
   });
 });
 
-describe("secureAlbumDeletePrompt (S4)", () => {
-  it("says exactly what Android says — the two strings are asserted verbatim on both sides", () => {
-    const p = secureAlbumDeletePrompt("Private");
+describe("secureAlbumDeletePrompt (L1)", () => {
+  it("says exactly what Android says — the strings are asserted verbatim on both sides", () => {
+    const p = secureAlbumDeletePrompt("Private", 3);
     expect(p.title).toBe("Delete secure album “Private”?");
     expect(p.body).toBe(
-      "Every photo in this album will be removed from it. Photos that are also in " +
-        "another secure album stay secured there; the rest return to your regular " +
-        "gallery. The album itself is deleted.",
+      "The album is deleted. Its 3 photos stay in your Secure Gallery — nothing returns to " +
+        "your regular gallery and nothing is deleted.",
+    );
+    expect(secureAlbumDeletePrompt("Private", 0).body).toBe("The album is deleted. It has no photos.");
+    expect(secureAlbumDeletePrompt("Private").body).toMatch(/^The album is deleted\. Its photos stay/);
+  });
+});
+
+describe("L1 removal prompts", () => {
+  it("removing from an album keeps photos secure", () => {
+    const v = secureAlbumRemovalPrompt(2, "Trip");
+    expect(v.kind).toBe("confirm");
+    expect(v.title).toBe("Remove 2 photos from “Trip”?");
+    expect(v.body).toMatch(/stay in your Secure Gallery/);
+    expect(v.body).not.toMatch(/regular gallery/);
+  });
+  it("removing from the Secure Gallery moves photos out of Secure", () => {
+    const v = moveOutOfSecurePrompt(1);
+    expect(v.title).toBe("Move 1 photo out of Secure?");
+    expect(v.body).toMatch(/returns to your regular gallery/);
+  });
+  it("toasts match where the removal happened", () => {
+    expect(secureLibraryRemovalToast(1, true)).toBe("Photo moved back to your gallery.");
+    expect(secureLibraryRemovalToast(3, false)).toBe(
+      "Removed 3 from the album. They stay in your Secure Gallery.",
     );
   });
 });
@@ -257,12 +282,12 @@ describe("the secure removal prompt is actually wired up", () => {
     expect(header).not.toContain("moveTargets.length > 0");
   });
 
-  it("the pull picker draws one tile per stack (S5)", () => {
-    // resolveSecureMoves expands a picked tile to its stack; drawing every frame
-    // instead shows one burst as N tiles, unlike every other secure grid and
-    // unlike Android's picker.
-    expect(secureGallery).toContain("collapseBurstStacks(otherSecureItems)");
-    expect(secureGallery).toContain("otherSecureTiles.map(");
+  it("the album picker draws one tile per stack (S5)", () => {
+    // The add expands a picked tile to its stack; drawing every frame instead
+    // shows one burst as N tiles, unlike every other secure grid and unlike
+    // Android's picker. (L1: the picker now adds FROM the Secure Gallery.)
+    expect(secureGallery).toContain("collapseBurstStacks(addableItems)");
+    expect(secureGallery).toContain("addableTiles.map(");
   });
 
   it("a pull-picker tile toggles its selection exactly once per click", () => {
@@ -270,7 +295,7 @@ describe("the secure removal prompt is actually wired up", () => {
     // toggleMoveSelect, the tile's click bubbled into the wrapper, and every
     // click selected-then-deselected — "Move here (0)" forever, so nothing could
     // ever be pulled in from another secure album on web.
-    const start = secureGallery.indexOf("otherSecureTiles.map(");
+    const start = secureGallery.indexOf("addableTiles.map(");
     const tile = secureGallery.slice(start, secureGallery.indexOf("{selected && (", start));
     expect(start).toBeGreaterThan(0);
     expect(tile.match(/toggleMoveSelect\(it\.id\)/g) ?? []).toHaveLength(1);
