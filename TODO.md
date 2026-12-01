@@ -211,7 +211,7 @@ device's media files are never touched).
 - Then (owner, 2026-11-25): **push dev + deploy CT132**, verify the deployed commit, run F1
   `orphan-thumbnails` with `apply:false` only.
 
-- [ ] **F9 server (found 2026-11-25 by F8's full E2E, PRE-EXISTING)** Backup sync never
+- [x] **F9 server (found 2026-11-25 by F8's full E2E, PRE-EXISTING)** Backup sync never
       reaches `success` once an **encrypted Save Copy** exists. Such a copy is stored with
       `photos.file_path = ''` (bytes live only in its encrypted blob, `save_copy.rs`), but the
       photo phase of `sync_engine` reads `file_path` from disk → `read error … os error 3`
@@ -467,10 +467,10 @@ F2a/F2b/F4 additive (`git revert`). F6 changes write semantics only. F1 never un
 quarantine dir + restore = move back; the endpoint is inert unless called with `apply=true`.
 
 ## 3. Follow-ups (carried)
-- [ ] **F1** → §2.
-- [ ] **F2** → §2.
+- [x] **F1** → §2 (done).
+- [x] **F2** → §2 (done).
 - [x] **F3** won't-fix (owner decision 2026-11-25).
-- [ ] **F4** "Remove from secure album" in the web viewer.
+- [x] **F4** "Remove from secure album" in the web viewer (§2, done).
 - [ ] **F5** Album manifests that reference a device row's *own* (orphan) blob id lose that
       member when P3 moves the row onto the canonical blob. Rare (only where blob dedup
       missed — e.g. videos whose server blob has no `content_hash`); remap ids in local
@@ -480,7 +480,7 @@ quarantine dir + restore = move back; the endpoint is inert unless called with `
       once the initial scan drains: Room rows ≈ server count; no secured photo in the main
       grid; delete-album dialog; "Move here" pulls a whole burst.
 
-- [ ] **Android lint is red on dev** (found N1c, pre-existing): `NavGraph.kt`
+- [ ] **Android lint is red on dev** (→ §4g D1) (found N1c, pre-existing): `NavGraph.kt`
       `navController.currentBackStack` is `RestrictedApi` (#37 back-history cap). 1 error,
       127 warnings. Replace with `currentBackStackEntryFlow` + own stack tracking, or the
       public `visibleEntries`; then gate lint.
@@ -490,7 +490,7 @@ quarantine dir + restore = move back; the endpoint is inert unless called with `
 Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only** for these
 (no restart, no writes, no deploy). Order: oldest item first, so these queue behind §2.
 
-- [ ] **N1 Android must log out + back in after every server restart.** Android only (web is
+- [x] **N1 Android must log out + back in after every server restart.** Android only (web is
       fine). JWT secret comes from `config.toml` (stable), so the access token itself should
       survive a restart — suspects to check, in order: refresh-token storage/rotation on the
       server (in-memory? rotated on restart?), Android's refresh path treating a connection
@@ -504,12 +504,12 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       wedged listener (runtime threads all blocked on sync I/O / ffmpeg / a DB lock)? Evidence
       first: container state + exit code + restart count, `docker logs` tail before the last
       restart, kernel OOM messages, memory/FD counts of the live process.
-- [ ] **N3 Secure section loads slowly while scrolling — owner suspects double encryption.**
+- [x] **N3 Secure section loads slowly while scrolling — owner suspects double encryption.**
       Check: what a secure tile actually fetches (full blob vs thumbnail?), whether a secure
       item's blob is encrypted again on top of the per-photo encryption (blob header / size vs
       the source), per-tile request timing, and whether secure grids skip the virtualization
       / thumbnail cache the main grid has (#51). Measure before fixing.
-- [ ] **N4 Android re-login + re-enabling backup folders re-encrypts everything.** (owner
+- [ ] **N4 (→ §4g)** Android re-login + re-enabling backup folders re-encrypts everything. (owner
       2026-11-26) After logging back in and turning the backup folders back on, the app runs
       the whole encrypt+upload pass again. Likely mechanism (unverified): logout wipes Room
       (`photoDao`/`blobQueueDao`/`backupFolderDao`) and the key, so the phone has no record
@@ -522,7 +522,7 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       (owner 2026-11-26) Setting off ⇒ secure-folder unlock still prompts for biometrics.
       Check: which pref the secure-unlock path reads vs. which one the settings toggle writes
       (cf. `UnlockSessionTest`, memory "Biometric landscape").
-- [ ] **N6 No draggable scrollbar on the photo grids — owner must swipe repeatedly to reach
+- [x] **N6 No draggable scrollbar on the photo grids — owner must swipe repeatedly to reach
       the bottom.** (owner 2026-11-26) Measured: Android `GalleryScreen.kt` has no scrollbar /
       fast-scroller at all (grep: zero hits); web has native overflow only
       (`scrollbar-gutter`, memory "Gallery scrollbars"). Wanted on EVERY grid (main, album,
@@ -572,7 +572,7 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       **DEPLOYED 2026-12-01 09:35Z** box `99dd7e0` (backup `/root/sp-deploy-backups/n6-20261201-093428/`
       + `20261201-093445/`, image `rollback-f5b196a`). Verified: HEAD clean, health 200, restarts 0, served
       APK sha256 `3c7bc667…` = local build (carries N12 + N6), 0 ERROR/WARN (ANSI-stripped).
-- [ ] **N7 Smart albums don't show up while the server is processing photos.** (owner
+- [x] **N7 Smart albums don't show up while the server is processing photos.** (owner
       2026-11-26) Check: does the smart-album list endpoint block/skip while the
       conversion/AI/geo queues run (lock contention, a "pipeline busy" gate, an empty result on
       timeout), or does the client hide the section on a slow/failed fetch? Measure the
@@ -630,7 +630,7 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       **Still owed (the proof):** during the next processing pass, discover sections stay up on both
       clients; if anything fails, `client_logs` now has "<section> list failed" with the HTTP error and
       the server logs `Database error: …`.
-- [ ] **N9 Secure albums have no sort options.** (owner 2026-11-30) The main gallery / albums
+- [x] **N9 Secure albums have no sort options.** (owner 2026-11-30) The main gallery / albums
       offer sort choices; secure album views don't. Check both clients' secure album headers vs
       the regular album view's sort control; reuse that control, don't add a second one.
       **Measured (code read, 12-01):** both clients have the #52 Date/Name sort as pure, tested
@@ -657,11 +657,11 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       live aggregate feed 11,362/11,362 items carry `filename`. APK (N9c + N10a) staged at
       `/downloads/android`. **Owed: owner installs the APK; checks sort on both clients + Android
       secure GIF tiles animate.**
-- [ ] **N10 GIFs and videos don't autoplay in secure albums.** (owner 2026-11-30) They autoplay
+- [x] **N10 GIFs and videos don't autoplay in secure albums.** (owner 2026-11-30) They autoplay
       elsewhere (regular viewer/grid). Check which autoplay path the secure viewer/tiles skip —
       likely because secure media comes from decrypted blob bytes, not the server URL the
       regular autoplay path expects. Both clients unless measured otherwise.
-- [ ] **N11 Android backup only runs while the app is open — never in the background.** (owner
+- [x] **N11 Android backup only runs while the app is open — never in the background.** (owner
       2026-12-01) Measure first, from the phone's own client logs (`/api/admin/client-logs`):
       do backup workers run at all with the app closed (WorkManager periodic job scheduled?
       constraints such as unmetered/charging never met? cancelled on app exit / process death?),
@@ -716,7 +716,7 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       closed in `onCleared` = lock); the tile shows the still, then swaps to the full GIF; a failed
       full load logs and keeps the still. Wiring test (source read, `SecureRemovalWiringTest`
       precedent). Ship with the next APK.
-- [ ] **N12 Opening Settings crashes the app (REGRESSION from the N11 APK).** (owner 2026-12-01:
+- [x] **N12 Opening Settings crashes the app (REGRESSION from the N11 APK).** (owner 2026-12-01:
       "clicking settings closes the app" — so the N11c "Allow" step is unreachable.)
       **Measured (phone crash logs, `client_logs` tag `AndroidCrash`, 5 crashes 08:49–08:52Z, S21+
       Android 15):** `IllegalStateException: CompositionLocal LocalLifecycleOwner not present` at
@@ -745,7 +745,7 @@ Owner answers (2026-11-25): CT132 logs + a DB **copy** may be read **read-only**
       APK sha256 `de8fce95…` = local build. ~~0 ERROR/WARN~~ — that grep missed ANSI-coloured
       lines; stripped: 2 ERROR, both the known #46/#49 undecodable-video ladder-backfill probe at boot. **Owed on the phone:** install, open Settings,
       Backup → "Allow"; then the N11 checks above.
-- [ ] **N8 Face groupings still weak.** (owner 2026-11-26) Needs a measurement first: on the
+- [ ] **N8 (→ §4g)** Face groupings still weak. (owner 2026-11-26) Needs a measurement first: on the
       live library, count clusters, singleton rate, and a sample of mis-merges vs. splits
       (memory "8-issue triage": centroid linkage; "#48 face centering"). Decide split-vs-merge
       bias from the numbers, not from the complaint.
@@ -1340,26 +1340,26 @@ body empty — "Uncaught exception"); not investigated.
   after; test_94 + test_73 green (21 passed). Extract the destroy-set computation into a pure-ish helper; exclude any blob a
   non-clone `photos` row references. RED: unit test with the live shape (gi thumb = original
   thumb) + the dedup'd server-side shape.
-- [ ] **S2 feat(secure): secure albums move photos instead of copying them.** Migr 044
+- [x] **S2 feat(secure): secure albums move photos instead of copying them.** Migr 044
   (`storage_mode`, trigger, reverse documented + tested). `add_gallery_item` writes moved rows,
   returns `new_blob_id` = the published id; adoption copies `storage_mode`; remove/move/listing
   honour it; 409 guards in `soft_delete_photo` / `soft_delete_blob` / `blobs::delete`.
   Unit + E2E (new `test_106_secure_move.py`; adapt clone-asserting sites in test_06/09/94 only
   where they assert the copy itself).
-- [ ] **S3 fix(backup): replicate moved secure items.** Primary sends originals' rows/blobs
+- [x] **S3 fix(backup): replicate moved secure items.** Primary sends originals' rows/blobs
   for moved memberships + `storage_mode`; backup receive skips the retroactive purge for moved
   rows and hides them like the primary. Gate: test_10 / test_13 secure cases.
-- [ ] **S4 web:** `secureAdd.ts` — no IDB "clone" entry when the id is unchanged; wording.
+- [x] **S4 web:** `secureAdd.ts` — no IDB "clone" entry when the id is unchanged; wording.
   Android ignores `new_blob_id` (verified: `SecureGalleryViewModel` only counts successes) ⇒
   no Android change expected; verify the secure viewer downloads the published id with token.
-- [ ] **S5 feat(admin): reclaim legacy secure clones.** `POST /api/admin/secure/reclaim-clones`
+- [x] **S5 feat(admin): reclaim legacy secure clones.** `POST /api/admin/secure/reclaim-clones`
   `{dry_run:true}` default → counts + bytes; apply in batches, per clone: original row + blob
   exist, `client_hash` equal, original file present on disk — else skip (logged); txn repoints
   every membership of the clone, logs old values (migr 045 `secure_clone_reclaims`), deletes
   the clone row; file → `<storage>/.reclaimed/<batch>/`. Undo endpoint by batch. Purge
   endpoint (dry-run default) deletes quarantined files. Guard tests: empty/unknown batch
   refused; mismatched hash skipped; missing original skipped.
-- [ ] **S6 deploy** (backup + rollback written first) → dry-run on live → quote counts to the
+- [x] **S6 deploy** (backup + rollback written first) → dry-run on live → quote counts to the
   owner → apply → verify both clients show the secure albums → purge after owner OK.
 
 ### S progress (2026-11-30/12-01)
@@ -1549,7 +1549,7 @@ body empty — "Uncaught exception"); not investigated.
   all 6 covers = their album's first tile (was: 6+ MB of per-album lists per open); thumb GETs
   unchanged (8/17 ms). Pre-deploy E2E slice: 159/160, the 1 = test_41 known-red, fixed `5232824`.
   **Owed: owner checks both clients** (scroll, scroll-back, GIF autoplay, covers).
-- [ ] **N3f feat(admin): regenerate oversized GIF thumbs** — `POST /api/admin/maintenance/gif-thumbnails`
+- [x] **N3f feat(admin): regenerate oversized GIF thumbs** — `POST /api/admin/maintenance/gif-thumbnails`
   (+ `/undo`, `/purge`), migr 046 `gif_thumb_regens`. Key = `crypto::load_wrapped_key` (same as the
   startup thumbnail repairs); envelope extracted to `encrypt_thumb_envelope` (one definition).
   Per photo: N3b generator from `file_path` → encrypt → only if STRICTLY smaller: new blob, one
@@ -1579,7 +1579,7 @@ body empty — "Uncaught exception"); not investigated.
   (485.7 → 205.6 MB), 5 not smaller, 0 failed. Verified: 20 repointed, 20 new blob files = row size, 20 old in
   quarantine with files, 20/20 cache GIFs decode (ffprobe in the container: native size, 128–468 frames).
   **Batch 2 STOPPED by the script's own count guard** — dry run still 1,412 (not 1,387): see N3g.
-- [ ] **N3g fix(admin): GIF-thumb regeneration converges.** BUG (found live, nothing written): a
+- [x] **N3g fix(admin): GIF-thumb regeneration converges.** BUG (found live, nothing written): a
   candidate is any server GIF whose thumb is > 256 KB, ordered biggest first. A regenerated thumb
   (live avg 10 MB — full animation, owner's call) and a "not smaller" one stay candidates, so every
   later batch re-picks the same biggest photos, re-encodes them, reports `not_smaller`, and never
@@ -1742,7 +1742,100 @@ N3f has its own undo (quarantine) — designed with it.
 - No secure-album sharing, no per-album passwords (account gate stays).
 - No BOM bump for Android (separate task, see N12 decision).
 
+## 4g. Session 2026-12-01 (3) — N4, N8, debt, web Search GIFs (Tier 2)
+
+### Owner answers (2026-12-01, session start)
+- New APK (20:03Z) **not installed yet** ⇒ L3/G device checks stay owed.
+- Scope: **all four** — N4, N8, engineering debt, web Search GIFs. Order + approach are mine.
+- N8 symptom: **both** (one person split across groups AND different people merged).
+- **Deploy when green** (backup + written rollback first, same procedure as 4f).
+
+### Measured (read-only, box `cb5f613`)
+- **N4 (phone client logs, 12-01 12:13–12:47Z re-login):** 9,312 rows processed = 5,181 adopted
+  from the server + 4,130 registered against a local twin + **1** real upload; server created 1
+  photo row / 2 blobs in that window. ⇒ **nothing is re-encrypted any more** (F2a/F2b + N1c).
+  What remains: the pass reports all 9,312 as `/status/encryption/contribute` pending ⇒ the
+  banner reads "Encrypting photos… n/9312" and the notification "9312 item(s) to back up";
+  each row also costs one `lookup-hashes` HTTP call. That is the "re-encrypts everything" now.
+- **N8 (keyed `mode=ro` attach):** real SCRFD + ArcFace (`w600k_r50`) loaded; 11,610 faces, all
+  512-d. 5,185 clusters: 3,942 single-photo, 273 **ghosts** (0 faces, stored `photo_count>0` —
+  they pass the People filter). Merges: cluster 135 = 1,554 faces/1,140 photos with 48% of
+  members < 0.42 to its own centroid (min 0.09); cluster 728 (213) 39%. Splits: 25 centroid
+  pairs ≥ 0.45 (817 ↔ 5 small clusters). Singletons are mostly genuine (4% of a 300 sample
+  near any centroid). 1,893 faces < 64 px (725 < 40 px).
+  **Structural bug (code read):** `run_clustering` re-clusters ALL faces from scratch, then maps
+  each new cluster to the DB cluster of its FIRST already-assigned face ⇒ (a) a new cluster
+  spanning two DB clusters folds one into the other and leaves the loser a ghost; (b) a DB
+  cluster that should split maps both halves back to itself ⇒ a wrong merge is permanent;
+  (c) manual merge/split/assign and labels are silently undone/mixed on the next pass.
+- **Debt:** lint 1 error = `NavGraph.kt` `navController.currentBackStack` (RestrictedApi in
+  navigation 2.7.7; `visibleEntries` is public but only on-screen entries). E2E reds at HEAD
+  (6 failed / 8 errors): test_21 ×3 (user B lists 10 blobs, expects 2 — suspect server
+  encrypt-at-rest twins of B's 4 photos, to verify); test_71 ×8 (fixture writes the SQLCipher
+  DB with plain `sqlite3`); test_85 ×2 + test_86 ×1 (fixtures' most-photographed city becomes
+  the inferred HOME (issue #6) and is correctly excluded — tests predate home inference; no E2E
+  covers home at all). Real bug found: `infer_home` has no tie-break.
+- **Web Search GIFs:** server `SearchResult` has no blob id; phone uploads have `file_path=''` ⇒
+  `/photos/:id/file` can't serve them; tile shows the still thumb.
+
+### Decisions (mine) — recorded in decisions.md
+- **N4:** a pass first **triages** (stream-hash every candidate, batch `lookup-hashes` ≤500 per
+  call, adopt the held ones) and only then reports/announces what truly needs encrypting.
+  The main loop reuses the triage hash (no second read for adopted/twin rows) and re-digests
+  bytes it actually uploads. `countPendingUploads` stops counting rows whose hash already has a
+  SYNCED local twin (registration, not encryption). Hashes are trusted for ONE pass only (an
+  edited file keeps its URI). Rejected: persisting triage hashes across passes (edit ⇒ wrong
+  adoption = un-uploaded photo marked backed up); rewording only (still one HTTP call per row).
+- **N8:** measure-driven. Offline evaluator over an export of the live embeddings (dev box
+  scratchpad, deleted at session end) compares: current algorithm; DBSCAN-style core points
+  (Immich's approach: a face links only if it has ≥ k neighbours); a minimum face size for
+  linking; threshold sweep. Proxies (no ground truth): biggest-cluster impurity, # impure
+  clusters, # centroid pairs ≥ 0.5, # clusters ≥ 3 photos. Ship the winner + fix the remap:
+  **incremental assignment that keeps existing clusters stable** (labels, manual merges/splits
+  survive), ghosts deleted, and an admin dry-run → apply re-cluster for the one-time repair.
+- **Lint:** rebuild the route stack from public APIs (`currentBackStackEntry` +
+  `previousBackStackEntry` on each change; pure `BackStackTracker.reconcile`, JVM-tested).
+  Rejected: suppression (forbidden), navigation 2.8 (needs the rejected Compose BOM bump).
+- **E2E:** test_85/86 fixtures pin a manual home (a city with no photos) + NEW test for inferred
+  home exclusion; test_71 ported to the real EXIF→geocoder pipeline (`geo_fixtures`) — no DB
+  writes from tests; test_21 asserts B's own blob set exactly + every extra blob is an
+  encrypted twin of one of B's photos (verify first).
+- **Dead code:** delete `SecureMovePlan.planPull` + `SecureGalleryRepository.moveItem` (+ their
+  tests) — unused since L3; git is the undo.
+
+### Plan — one commit each, in order
+- [x] **T0 docs:** stale TODO boxes (S2–S6, N3f/g done; N1/N3/N6/N7/N9–N12 shipped, device
+      check owed) → checked, with one "Owed on device" list in §5.
+- [ ] **D1 android lint:** `BackStackTracker` + NavGraph wiring; lint 0 errors; then lint gated
+      in the ground rules.
+- [ ] **D2 tests(e2e):** test_85/86 home pin + home-exclusion test; server `infer_home`
+      tie-break (unit test RED first).
+- [ ] **D3 tests(e2e):** test_71 on the real pipeline.
+- [ ] **D4 tests(e2e):** test_21 after verifying the 8 extra blobs.
+- [ ] **D5 android:** delete `planPull`/`moveItem`.
+- [ ] **W1 search GIFs:** server `SearchResult.encrypted_blob_id` (+E2E), web tile sniffs its
+      thumb and uses `useGifAutoplay` (vitest wiring RED first).
+- [ ] **N4 android:** `BackupTriage` (pure, JVM) + `ServerHashLookup.prefetch` (batched) +
+      worker wiring + count query. RED: wiring test + count test.
+- [ ] **N8a measure:** export + offline evaluator → choose algorithm/params (numbers here).
+- [ ] **N8b server:** clustering algorithm change (unit tests on synthetic embeddings: chain
+      through low-quality faces must not merge; same-person split halves must join).
+- [ ] **N8c server:** stable incremental assignment + ghost cleanup + manual corrections kept;
+      admin dry-run/apply full re-cluster (dry-run default, confirm count, backup first).
+- [ ] **Deploy** (backup + rollback written first) → N8 dry run on live → apply → verify.
+
+### NOT doing (and why)
+- No new face models (SCRFD/ArcFace are the right ones; measured).
+- No face-quality UI (hide/ignore person) this session.
+- No Compose BOM / navigation bump.
+
 ## 5. Verification debt carried from the old todo.md (still open)
+**Owed on the S21+ (shipped + deployed; only the device check is left):** N1 (verified 11-26),
+N3 scroll/covers/GIFs (both clients), N5 toggle off ⇒ no secure prompt, N6 fast-scroller thumb,
+N7 discover sections stay up during processing (else `client_logs` "<section> list failed"),
+N9 secure sort (both clients), N10 secure GIF tiles animate, N11 Settings → Backup → "Allow" then
+no "Could not run backup as foreground service", N12 Settings opens, L3 Secure screen, G grid GIFs,
+F7 Room ≈ server count. Box-side: N3g purge of the 15 GIF-thumb runs after the owner looks.
 Deploy-side (CT132): A1/#42 badge counts, A2/#38 migration 033 backfill, B2/#40 3-strike
 cap + ETA calibration readout, B3/#46 codec backfill drains to zero, B4/#49 rung backfill.
 Device (S21+): B4 quality swap, E1/#43, F1/#41, D2/#50, E3, E3a, Z1e, B5.
