@@ -12,7 +12,6 @@ use sqlx::FromRow;
 use uuid::Uuid;
 
 use crate::auth::middleware::AuthUser;
-use crate::crypto;
 use crate::error::AppError;
 use crate::sanitize;
 use crate::state::AppState;
@@ -139,6 +138,10 @@ pub struct ExistingMembership {
     pub encrypted_blob_id: Option<String>,
     pub encrypted_thumb_blob_id: Option<String>,
     pub crop_metadata: Option<String>,
+    /// `'clone'` (legacy copy) or `'moved'` (points at the original). An
+    /// adoption must inherit it: a moved row read as a clone would make a later
+    /// removal destroy the original.
+    pub storage_mode: String,
 }
 
 /// Every secure-album membership this photo already has, across all galleries
@@ -158,7 +161,7 @@ pub async fn existing_memberships(
     let rows = sqlx::query_as::<_, ExistingMembership>(&format!(
         "SELECT gi.id, gi.gallery_id, gi.blob_id, gi.original_blob_id, \
                 gi.original_photo_hash, gi.encrypted_blob_id, gi.encrypted_thumb_blob_id, \
-                gi.crop_metadata \
+                gi.crop_metadata, gi.storage_mode \
          FROM encrypted_gallery_items gi \
          JOIN encrypted_galleries g ON g.id = gi.gallery_id \
          WHERE g.user_id = ?3 AND {SECURE_MEMBERSHIP_MATCH} \
@@ -205,6 +208,19 @@ pub async fn clone_is_shared(
     .fetch_one(pool)
     .await?;
     Ok(shared)
+}
+
+/// `encrypted_gallery_items.storage_mode` of a legacy row that owns a COPY.
+pub const STORAGE_CLONE: &str = "clone";
+/// `encrypted_gallery_items.storage_mode` of a row that points at the original
+/// photo (migration 044) — nothing was copied, so nothing may be destroyed.
+pub const STORAGE_MOVED: &str = "moved";
+
+/// Whether removing a membership of this mode may destroy bytes. Only an exact
+/// `'clone'` may: an unknown value is treated as "the original" — a leaked
+/// copy is recoverable, a destroyed original is not.
+pub fn removal_destroys_bytes(storage_mode: &str) -> bool {
+    storage_mode == STORAGE_CLONE
 }
 
 /// What removing a **clone-mode** membership may destroy (S1, TODO §4d).
@@ -574,8 +590,8 @@ pub async fn remove_gallery_item(
 
     // Look up the item — we need the cloned blob_id (and encrypted_*) to
     // delete the underlying files and DB rows.
-    let item: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT blob_id, encrypted_blob_id, encrypted_thumb_blob_id \
+    let item: Option<(String, Option<String>, Option<String>, String)> = sqlx::query_as(
+        "SELECT blob_id, encrypted_blob_id, encrypted_thumb_blob_id, storage_mode \
          FROM encrypted_gallery_items WHERE id = ? AND gallery_id = ?",
     )
     .bind(&item_id)
@@ -583,7 +599,33 @@ pub async fn remove_gallery_item(
     .fetch_optional(&state.pool)
     .await?;
 
-    let (clone_blob_id, enc_blob_id, enc_thumb_blob_id) = item.ok_or(AppError::NotFound)?;
+    let (clone_blob_id, enc_blob_id, enc_thumb_blob_id, storage_mode) =
+        item.ok_or(AppError::NotFound)?;
+
+    // A moved row's `blob_id` IS the user's photo — there is no copy to
+    // destroy. Dropping the membership is the whole removal; the photo returns
+    // to the gallery when no other secure album still holds it.
+    if !removal_destroys_bytes(&storage_mode) {
+        sqlx::query("DELETE FROM encrypted_gallery_items WHERE id = ? AND gallery_id = ?")
+            .bind(&item_id)
+            .bind(&gallery_id)
+            .execute(&state.pool)
+            .await?;
+        if storage_mode != STORAGE_MOVED {
+            tracing::warn!(
+                item_id = %item_id,
+                storage_mode = %storage_mode,
+                "[DIAG:SECURE_REMOVE] Unknown storage_mode — dropped membership only (fail closed)"
+            );
+        }
+        tracing::info!(
+            gallery_id = %gallery_id,
+            item_id = %item_id,
+            photo_id = %clone_blob_id,
+            "[DIAG:SECURE_REMOVE] Dropped membership of a moved photo; no bytes touched"
+        );
+        return Ok(StatusCode::NO_CONTENT);
+    }
 
     // A photo may sit in several secure albums sharing ONE clone (Z1).  If any
     // other membership still points at this clone, removing it from *this*
@@ -702,12 +744,27 @@ pub struct AddGalleryItemRequest {
     pub blob_id: String,
 }
 
+/// The id both secure feeds publish for membership `item_id`, through the SAME
+/// expression and join they use, never re-derived (the Z1f lesson). This is what
+/// `add_gallery_item` reports as `new_blob_id`, for a fresh add and an adoption
+/// alike, so a client may key on it exactly as it keys feed items.
+async fn published_blob_id_of(pool: &sqlx::SqlitePool, item_id: &str) -> Result<String, AppError> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT {SECURE_ITEM_PUBLISHED_BLOB_ID} \
+         FROM encrypted_gallery_items gi {SECURE_ITEM_CLONE_JOIN} \
+         WHERE gi.id = ?"
+    ))
+    .bind(item_id)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// POST /api/galleries/secure/{id}/items — add a blob to a secure gallery.
 ///
-/// Creates an **independent copy** of the blob for the secure album rather
-/// than sharing a reference to the original.  This ensures each secure album
-/// folder has its own blob namespace, preventing mix-ups between main-gallery
-/// and secure-album data.
+/// MOVES the photo into the album: the membership row points at the user's
+/// own photo and nothing is copied (migration 044, `storage_mode = 'moved'`).
+/// A photo already secured elsewhere ADOPTS that membership's target instead.
+/// Responds with `new_blob_id` = the id the secure feeds publish for the item.
 pub async fn add_gallery_item(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -778,8 +835,8 @@ pub async fn add_gallery_item(
         sqlx::query(
             "INSERT INTO encrypted_gallery_items \
              (id, gallery_id, blob_id, added_at, original_blob_id, original_photo_hash, \
-              encrypted_blob_id, encrypted_thumb_blob_id, crop_metadata) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              encrypted_blob_id, encrypted_thumb_blob_id, crop_metadata, storage_mode) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&item_id)
         .bind(&gallery_id)
@@ -795,6 +852,7 @@ pub async fn add_gallery_item(
         // the second album does not open showing an uncropped photo the user
         // already framed.
         .bind(&donor.crop_metadata)
+        .bind(&donor.storage_mode)
         .execute(&state.pool)
         .await?;
 
@@ -808,350 +866,99 @@ pub async fn add_gallery_item(
             "[DIAG:SECURE_ADD] Adopted existing clone into an additional secure album"
         );
 
+        // Same contract as a fresh add: the id the feeds publish. A moved
+        // donor's `blob_id` is a PHOTO id, which no blob endpoint serves.
+        let published_blob_id = published_blob_id_of(&state.pool, &item_id).await?;
         return Ok((
             StatusCode::CREATED,
             Json(serde_json::json!({
                 "item_id": item_id,
-                "new_blob_id": donor.blob_id,
+                "new_blob_id": published_blob_id,
                 "adopted": true,
             })),
         ));
     }
 
-    // Fetch original blob metadata — first try the `blobs` table (encrypted
-    // uploads), then fall back to the `photos` table (autoscanned/server-side
-    // files).  The client may pass either a blob ID or a photo ID.
-    let storage_root = (**state.storage_root.load()).clone();
-    let now = Utc::now().to_rfc3339();
-
-    let blob_row: Option<(String, String, i64, Option<String>, String, Option<String>)> =
-        sqlx::query_as(
-            "SELECT id, blob_type, size_bytes, client_hash, storage_path, content_hash \
-             FROM blobs WHERE id = ? AND user_id = ?",
-        )
-        .bind(&req.blob_id)
-        .bind(&auth.user_id)
-        .fetch_optional(&state.pool)
-        .await?;
-
-    // Track whether the source is a server-side photo (for cloning into photos table)
-    let is_server_side = blob_row.is_none();
-
-    /// Row shape for the full photos table query used when cloning server-side photos.
-    #[derive(Debug, Clone, FromRow)]
-    struct PhotoRowFull {
-        filename: String,
-        mime_type: String,
-        media_type: String,
-        file_path: String,
-        size_bytes: i64,
-        width: i32,
-        height: i32,
-        duration_secs: Option<f64>,
-        taken_at: Option<String>,
-        latitude: Option<f64>,
-        longitude: Option<f64>,
-        thumb_path: Option<String>,
-        created_at: String,
-        is_favorite: i32,
-        crop_metadata: Option<String>,
-        camera_model: Option<String>,
-        photo_hash: Option<String>,
-        encrypted_blob_id: Option<String>,
-    }
-
-    // Full photo row needed for server-side clones
-    let photo_row_full: Option<PhotoRowFull> = if is_server_side {
-        sqlx::query_as::<_, PhotoRowFull>(
-            "SELECT filename, mime_type, media_type, file_path, size_bytes, width, height, \
-                 duration_secs, taken_at, latitude, longitude, thumb_path, created_at, \
-                 is_favorite, crop_metadata, camera_model, photo_hash, encrypted_blob_id \
-                 FROM photos WHERE id = ? AND user_id = ?",
-        )
-        .bind(&req.blob_id)
-        .bind(&auth.user_id)
-        .fetch_optional(&state.pool)
-        .await?
-    } else {
-        None
-    };
-
-    // Resolve source file path, metadata, and determine blob_type
-    let (blob_type, size_bytes, client_hash, storage_path, _content_hash): (
-        String,
-        i64,
-        Option<String>,
-        String,
-        Option<String>,
-    ) = if let Some((_id, bt, sz, ch, sp, coh)) = blob_row {
-        (bt, sz, ch, sp, coh)
-    } else {
-        // Not in blobs table — use the photos table row
-        let prf = photo_row_full
-            .as_ref()
-            .ok_or_else(|| AppError::BadRequest("Photo or blob not found".into()))?;
-
-        // Derive blob_type from media_type (same logic as restore)
-        let bt = match prf.media_type.as_str() {
-            "gif" => "gif".to_string(),
-            "video" => "video".to_string(),
-            "audio" => "audio".to_string(),
-            _ if prf.mime_type.starts_with("video/") => "video".to_string(),
-            _ => "photo".to_string(),
-        };
-        (
-            bt,
-            prf.size_bytes,
-            None,
-            prf.file_path.clone(),
-            prf.photo_hash.clone(),
-        )
-    };
-
-    // Clone the source media to a fresh plaintext blob WITHOUT holding the whole
-    // file in memory (the migration re-encrypts it afterward — chunked for large
-    // files). For a server-side-encrypted source (empty file_path) we
-    // stream-decrypt the encrypted blob frame-by-frame to disk; for a plaintext
-    // source we stream-copy the file. This keeps secure-adding a multi-gigabyte
-    // video off the heap, matching the import path.
-    let new_blob_id = Uuid::new_v4().to_string();
-    let new_blob_abs = crate::blobs::storage::blob_path(&storage_root, &auth.user_id, &new_blob_id);
-    if let Some(parent) = new_blob_abs.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| AppError::Internal(format!("Create clone directory: {e}")))?;
-    }
-    let new_storage_path = crate::blobs::storage::relative_path(&auth.user_id, &new_blob_id);
-
-    if storage_path.is_empty() {
-        // Encrypted source — stream-decrypt the encrypted blob to the clone.
-        let enc_blob_id = photo_row_full
-            .as_ref()
-            .and_then(|p| p.encrypted_blob_id.as_deref())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                AppError::BadRequest("Photo has no file on disk and no encrypted blob".into())
-            })?;
-
-        let enc_key = crypto::load_wrapped_key(&state.pool, &state.config.auth.jwt_secret)
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to load encryption key: {e}")))?
-            .ok_or_else(|| AppError::Internal("No encryption key configured".into()))?;
-
-        let enc_sp: Option<(String,)> =
-            sqlx::query_as("SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?")
-                .bind(enc_blob_id)
-                .bind(&auth.user_id)
-                .fetch_optional(&state.pool)
-                .await?;
-        let (enc_storage_path,) = enc_sp
-            .ok_or_else(|| AppError::Internal(format!("Encrypted blob {enc_blob_id} not found")))?;
-
-        let src_abs = storage_root.join(&enc_storage_path);
-        let dst_abs = new_blob_abs.clone();
-        let k = enc_key;
-        tokio::task::spawn_blocking(move || {
-            crate::blobs::chunked::decrypt_blob_file_to_file(&k, &src_abs, &dst_abs)
-        })
-        .await
-        .map_err(|e| AppError::Internal(format!("Decrypt task panicked: {e}")))?
-        .map_err(|e| AppError::Internal(format!("Decrypt failed: {e}")))?;
-
-        tracing::info!(
-            encrypted_blob_id = %enc_blob_id,
-            "[DIAG:SECURE_ADD] Stream-decrypted encrypted photo for secure gallery clone"
-        );
-    } else {
-        // Plaintext source on disk — stream-copy to the clone.
-        let src_abs = storage_root.join(&storage_path);
-        tokio::fs::copy(&src_abs, &new_blob_abs)
-            .await
-            .map_err(|e| AppError::Internal(format!("Failed to copy source blob: {e}")))?;
-    }
-
-    // Actual on-disk size of the plaintext clone (the resolved source size may be
-    // the *encrypted* size for an encrypted source).
-    let clone_size = tokio::fs::metadata(&new_blob_abs)
-        .await
-        .map(|m| m.len() as i64)
-        .unwrap_or(size_bytes);
-
-    // Insert the cloned blob record.
-    // content_hash is deliberately set to NULL so the server-side encryption
-    // migration's dedup check does NOT match this plaintext clone blob.
-    // Without this, the dedup incorrectly "reuses" the clone's own blob as
-    // the encrypted_blob_id (pointing to unencrypted data → AES/GCM errors).
-    sqlx::query(
-        "INSERT INTO blobs (id, user_id, blob_type, size_bytes, client_hash, upload_time, storage_path, content_hash) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+    // Not secured anywhere yet → MOVE the photo in (S2, TODO §4d). The
+    // membership points at the user's own photo and nothing is copied.
+    //
+    // The old path cloned the media into a fresh blob: a byte copy of the
+    // phone's ciphertext, or a decrypt + re-encrypt of a server-side file. On
+    // the live box that was 11,362 copies / 36.9 GB of bytes the server already
+    // held, and a membership that "owned" a copy is what let removal destroy
+    // the original's thumbnail (S1). The original was hidden from every regular
+    // feed by `original_blob_id` either way; the copy bought nothing.
+    //
+    // Identity: the membership is keyed on the canonical PHOTO id — the id the
+    // regular feeds hide by and the id `SECURE_ITEM_CLONE_JOIN` joins on, so the
+    // published blob / thumbnail ids resolve LIVE through the photo row and
+    // follow any later re-encryption or heal that repoints it. A bare blob that
+    // no `photos` row owns is its own identity.
+    let original_id = candidate_original_id;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM photos WHERE id = ?1 AND user_id = ?2) \
+             OR EXISTS(SELECT 1 FROM blobs WHERE id = ?1 AND user_id = ?2)",
     )
-    .bind(&new_blob_id)
+    .bind(&original_id)
     .bind(&auth.user_id)
-    .bind(&blob_type)
-    .bind(clone_size)
-    .bind(&client_hash)
-    .bind(&now)
-    .bind(&new_storage_path)
-    .execute(&state.pool)
+    .fetch_one(&state.pool)
     .await?;
-
-    // For server-side (autoscanned) photos, also create a `photos` table row
-    // for the clone.  This ensures the viewer's `/api/photos/{id}/file` and
-    // `/api/photos/{id}/thumbnail` endpoints can serve the cloned file.
-    if let Some(prf) = &photo_row_full {
-        // Resolve the thumbnail: copy the original thumbnail file if it exists
-        let new_thumb_path = if let Some(tp) = &prf.thumb_path {
-            let thumb_data = crate::blobs::storage::read_blob(&storage_root, tp)
-                .await
-                .ok(); // Non-fatal if thumbnail missing
-            if let Some(td) = thumb_data {
-                let thumb_id = format!("{new_blob_id}_thumb");
-                crate::blobs::storage::write_blob(&storage_root, &auth.user_id, &thumb_id, &td)
-                    .await
-                    .ok()
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        sqlx::query(
-            "INSERT INTO photos (id, user_id, filename, file_path, mime_type, media_type, \
-             size_bytes, width, height, duration_secs, taken_at, latitude, longitude, \
-             thumb_path, created_at, is_favorite, crop_metadata, camera_model, photo_hash) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&new_blob_id)
-        .bind(&auth.user_id)
-        .bind(&prf.filename)
-        .bind(&new_storage_path)
-        .bind(&prf.mime_type)
-        .bind(&prf.media_type)
-        .bind(prf.size_bytes)
-        .bind(prf.width)
-        .bind(prf.height)
-        .bind(prf.duration_secs)
-        .bind(&prf.taken_at)
-        .bind(prf.latitude)
-        .bind(prf.longitude)
-        .bind(&new_thumb_path)
-        .bind(&prf.created_at)
-        .bind(prf.is_favorite)
-        .bind(&prf.crop_metadata)
-        .bind(&prf.camera_model)
-        .bind(Option::<String>::None) // Don't copy photo_hash — it has a unique index per user
-        .execute(&state.pool)
-        .await?;
-
-        tracing::info!(
-            new_blob_id = %new_blob_id,
-            original_id = %req.blob_id,
-            mime_type = %prf.mime_type,
-            "[DIAG:SECURE_ADD] Created photos table row for server-side clone"
+    if !known {
+        tracing::warn!(
+            req_blob_id = %req.blob_id,
+            "[DIAG:SECURE_ADD] Rejected add — no photo or blob with this id for the user"
         );
+        return Err(AppError::BadRequest("Photo or blob not found".into()));
     }
+
+    // Kept so autoscan (after a recovery) can skip a file whose content matches
+    // a photo hidden in a secure album, even if it was renamed or moved.
+    let original_photo_hash: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT photo_hash FROM photos WHERE id = ? AND user_id = ?",
+    )
+    .bind(&original_id)
+    .bind(&auth.user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
 
     let item_id = Uuid::new_v4().to_string();
-
-    // When the client sends an encrypted blob ID (Android: serverBlobId),
-    // resolve the owning photo so we can store the **photo ID** as
-    // original_blob_id.  This is critical because encrypted_sync hides
-    // photos by `photos.id NOT IN (original_blob_id)`, and the blob
-    // ID differs from the photo ID.
-    let (resolved_original_id, original_enc_thumb): (String, Option<String>) = if !is_server_side {
-        // The req.blob_id is a blobs-table ID.  Find the photo that owns it.
-        let owner: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-            "SELECT id, photo_hash, encrypted_thumb_blob_id \
-             FROM photos WHERE encrypted_blob_id = ? AND user_id = ?",
-        )
-        .bind(&req.blob_id)
-        .bind(&auth.user_id)
-        .fetch_optional(&state.pool)
-        .await?;
-
-        if let Some((photo_id, _hash, thumb)) = owner {
-            (photo_id, thumb)
-        } else {
-            // No owning photo found — fall back to blob ID
-            (req.blob_id.clone(), None)
-        }
-    } else {
-        (req.blob_id.clone(), None)
-    };
-
-    // Store the original photo's content hash so autoscan (run after recovery)
-    // can skip files whose content matches a gallery-hidden original — even if
-    // the file has been renamed or moved.
-    let original_photo_hash: Option<String> = if is_server_side {
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT photo_hash FROM photos WHERE id = ? AND user_id = ?",
-        )
-        .bind(&req.blob_id)
-        .bind(&auth.user_id)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-    } else {
-        // Client-encrypted blob — use the resolved photo's hash
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT photo_hash FROM photos WHERE id = ? AND user_id = ?",
-        )
-        .bind(&resolved_original_id)
-        .bind(&auth.user_id)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-    };
-
+    let now = Utc::now().to_rfc3339();
     sqlx::query(
-        "INSERT OR IGNORE INTO encrypted_gallery_items \
-         (id, gallery_id, blob_id, added_at, original_blob_id, original_photo_hash, encrypted_blob_id, encrypted_thumb_blob_id) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO encrypted_gallery_items \
+         (id, gallery_id, blob_id, added_at, original_blob_id, original_photo_hash, \
+          encrypted_blob_id, encrypted_thumb_blob_id, storage_mode) \
+         VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
     )
     .bind(&item_id)
     .bind(&gallery_id)
-    .bind(&new_blob_id)
+    .bind(&original_id)
     .bind(&now)
-    .bind(&resolved_original_id) // Photo ID — so encrypted_sync can hide the original
+    .bind(&original_id)
     .bind(&original_photo_hash)
-    .bind(if !is_server_side { Some(&new_blob_id) } else { None::<&String> }) // Clone of encrypted data is already "encrypted"
-    .bind(&original_enc_thumb) // Copy the original photo's encrypted thumb
+    .bind(STORAGE_MOVED)
     .execute(&state.pool)
     .await?;
 
+    // What the feeds will publish for this item — through the SAME expression
+    // and join, never re-derived here (the Z1f lesson).
+    let published_blob_id = published_blob_id_of(&state.pool, &item_id).await?;
+
     tracing::info!(
         gallery_id = %gallery_id,
-        original_blob_id = %resolved_original_id,
-        req_blob_id = %req.blob_id,
-        new_blob_id = %new_blob_id,
         item_id = %item_id,
-        blob_type = %blob_type,
-        is_server_side = is_server_side,
-        "[DIAG:SECURE_ADD] Cloned blob into secure gallery"
+        photo_id = %original_id,
+        req_blob_id = %req.blob_id,
+        published_blob_id = %published_blob_id,
+        "[DIAG:SECURE_ADD] Moved photo into secure gallery (no copy)"
     );
-
-    // Trigger encryption migration for the newly created clone so the
-    // EncryptionBanner doesn't report it as "pending" indefinitely.
-    // Fire-and-forget — the response returns immediately.
-    if is_server_side {
-        let pool = state.pool.clone();
-        let sr = (**state.storage_root.load()).clone();
-        let jwt = state.config.auth.jwt_secret.clone();
-        tokio::spawn(async move {
-            crate::photos::server_migrate::auto_migrate_after_scan(pool, sr, jwt).await;
-        });
-    }
 
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
             "item_id": item_id,
-            "new_blob_id": new_blob_id,
+            "new_blob_id": published_blob_id,
+            "moved": true,
         })),
     ))
 }
@@ -2685,5 +2492,200 @@ mod tests {
             .unwrap();
         assert_eq!(plan.blob_ids, vec!["C".to_string()]);
         assert!(plan.kept_blob_ids.is_empty());
+    }
+
+    // ── S2: moved memberships ───────────────────────────────────────────────
+
+    #[test]
+    fn only_an_exact_clone_row_may_destroy_bytes() {
+        assert!(removal_destroys_bytes(STORAGE_CLONE));
+        assert!(!removal_destroys_bytes(STORAGE_MOVED));
+        // Fail closed: anything unrecognised is treated as the original.
+        assert!(!removal_destroys_bytes(""));
+        assert!(!removal_destroys_bytes("Clone"));
+        assert!(!removal_destroys_bytes("copy"));
+    }
+
+    /// FKs ON with real `users` rows — the trigger's user-exists clause and the
+    /// user-delete cascade are exactly what these tests are about.
+    async fn fk_pool() -> SqlitePool {
+        let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+            .unwrap()
+            .foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        for u in ["u1", "u2"] {
+            sqlx::query(
+                "INSERT INTO users (id, username, password_hash, created_at) \
+                 VALUES (?, ?, 'x', '2026-01-01T00:00:00Z')",
+            )
+            .bind(u)
+            .bind(format!("name-{u}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool
+    }
+
+    async fn insert_member(pool: &SqlitePool, item: &str, gallery: &str, photo: &str, mode: &str) {
+        sqlx::query(
+            "INSERT INTO encrypted_gallery_items \
+             (id, gallery_id, blob_id, added_at, original_blob_id, storage_mode) \
+             VALUES (?, ?, ?, '2026-11-30T00:00:00Z', ?, ?)",
+        )
+        .bind(item)
+        .bind(gallery)
+        .bind(photo)
+        .bind(photo)
+        .bind(mode)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn delete_photo(pool: &SqlitePool, id: &str) -> Result<u64, sqlx::Error> {
+        sqlx::query("DELETE FROM photos WHERE id = ?")
+            .bind(id)
+            .execute(pool)
+            .await
+            .map(|r| r.rows_affected())
+    }
+
+    #[tokio::test]
+    async fn a_moved_original_cannot_be_deleted_behind_the_album() {
+        let pool = fk_pool().await;
+        insert_gallery(&pool, "g1", "u1").await;
+        insert_photo(&pool, "p1", "u1", Some("B1")).await;
+        insert_member(&pool, "i1", "g1", "p1", STORAGE_MOVED).await;
+
+        let err = delete_photo(&pool, "p1").await.unwrap_err();
+        assert!(err.to_string().contains("secure_original"), "{err}");
+
+        // Once the membership is gone the photo is an ordinary photo again.
+        sqlx::query("DELETE FROM encrypted_gallery_items WHERE id = 'i1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(delete_photo(&pool, "p1").await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_trigger_leaves_legacy_clone_rows_and_other_users_alone() {
+        let pool = fk_pool().await;
+        insert_gallery(&pool, "g1", "u1").await;
+        insert_photo(&pool, "orig", "u1", Some("B1")).await;
+        insert_member(&pool, "i1", "g1", "orig", STORAGE_CLONE).await;
+        // A legacy clone membership's original was never protected by a trigger
+        // (the clone held its own bytes) — unchanged.
+        assert_eq!(delete_photo(&pool, "orig").await.unwrap(), 1);
+
+        // u2's photo with the same id shape as a u1 moved membership target is
+        // not u1's photo.
+        insert_photo(&pool, "p2", "u1", Some("B2")).await;
+        insert_member(&pool, "i2", "g1", "p2", STORAGE_MOVED).await;
+        insert_photo(&pool, "theirs", "u2", Some("B3")).await;
+        assert_eq!(delete_photo(&pool, "theirs").await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_is_not_blocked_by_their_own_secure_albums() {
+        let pool = fk_pool().await;
+        insert_gallery(&pool, "g1", "u1").await;
+        insert_photo(&pool, "p1", "u1", Some("B1")).await;
+        insert_member(&pool, "i1", "g1", "p1", STORAGE_MOVED).await;
+
+        sqlx::query("DELETE FROM users WHERE id = 'u1'")
+            .execute(&pool)
+            .await
+            .expect("admin delete_user cascades through photos; the trigger must not block it");
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM photos WHERE user_id = 'u1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    /// The trigger's user-exists clause, exercised directly. The cascade test
+    /// above passes either way on today's schema (SQLite happens to cascade the
+    /// galleries and memberships before `photos`), so it cannot prove the clause;
+    /// this does: with the owner row gone, the trigger must stand aside whatever
+    /// order a future schema cascades in.
+    #[tokio::test]
+    async fn the_trigger_stands_aside_once_the_owner_is_gone() {
+        let pool = mem_pool().await; // FKs off, no users rows at all
+        insert_gallery(&pool, "g1", "u1").await;
+        insert_photo(&pool, "p1", "u1", Some("B1")).await;
+        insert_member(&pool, "i1", "g1", "p1", STORAGE_MOVED).await;
+        assert_eq!(delete_photo(&pool, "p1").await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn migration_044_documented_reverse_runs() {
+        let pool = fk_pool().await;
+        sqlx::query("DROP TRIGGER IF EXISTS trg_secure_moved_original_no_delete")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE encrypted_gallery_items DROP COLUMN storage_mode")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'trg_secure_moved_original_no_delete'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
+        // The pre-044 membership insert still works.
+        insert_gallery(&pool, "g1", "u1").await;
+        insert_item(&pool, "i1", "g1").await;
+    }
+
+    /// A moved row publishes the ORIGINAL's encrypted blob, resolved live
+    /// through the photo row — so a later repoint of the photo is followed.
+    #[tokio::test]
+    async fn a_moved_row_publishes_the_photos_current_blob() {
+        let pool = mem_pool().await;
+        insert_gallery(&pool, "g1", "u1").await;
+        insert_photo(&pool, "p1", "u1", Some("B1")).await;
+        insert_member(&pool, "i1", "g1", "p1", STORAGE_MOVED).await;
+        assert_eq!(published_blob_id(&pool, "i1").await, "B1");
+
+        sqlx::query("UPDATE photos SET encrypted_blob_id = 'B1-healed' WHERE id = 'p1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(published_blob_id(&pool, "i1").await, "B1-healed");
+
+        // Not yet encrypted (server-side file): the photo id itself, which is
+        // what a clone row published in the same state.
+        insert_photo(&pool, "p2", "u1", None).await;
+        insert_member(&pool, "i2", "g1", "p2", STORAGE_MOVED).await;
+        assert_eq!(published_blob_id(&pool, "i2").await, "p2");
+    }
+
+    #[tokio::test]
+    async fn an_adoption_sees_the_donors_storage_mode() {
+        let pool = mem_pool().await;
+        insert_gallery(&pool, "g1", "u1").await;
+        insert_photo(&pool, "p1", "u1", Some("B1")).await;
+        insert_member(&pool, "i1", "g1", "p1", STORAGE_MOVED).await;
+
+        // Android sends the encrypted blob id; it resolves to the photo.
+        let orig = resolve_canonical_original_id(&pool, "u1", "B1")
+            .await
+            .unwrap();
+        assert_eq!(orig, "p1");
+        let m = existing_memberships(&pool, "u1", &orig, "B1")
+            .await
+            .unwrap();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].storage_mode, STORAGE_MOVED);
     }
 }

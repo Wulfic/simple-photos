@@ -27,7 +27,6 @@ The three arms, and what breaks if each is wrong:
 """
 
 import os
-import time
 
 import pytest
 
@@ -85,7 +84,7 @@ def two_albums_and_a_photo(user_client):
     r = _add(user_client, album_a, blob_id, token)
     assert r.status_code == 201, f"precondition: first add must succeed, got {r.status_code}"
     first = r.json()
-    assert not first.get("adopted"), "the FIRST add clones; it cannot be an adoption"
+    assert not first.get("adopted"), "the FIRST add cannot be an adoption"
 
     return {
         "token": token,
@@ -233,30 +232,34 @@ class TestRemovalDoesNotDestroySharedBytes:
             "still secured in album B, so the main gallery must keep hiding it"
         )
 
-    def test_removing_the_last_membership_still_reclaims_the_clone(
+    def test_removing_the_last_membership_returns_the_photo_to_the_gallery(
         self, user_client, two_albums_and_a_photo
     ):
         """Vacuity guard for both tests above.
 
         A refcount that reads "shared" unconditionally satisfies every assertion
-        in this class while making the destruction path unreachable — so every
-        secure-album removal would leak its clone's bytes forever.
+        in this class while never letting the photo leave the secure domain.
+
+        S2 (TODO §4d) changed what the last removal does: the album held the
+        photo itself, not a clone, so the bytes must SURVIVE and become an
+        ordinary photo again — servable without the unlock token. (Legacy clone
+        rows still reclaim their copy; that arm is unit-tested in
+        `gallery/secure.rs`, `clone_destroy_plan`.)
         """
         f = two_albums_and_a_photo
+        assert f["clone_blob_id"] == f["blob_id"], "S2: nothing is copied"
 
         rm = user_client.remove_secure_gallery_item(f["album_a"], f["item_a"])
         assert rm.status_code in (200, 204)
 
-        gone = user_client.get(
-            f"/api/blobs/{f['clone_blob_id']}", headers={"x-gallery-token": f["token"]}
-        )
-        assert gone.status_code == 404, (
-            f"the last membership must reclaim the clone, got {gone.status_code} — "
-            "otherwise the refcount never lets anything be deleted"
+        back = user_client.get(f"/api/blobs/{f['blob_id']}")
+        assert back.status_code == 200, (
+            f"the last removal must return the photo, servable without a token; "
+            f"got {back.status_code}"
         )
 
         hidden = set(user_client.get_secure_gallery_blob_ids().get("blob_ids", []))
-        assert f["clone_blob_id"] not in hidden, "and the original returns to the gallery"
+        assert f["blob_id"] not in hidden, "and the original returns to the gallery"
 
 
 class TestAggregateFeedCollapsesMemberships:
@@ -354,20 +357,14 @@ def secured_autoscanned_photo(primary_admin: APIClient, primary_server) -> dict:
         f"precondition: securing must succeed, got {r.status_code} {r.text!r}"
     )
     first = r.json()
-    assert not first.get("adopted"), "the FIRST add clones; it cannot be an adoption"
+    assert not first.get("adopted"), "the FIRST add cannot be an adoption"
+    # S2 (TODO §4d): no clone is made any more; the add reports the id the feed
+    # publishes. The key keeps its old name so the tests below read unchanged.
     clone_blob_id = first["new_blob_id"]
 
-    # Wait for the clone's encryption, which is what changes the published id.
-    # Polling the feed rather than the DB keeps this keyed on what a client can
-    # actually observe.
-    published = None
-    for _ in range(60):
-        items = _items(primary_admin, album_a, token)
-        if items:
-            published = items[0]["blob_id"]
-            if published != clone_blob_id:
-                break
-        time.sleep(1)
+    # Keyed on what a client can actually observe: the feed.
+    items = _items(primary_admin, album_a, token)
+    published = items[0]["blob_id"] if items else None
 
     return {
         "token": token,
@@ -427,10 +424,9 @@ class TestThePublishedIdRoundTrips:
         f = secured_autoscanned_photo
 
         assert f["published_blob_id"], "the album feed published no item at all"
-        assert f["published_blob_id"] != f["clone_blob_id"], (
-            "the feed must publish the ENCRYPTED blob, not the raw clone id — "
-            "otherwise the clone's encryption pass has not run and this class "
-            "is asserting nothing"
+        assert f["published_blob_id"] == f["clone_blob_id"], (
+            "the add response must report exactly the id the feed publishes "
+            "(S2: a moved item has no clone of its own to report instead)"
         )
         assert f["original_encrypted_blob_id"], (
             "precondition: the original must be encrypted before securing, or "

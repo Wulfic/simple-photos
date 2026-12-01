@@ -3,10 +3,12 @@
  *
  * Extracted from SecureGallery so the new cross-page "Add Photos" flow (browse
  * your regular/smart albums, multi-select, then add) can reuse the exact same
- * server clone + IndexedDB bookkeeping that the old inline picker used.
+ * server add + IndexedDB bookkeeping that the old inline picker used. Since
+ * server migration 044 the album holds the photo itself rather than a clone.
  */
 import { api } from "../api/client";
 import { db } from "../db";
+import type { CachedPhoto } from "../db";
 import { saveAlbumManifest } from "./albumManifest";
 import { expandBurstSelection } from "./burstExpand";
 
@@ -75,11 +77,54 @@ export function secureAddResultMessage(
   return out;
 }
 
+/** The server's answer to one secure add (only the fields the cache reads). */
+export interface SecureAddResponse {
+  new_blob_id: string;
+  moved?: boolean;
+  adopted?: boolean;
+}
+
 /**
- * Move one photo into a secure gallery: the server creates an independent
- * encrypted clone under a new blob id, and we mirror the IndexedDB cache entry
- * to that clone so its thumbnail resolves. Returns the new blob id, or `null`
- * when the server produced no clone.
+ * The IndexedDB entry the secure tile should find under the published id, or
+ * `null` when nothing needs writing.
+ *
+ * A **moved** (or adopted) item is the user's own photo, so its cache entry is
+ * the original's entry unchanged: same server photo id, same storage blob. The
+ * legacy rewrite below assumed a clone with a `photos` row keyed by the new id;
+ * applied to a moved server-side photo it would point the tile's thumbnail at
+ * `/api/photos/<blob id>`, which does not exist. When the published id equals
+ * the id the client sent there is nothing to write — the caller then drops the
+ * original's entry so it leaves the main grid at once, and the tile falls back
+ * to the server's encrypted thumbnail.
+ *
+ * Pure so the branch is unit-tested without IndexedDB.
+ */
+export function secureCacheEntry(
+  original: CachedPhoto | undefined,
+  sentBlobId: string,
+  response: SecureAddResponse,
+): CachedPhoto | null {
+  if (!original || response.new_blob_id === sentBlobId) return null;
+  if (response.moved || response.adopted) {
+    // Keyed by the published id, which IS the storage blob (storageBlobId
+    // defaults to blobId); the server photo id stays the original's.
+    return { ...original, blobId: response.new_blob_id, storageBlobId: undefined };
+  }
+  // Legacy server (pre-044): an independent clone under a new blob id.
+  // Server-side photos got a photos row keyed by that id; the clone owns its
+  // blob, so storageBlobId is cleared.
+  return {
+    ...original,
+    blobId: response.new_blob_id,
+    serverPhotoId: original.serverSide ? response.new_blob_id : original.serverPhotoId,
+    storageBlobId: undefined,
+  };
+}
+
+/**
+ * Move one photo into a secure gallery and make the secure tile's cache entry
+ * resolve (see {@link secureCacheEntry}). Returns the published blob id, or
+ * `null` when the server reported none (the photo was not moved).
  */
 async function addOneToSecureGallery(
   galleryId: string,
@@ -88,20 +133,8 @@ async function addOneToSecureGallery(
   const response = await api.secureGalleries.addItem(galleryId, blobId);
   if (!response.new_blob_id) return null;
 
-  const originalCached = await db.photos.get(blobId);
-  if (originalCached) {
-    // Clone the IDB entry under the new blob ID so the secure tile can resolve a
-    // thumbnail. Server-side photos get a photos row keyed by the new blob ID;
-    // clear storageBlobId so the clone owns its blob.
-    await db.photos.put({
-      ...originalCached,
-      blobId: response.new_blob_id,
-      serverPhotoId: originalCached.serverSide
-        ? response.new_blob_id
-        : originalCached.serverPhotoId,
-      storageBlobId: undefined,
-    });
-  }
+  const entry = secureCacheEntry(await db.photos.get(blobId), blobId, response);
+  if (entry) await db.photos.put(entry);
   return response.new_blob_id;
 }
 

@@ -11,6 +11,30 @@ use crate::state::AppState;
 
 use super::validate_api_key;
 
+/// The `storage_mode` to store for a synced membership (S3, TODO §4d).
+///
+/// Absent means the sender predates migration 044, and every row such a sender
+/// ever wrote was a clone. An unrecognised value fails CLOSED to `'moved'`:
+/// removal of a moved row never destroys bytes and the 044 trigger protects its
+/// photo, whereas a wrong `'clone'` lets a removal delete what may be the only
+/// copy of the user's photo.
+pub(crate) fn normalize_storage_mode(sent: Option<&str>) -> &'static str {
+    use crate::gallery::secure::{STORAGE_CLONE, STORAGE_MOVED};
+    match sent {
+        None => STORAGE_CLONE,
+        Some(s) if s == STORAGE_CLONE => STORAGE_CLONE,
+        Some(s) => {
+            if s != STORAGE_MOVED {
+                tracing::warn!(
+                    storage_mode = %s,
+                    "backup gallery sync: unknown storage_mode — stored as 'moved' (fail closed)"
+                );
+            }
+            STORAGE_MOVED
+        }
+    }
+}
+
 /// POST /api/backup/sync-secure-galleries
 /// Receives the full state of `encrypted_galleries` and `encrypted_gallery_items`
 /// from the primary.  Upserts all rows and removes any that no longer exist on
@@ -87,47 +111,23 @@ pub async fn backup_sync_secure_galleries(
 
         item_ids.insert(id.to_string());
 
-        // The clone blob_id may not exist on the backup (clones are excluded
-        // from blob sync).  Insert a placeholder row to satisfy the FK
-        // constraint on encrypted_gallery_items.blob_id → blobs(id).
-        // Only the metadata matters — the actual encrypted data stays on the
-        // primary and is never served from the backup.
-        let blob_exists: bool =
-            sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM blobs WHERE id = ?)")
-                .bind(blob_id)
-                .fetch_one(&mut *tx)
-                .await
-                .unwrap_or(false);
-
-        if !blob_exists {
-            // Resolve a valid user_id for the FK on blobs.user_id.
-            let admin_uid: String = sqlx::query_scalar(
-                "SELECT id FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1",
-            )
-            .fetch_optional(&mut *tx)
-            .await
-            .unwrap_or(None)
-            .unwrap_or_default();
-
-            let _ = sqlx::query(
-                "INSERT OR IGNORE INTO blobs (id, user_id, blob_type, size_bytes, upload_time, storage_path) \
-                 VALUES (?, ?, 'gallery-placeholder', 0, '', '')",
-            )
-            .bind(blob_id)
-            .bind(&admin_uid)
-            .execute(&mut *tx)
-            .await;
-        }
+        // No placeholder `blobs` row any more (S3, TODO §4d). It existed only to
+        // satisfy `blob_id REFERENCES blobs(id)`, which migration 044 dropped —
+        // and for a MOVED bare blob it was actively harmful: a placeholder
+        // under the real blob's id made the backup report "I have it", so the
+        // primary never sent the bytes and the secure item 404'd here.
+        let storage_mode = normalize_storage_mode(i["storage_mode"].as_str());
 
         sqlx::query(
-            "INSERT INTO encrypted_gallery_items (id, gallery_id, blob_id, added_at, original_blob_id, encrypted_blob_id, encrypted_thumb_blob_id, original_photo_hash) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+            "INSERT INTO encrypted_gallery_items (id, gallery_id, blob_id, added_at, original_blob_id, encrypted_blob_id, encrypted_thumb_blob_id, original_photo_hash, storage_mode) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(id) DO UPDATE SET \
                blob_id = excluded.blob_id, \
                original_blob_id = excluded.original_blob_id, \
                encrypted_blob_id = excluded.encrypted_blob_id, \
                encrypted_thumb_blob_id = excluded.encrypted_thumb_blob_id, \
-               original_photo_hash = excluded.original_photo_hash",
+               original_photo_hash = excluded.original_photo_hash, \
+               storage_mode = excluded.storage_mode",
         )
         .bind(id)
         .bind(gallery_id)
@@ -137,6 +137,7 @@ pub async fn backup_sync_secure_galleries(
         .bind(encrypted_blob_id)
         .bind(encrypted_thumb_blob_id)
         .bind(original_photo_hash)
+        .bind(storage_mode)
         .execute(&mut *tx)
         .await?;
     }
@@ -404,4 +405,19 @@ pub async fn backup_sync_secure_galleries(
     );
 
     Ok(StatusCode::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_storage_mode;
+
+    #[test]
+    fn storage_mode_from_the_wire() {
+        assert_eq!(normalize_storage_mode(None), "clone", "pre-044 sender");
+        assert_eq!(normalize_storage_mode(Some("clone")), "clone");
+        assert_eq!(normalize_storage_mode(Some("moved")), "moved");
+        // Fail closed: never let an unknown value become a destroying 'clone'.
+        assert_eq!(normalize_storage_mode(Some("")), "moved");
+        assert_eq!(normalize_storage_mode(Some("CLONE")), "moved");
+    }
 }

@@ -33,6 +33,9 @@ pub async fn soft_delete_photo(
         return Err(AppError::BadRequest("Invalid photo ID format".into()));
     }
 
+    crate::gallery::access::refuse_if_secured(&state.pool, &auth.user_id, &photo_id, "trash_photo")
+        .await?;
+
     let mut tx = crate::db::begin_write(&state.pool).await?;
 
     // Fetch the photo row in two queries to stay within SQLx tuple size limits
@@ -181,6 +184,9 @@ pub async fn soft_delete_blob(
     if Uuid::parse_str(&blob_id).is_err() {
         return Err(AppError::BadRequest("Invalid blob ID format".into()));
     }
+
+    crate::gallery::access::refuse_if_secured(&state.pool, &auth.user_id, &blob_id, "trash_blob")
+        .await?;
 
     // Sanitize client-supplied metadata before starting the transaction
     let safe_filename = sanitize::sanitize_filename(&req.filename);

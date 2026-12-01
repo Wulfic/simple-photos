@@ -427,6 +427,9 @@ pub async fn delete(
         return Err(AppError::BadRequest("Invalid blob ID format".into()));
     }
 
+    crate::gallery::access::refuse_if_secured(&state.pool, &auth.user_id, &blob_id, "delete_blob")
+        .await?;
+
     let storage_path = sqlx::query_scalar::<_, String>(
         "SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?",
     )

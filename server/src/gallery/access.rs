@@ -135,6 +135,38 @@ pub async fn is_secure_item(
     Ok(found)
 }
 
+/// Refuse to trash or delete anything a secure album holds (S2, TODO §4d).
+///
+/// A secure album now holds the user's own photo rather than a copy, so a
+/// trash or blob delete of that photo would destroy the album's only bytes
+/// while the membership row keeps pointing at them — a blank secure tile that
+/// reads as corruption. Regular surfaces never show a secured photo, so the
+/// only way here is a stale client, a dedup heal, or a raw API call; all of
+/// them must go through "remove from secure album" first. Legacy clone ids are
+/// refused too: deleting one behind the album's back leaves the same blank tile.
+///
+/// Backed by the `trg_secure_moved_original_no_delete` trigger (migration 044)
+/// for any `photos` delete path this guard does not cover.
+pub async fn refuse_if_secured(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    id: &str,
+    action: &'static str,
+) -> Result<(), AppError> {
+    if is_secure_item(pool, user_id, id).await? {
+        tracing::warn!(
+            user_id = %user_id,
+            id = %id,
+            action = action,
+            "[DIAG:SECURE_GUARD] Refused — id belongs to a secure album"
+        );
+        return Err(AppError::Conflict(
+            "This photo is in a secure album. Remove it from the album first.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Enforce secure-gallery access for `item_id`.
 ///
 /// If the item is not in a secure gallery this is a no-op. If it is, a valid,

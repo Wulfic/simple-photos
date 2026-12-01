@@ -13,8 +13,10 @@ use super::sync_transfer::{build_blob_headers, send_blob_to_backup, BlobToSync};
 /// Excludes secure-gallery clones that have been server-side encrypted
 /// (the encrypted version is synced instead). Client-encrypted clone blobs
 /// (no photos row with encrypted_blob_id) are included so the backup can
-/// serve them directly. Also excludes original_blob_ids and the originals'
-/// encrypted blobs/thumbs. Blobs with missing backing files are silently
+/// serve them directly. Also excludes the originals' encrypted blobs/thumbs, and
+/// a CLONE row's original_blob_id. A MOVED row's original (S3, TODO §4d) is the
+/// secure item's only copy, so it is synced; the backup hides it the same way
+/// the primary does, through its own membership rows. Blobs with missing backing files are silently
 /// skipped (handles gallery-placeholder blobs on backup during recovery push).
 pub async fn sync_blobs(
     ctx: &SyncContext<'_>,
@@ -27,7 +29,8 @@ pub async fn sync_blobs(
          WHERE id NOT IN ( \
                SELECT gi.blob_id FROM encrypted_gallery_items gi \
                INNER JOIN photos p ON p.id = gi.blob_id AND p.encrypted_blob_id IS NOT NULL) \
-           AND id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items WHERE original_blob_id IS NOT NULL) \
+           AND id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items \
+                          WHERE original_blob_id IS NOT NULL AND storage_mode = 'clone') \
            AND id NOT IN ( \
                SELECT p.encrypted_blob_id FROM photos p \
                WHERE p.encrypted_blob_id IS NOT NULL \

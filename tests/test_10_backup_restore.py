@@ -1068,9 +1068,9 @@ class TestRecoveryPresyncedGallery:
 
         item = items["items"][0]
         blob_id = item["blob_id"]
-        assert blob_id != ctx["clone_id"], (
-            "list_gallery_items returned plaintext clone instead of encrypted blob"
-        )
+        # S2 (TODO §4d): no clone exists any more, so the published id may equal
+        # the add response's id. "Not a plaintext clone" is proven below by
+        # decrypting what is served.
 
         assert user.download_blob(blob_id).status_code == 401, (
             "recovered server served a secure gallery blob with no gallery token"
@@ -1363,9 +1363,17 @@ class TestRecoveryAutoscanGalleryLeak:
 
         item = items["items"][0]
         blob_id = item["blob_id"]
-        assert blob_id != ctx["clone_id"], (
-            "list_gallery_items returned plaintext clone instead of encrypted blob"
-        )
+        # S2 (TODO §4d): the published id may equal the add response's id (no
+        # clone). What this guards — the album must serve ENCRYPTED bytes, never
+        # a plaintext copy — is proven by decrypting them.
+        resp = user.download_blob(blob_id, gallery_token=token)
+        assert resp.status_code == 200, resp.status_code
+        try:
+            aes_gcm_decrypt(TEST_ENCRYPTION_KEY, resp.content)
+        except Exception as e:
+            raise AssertionError(
+                f"recovered secure item {blob_id} is not server-encrypted: {e}"
+            ) from e
 
     def test_no_duplicate_entries_after_recovery_with_persistent_files(
             self, recovery_with_persistent_files):

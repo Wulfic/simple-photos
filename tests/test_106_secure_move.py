@@ -64,3 +64,108 @@ def test_unsecuring_a_phone_photo_keeps_its_thumbnail_and_bytes(user_client):
     media = user_client.download_blob(photo["blob"])
     assert media.status_code == 200, media.status_code
     assert media.content == photo["media_bytes"]
+
+
+# ── S2: a secure add MOVES the photo; nothing is copied ──────────────────────
+
+
+def _encrypted_sync_ids(client):
+    """Every id in the regular (encrypted-mode) gallery feed, all pages."""
+    ids, cursor = set(), None
+    while True:
+        params = {"limit": 500}
+        if cursor:
+            params["after"] = cursor
+        r = client.get("/api/photos/encrypted-sync", params=params)
+        r.raise_for_status()
+        body = r.json()
+        ids.update(p["id"] for p in body["photos"])
+        cursor = body.get("next_cursor")
+        if not cursor:
+            return ids
+
+
+def test_securing_a_phone_photo_copies_nothing(user_client):
+    photo = _register(user_client, "s2-move.jpg")
+    gid, token, added = _secure(user_client, "S2 move", photo)
+
+    assert added.get("moved") is True, added
+    assert added["new_blob_id"] == photo["blob"], (
+        "a moved item publishes the photo's OWN blob; a different id means the "
+        f"add produced a copy: {added}"
+    )
+
+    # The bytes the album serves ARE the original's, behind the unlock token.
+    gated = user_client.download_blob(photo["blob"])
+    assert gated.status_code == 401, gated.status_code
+    served = user_client.download_blob(photo["blob"], gallery_token=token)
+    assert served.status_code == 200
+    assert served.content == photo["media_bytes"]
+
+    items = user_client.list_secure_gallery_items(gid, token)["items"]
+    assert [i["blob_id"] for i in items] == [photo["blob"]]
+    assert items[0]["encrypted_thumb_blob_id"] == photo["thumb"]
+
+    assert photo["photo_id"] not in _encrypted_sync_ids(user_client), \
+        "a secured photo must still leave the regular gallery"
+
+
+def test_a_secured_photo_cannot_be_trashed_or_deleted_behind_the_album(user_client):
+    photo = _register(user_client, "s2-guard.jpg")
+    gid, token, added = _secure(user_client, "S2 guard", photo)
+
+    trash = user_client.post(f"/api/blobs/{photo['blob']}/trash", json_data={
+        "filename": "s2-guard.jpg", "mime_type": "image/jpeg",
+        "thumbnail_blob_id": photo["thumb"],
+    })
+    assert trash.status_code == 409, (trash.status_code, trash.text)
+    delete = user_client.delete_blob(photo["blob"])
+    assert delete.status_code == 409, (delete.status_code, delete.text)
+    delete_thumb = user_client.delete_blob(photo["thumb"])
+    assert delete_thumb.status_code == 409, (delete_thumb.status_code, delete_thumb.text)
+
+    # Nothing was destroyed: the album still serves the photo.
+    served = user_client.download_blob(photo["blob"], gallery_token=token)
+    assert served.status_code == 200 and served.content == photo["media_bytes"]
+
+    # After removal from the album it is an ordinary photo again — trash works.
+    assert user_client.remove_secure_gallery_item(gid, added["item_id"]).status_code == 204
+    trash = user_client.post(f"/api/blobs/{photo['blob']}/trash", json_data={
+        "filename": "s2-guard.jpg", "mime_type": "image/jpeg",
+        "thumbnail_blob_id": photo["thumb"],
+    })
+    assert trash.status_code == 200, (trash.status_code, trash.text)
+
+
+def test_removing_a_moved_photo_returns_it_intact(user_client):
+    photo = _register(user_client, "s2-remove.jpg")
+    gid, token, added = _secure(user_client, "S2 remove", photo)
+    assert photo["photo_id"] not in _encrypted_sync_ids(user_client)
+
+    assert user_client.remove_secure_gallery_item(gid, added["item_id"]).status_code == 204
+
+    assert photo["photo_id"] in _encrypted_sync_ids(user_client)
+    media = user_client.download_blob(photo["blob"])
+    assert media.status_code == 200 and media.content == photo["media_bytes"]
+    thumb = user_client.download_blob(photo["thumb"])
+    assert thumb.status_code == 200 and thumb.content == photo["thumb_bytes"]
+
+
+def test_two_albums_share_the_moved_photo_until_the_last_removal(user_client):
+    photo = _register(user_client, "s2-two.jpg")
+    gid_a, token, first = _secure(user_client, "S2 A", photo)
+    gid_b = user_client.create_secure_gallery("S2 B")["gallery_id"]
+    second = user_client.add_secure_gallery_item(gid_b, photo["blob"], token)
+    assert second["new_blob_id"] == first["new_blob_id"] == photo["blob"]
+    assert second.get("adopted") is True
+
+    assert user_client.remove_secure_gallery_item(gid_a, first["item_id"]).status_code == 204
+    assert photo["photo_id"] not in _encrypted_sync_ids(user_client), \
+        "still in album B — must stay hidden"
+    served = user_client.download_blob(photo["blob"], gallery_token=token)
+    assert served.status_code == 200 and served.content == photo["media_bytes"]
+
+    assert user_client.remove_secure_gallery_item(gid_b, second["item_id"]).status_code == 204
+    assert photo["photo_id"] in _encrypted_sync_ids(user_client)
+    media = user_client.download_blob(photo["blob"])
+    assert media.status_code == 200 and media.content == photo["media_bytes"]

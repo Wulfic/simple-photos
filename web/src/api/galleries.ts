@@ -123,7 +123,10 @@ export const secureGalleriesApi = {
     }),
 
   addItem: (galleryId: string, blobId: string) =>
-    request<{ item_id: string; new_blob_id: string }>(
+    // `moved`: the album holds the photo itself (server migration 044 / TODO
+    // §4d S2) — `new_blob_id` is the id the secure feeds publish for it.
+    // `adopted`: it was already secured elsewhere; same id contract.
+    request<{ item_id: string; new_blob_id: string; moved?: boolean; adopted?: boolean }>(
       `/galleries/secure/${galleryId}/items`,
       {
         method: "POST",

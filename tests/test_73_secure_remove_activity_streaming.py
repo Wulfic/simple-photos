@@ -81,9 +81,10 @@ class TestSecureAlbumRemove:
             gallery["gallery_id"], original_id, token,
         )
         item_id = add_result["item_id"]
-        clone_blob_id = add_result["new_blob_id"]
+        # S2 (TODO §4d): the album holds the photo itself — no clone is made.
+        assert add_result["new_blob_id"] == original_id, add_result
 
-        # Sanity: original is hidden, clone exists in secure gallery.
+        # Sanity: original is hidden while it is in the secure gallery.
         assert original_id not in _blob_ids(user_client)
 
         # Act: remove the item from the secure gallery.
@@ -92,15 +93,15 @@ class TestSecureAlbumRemove:
             f"Expected 200/204 from remove, got {r.status_code}: {r.text}"
         )
 
-        # Assert: original blob is back in the main gallery, the clone is
-        # gone, and the secure gallery no longer lists this item.
+        # Assert: original blob is back in the main gallery exactly once, and
+        # the secure gallery no longer lists this item.
         after_blobs = _blob_ids(user_client)
         assert_no_duplicates(after_blobs, "blobs after secure remove")
         assert original_id in after_blobs, (
             "Original blob must reappear in the main gallery after remove"
         )
-        assert clone_blob_id not in after_blobs, (
-            "Clone blob must be deleted, not re-exposed in the main gallery"
+        assert user_client.download_blob(original_id).content == content, (
+            "removal must hand back the original's bytes untouched"
         )
 
         items = user_client.list_secure_gallery_items(gallery["gallery_id"], token)

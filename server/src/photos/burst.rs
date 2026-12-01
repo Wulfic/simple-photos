@@ -64,7 +64,7 @@ pub async fn detect_bursts_for_user(pool: &SqlitePool, user_id: &str) -> anyhow:
          AND taken_at IS NOT NULL \
          AND media_type = 'photo' \
          AND camera_model IS NOT NULL AND camera_model != '' \
-         AND id NOT IN (SELECT blob_id FROM encrypted_gallery_items) \
+         AND id NOT IN (SELECT blob_id FROM encrypted_gallery_items WHERE storage_mode = 'clone') \
          ORDER BY camera_model, taken_at ASC",
     )
     .bind(user_id)

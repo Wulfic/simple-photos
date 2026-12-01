@@ -46,11 +46,12 @@ pub async fn sync_secure_galleries_to_backup(
         Option<String>,
         Option<String>,
         Option<String>,
+        String,
     )> = match sqlx::query_as(
         "SELECT gi.id, gi.gallery_id, gi.blob_id, gi.added_at, gi.original_blob_id, \
                 COALESCE(p.encrypted_blob_id, gi.encrypted_blob_id), \
                 COALESCE(p.encrypted_thumb_blob_id, gi.encrypted_thumb_blob_id), \
-                gi.original_photo_hash \
+                gi.original_photo_hash, gi.storage_mode \
          FROM encrypted_gallery_items gi \
          LEFT JOIN photos p ON p.id = gi.blob_id",
     )
@@ -96,6 +97,7 @@ pub async fn sync_secure_galleries_to_backup(
                 encrypted_blob_id,
                 encrypted_thumb_blob_id,
                 original_photo_hash,
+                storage_mode,
             )| {
                 serde_json::json!({
                     "id": id,
@@ -106,6 +108,10 @@ pub async fn sync_secure_galleries_to_backup(
                     "encrypted_blob_id": encrypted_blob_id,
                     "encrypted_thumb_blob_id": encrypted_thumb_blob_id,
                     "original_photo_hash": original_photo_hash,
+                    // S3 (TODO §4d): restore runs this same code backwards, and a
+                    // moved row restored as 'clone' would let a later removal
+                    // destroy the original's bytes.
+                    "storage_mode": storage_mode,
                 })
             },
         )

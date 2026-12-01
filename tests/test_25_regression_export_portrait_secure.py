@@ -361,8 +361,15 @@ class TestPortraitOrientationRegression:
 USER_PASSWORD = "E2eUserPass456!"
 
 
+def _secure_file(client, photo_id, token):
+    """The file a secure item serves. Since S2 (TODO §4d) the album holds the
+    photo itself, so it is fetched by its own id — behind the unlock token
+    (the B6 secure-media gate, F13)."""
+    return client.get(f"/api/photos/{photo_id}/file", headers={"x-gallery-token": token})
+
+
 class TestSecureAlbumWrongPhoto:
-    """Regression: adding a photo to a secure album must clone the correct photo."""
+    """Regression: adding a photo to a secure album must secure the correct photo."""
 
     def test_secure_add_returns_correct_blob(self, user_client):
         """Add a specific photo to a secure gallery and verify the gallery
@@ -411,7 +418,8 @@ class TestSecureAlbumWrongPhoto:
 
         if target_thumb and item.get("encrypted_thumb_blob_id"):
             item_thumb = item["encrypted_thumb_blob_id"]
-            r = user_client.download_blob(item_thumb)
+            assert item_thumb == target_thumb, "the item must show the TARGET's thumbnail"
+            r = user_client.download_blob(item_thumb, gallery_token=token)
             assert r.status_code == 200, (
                 f"Failed to download gallery item thumbnail: {r.status_code}"
             )
@@ -441,15 +449,16 @@ class TestSecureAlbumWrongPhoto:
         gallery_id = gallery["gallery_id"]
         token = user_client.unlock_secure_gallery(USER_PASSWORD)["gallery_token"]
 
-        add_resp = user_client.add_secure_gallery_item(gallery_id, photo_b_id, token)
-        new_blob_id = add_resp["new_blob_id"]
+        user_client.add_secure_gallery_item(gallery_id, photo_b_id, token)
+        items = user_client.list_secure_gallery_items(gallery_id, token)["items"]
+        assert len(items) == 1
 
-        r_clone = user_client.get_photo_file(new_blob_id)
-        assert r_clone.status_code == 200, (
-            f"Failed to get cloned photo file: {r_clone.status_code}"
+        r_item = _secure_file(user_client, photo_b_id, token)
+        assert r_item.status_code == 200, (
+            f"Failed to get the secured photo's file: {r_item.status_code}"
         )
-        assert r_clone.content == original_content, (
-            "Cloned photo content does not match original"
+        assert r_item.content == original_content, (
+            "Secured photo content does not match original"
         )
 
     def test_secure_add_specific_photo_not_another(self, user_client):
@@ -476,22 +485,21 @@ class TestSecureAlbumWrongPhoto:
         gallery_id = gallery["gallery_id"]
         token = user_client.unlock_secure_gallery(USER_PASSWORD)["gallery_token"]
 
-        add_resp = user_client.add_secure_gallery_item(gallery_id, target["id"], token)
-        clone_id = add_resp["new_blob_id"]
+        user_client.add_secure_gallery_item(gallery_id, target["id"], token)
 
-        r_clone = user_client.get_photo_file(clone_id)
-        assert r_clone.status_code == 200, (
-            f"Failed to get cloned photo file: {r_clone.status_code}"
+        r_item = _secure_file(user_client, target["id"], token)
+        assert r_item.status_code == 200, (
+            f"Failed to get the secured photo's file: {r_item.status_code}"
         )
-        assert r_clone.content == original_content, (
-            "Clone file content does not match the original photo"
+        assert r_item.content == original_content, (
+            "Secured file content does not match the original photo"
         )
 
         for i, other in enumerate(photos[:2]):
             r_other = user_client.get_photo_file(other["id"])
             if r_other.status_code == 200:
-                assert r_clone.content != r_other.content, (
-                    f"Clone matches photo {i} instead of the target!"
+                assert r_item.content != r_other.content, (
+                    f"Secured item matches photo {i} instead of the target!"
                 )
 
     def test_secure_gallery_blob_ids_include_clone_and_original(self, user_client):
@@ -550,9 +558,6 @@ class TestSecureAlbumWrongPhoto:
             resp = user_client.add_secure_gallery_item(gallery_id, pid, token)
             clone_ids.append(resp["new_blob_id"])
 
-        # Wait for clones to be encrypted
-        time.sleep(5)
-
         items = user_client.list_secure_gallery_items(gallery_id, token)
         assert len(items["items"]) == 3
 
@@ -561,7 +566,7 @@ class TestSecureAlbumWrongPhoto:
             tid = item.get("encrypted_thumb_blob_id")
             if tid:
                 thumb_ids.append(tid)
-                r = user_client.download_blob(tid)
+                r = user_client.download_blob(tid, gallery_token=token)
                 assert r.status_code == 200, (
                     f"Failed to download thumbnail {tid}: {r.status_code}"
                 )
