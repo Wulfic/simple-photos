@@ -1301,13 +1301,20 @@ body empty — "Uncaught exception"); not investigated.
 - Covers come from `GET /galleries/secure` (one query), not N full item lists.
 
 ### Plan — one commit each, in order
-- [ ] **N3a feat(secure): `GET /galleries/secure` returns each album's cover.** `cover_blob_id`,
+- [x] **N3a feat(secure): `GET /galleries/secure` returns each album's cover.** DONE `29d6449`:
+  unit 689/689 (+2, RED by `rn = 2`), E2E test_106 6/6; cover query 0.26 s on a live copy. `cover_blob_id`,
   `cover_thumb_blob_id`, `cover_media_type`, `cover_crop_metadata` via the same
   publish COALESCE as the item feeds (newest by `SECURE_ITEM_DATE`). Test: E2E list has the
   cover of a moved row = the original's thumb.
-- [ ] **N3b fix(thumbs): animated GIF thumbnails never upscale and never outgrow their source.**
-  No upscale, palettegen/paletteuse, fps/edge cap; if the result is ≥ source or > 2 MB, fall
-  back to the static first frame. Test: ffmpeg run on a small GIF ⇒ output ≤ source, dims ≤ source.
+- [x] **N3b fix(thumbs): animated GIF thumbnails never upscale and never outgrow their source.**
+  DONE. Experiment on copies of 13 live GIFs (container ffmpeg 7.1): re-encoding barely shrinks a
+  GIF already small in pixels (31 s @ 25 fps stays 10–16 MB whatever the flags), so a STATIC
+  fallback was rejected — it would stop Android's regular grid animating server GIFs (it plays the
+  thumb). Shipped: `min(iw,512)` (never upscale), `fps=15` only when the source is faster (a
+  blanket cap duplicated frames: 14.3 fps source grew 2.4×), palettegen/paletteuse, opaque frames
+  (June loop-wrap void), and **if the re-encode is not strictly smaller, the source GIF IS the
+  thumb**. Static image-crate fallback no longer upscales. Unit 695/695 (+6, real ffmpeg); RED on
+  the old graph: 43 KB GIF → 1.4 MB thumb.
 - [ ] **N3c fix(web): secure tiles load like regular tiles.** Shared download limiter (6) with
   in-flight dedup; a finished download is cached even if its tile unmounted; sniff the decrypted
   thumb (animated ⇒ no full load); full GIFs ≤2 in flight + LRU; no 404 fallback; covers from

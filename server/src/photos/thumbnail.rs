@@ -207,7 +207,12 @@ async fn generate_static_gif_thumbnail(input_path: &Path, output_path: &Path) ->
 
     let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let img = image::open(&input).map_err(|e| format!("Failed to open GIF: {e}"))?;
-        let thumb = img.resize(512, 512, image::imageops::FilterType::Triangle);
+        // Shrink only: `resize` scales UP to fill the box too (N3b).
+        let thumb = if img.width() > 512 || img.height() > 512 {
+            img.resize(512, 512, image::imageops::FilterType::Triangle)
+        } else {
+            img
+        };
         thumb
             .save_with_format(&output, image::ImageFormat::Gif)
             .map_err(|e| format!("Failed to save GIF thumbnail: {e}"))?;
@@ -287,17 +292,60 @@ async fn generate_video_thumbnail_ffmpeg(input_path: &Path, output_path: &Path) 
     }
 }
 
+/// Frame-rate ceiling for animated GIF thumbnails. A source at or below it keeps
+/// its own rate (see [`gif_thumbnail_filter`]).
+const GIF_THUMB_MAX_FPS: f64 = 15.0;
+
+/// The `-vf` graph for an animated GIF thumbnail (N3b, TODO §4e).
+///
+/// The old graph was `scale=512:512:…decrease,fps=15` with ffmpeg's default
+/// palette, and on the live library it made thumbnails BIGGER than their
+/// sources (a 47 MB "thumbnail" of a 21.7 MB 350×196 GIF; server-made GIF
+/// thumbs averaged 4.2 MB) for three reasons, each fixed here:
+///  - `scale=512:512:decrease` *upscales* anything smaller — most GIFs are.
+///    `min(iw,512)` only ever shrinks.
+///  - `fps=15` *duplicates* frames of a slower source (a 14.3 fps GIF grew
+///    2.4×), so the cap is applied only when the source is faster.
+///  - no palette: one shared `palettegen`/`paletteuse` pass keeps LZW effective.
+pub(crate) fn gif_thumbnail_filter(source_fps: Option<f64>) -> String {
+    let fps = match source_fps {
+        Some(f) if f > GIF_THUMB_MAX_FPS + 0.5 => format!("fps={GIF_THUMB_MAX_FPS},"),
+        _ => String::new(),
+    };
+    format!(
+        "scale='min(iw,512)':'min(ih,512)':force_original_aspect_ratio=decrease,{fps}\
+         split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
+    )
+}
+
+/// Whether a re-encoded GIF thumbnail is worth keeping over the source itself.
+///
+/// Re-encoding barely shrinks a GIF that is already small in pixels — its
+/// bytes are its frames (measured live: 31 s at 25 fps stays ~11–16 MB whatever
+/// the flags). A thumbnail that is not smaller than the file it previews costs
+/// every client more than the file would, so the source wins ties.
+pub(crate) fn reencoded_gif_thumb_wins(reencoded_len: u64, source_len: u64) -> bool {
+    reencoded_len < source_len
+}
+
 /// Generate a scaled animated GIF thumbnail using FFmpeg.
 ///
-/// Preserves the original aspect ratio (fits within 512px) at reduced
-/// frame rate to keep file size reasonable.
+/// See [`gif_thumbnail_filter`] for the graph. Frames are written opaque
+/// (`-gifflags -transdiff-offsetting`): palettegen output with the muxer's
+/// default inter-frame transparency rendered a white/black void at the loop
+/// wrap on device (2026-06-30, `editing/ffmpeg.rs`). If the result is not
+/// smaller than the source, the source GIF itself becomes the thumbnail — it
+/// already animates, and every client plays a GIF thumbnail directly.
 async fn generate_gif_thumbnail_ffmpeg(input_path: &Path, output_path: &Path) -> bool {
+    let fps = probe_frame_rate(input_path).await;
     let mut cmd = tokio::process::Command::new("ffmpeg");
     cmd.args(["-y", "-i"])
         .arg(input_path)
         .args([
             "-vf",
-            "scale=512:512:force_original_aspect_ratio=decrease,fps=15",
+            &gif_thumbnail_filter(fps),
+            "-gifflags",
+            "-transdiff-offsetting",
             "-loop",
             "0",
         ])
@@ -307,12 +355,99 @@ async fn generate_gif_thumbnail_ffmpeg(input_path: &Path, output_path: &Path) ->
     let result = status_with_timeout(&mut cmd, THUMBNAIL_TIMEOUT).await;
 
     match result {
-        Ok(status) if status.success() && output_path.exists() => {
-            tracing::debug!(path = %input_path.display(), "Generated animated GIF thumbnail via FFmpeg");
+        Ok(status) if status.success() && output_path.exists() => {}
+        Ok(status) => {
+            tracing::warn!(
+                path = %input_path.display(),
+                exit_code = ?status.code(),
+                "FFmpeg animated GIF thumbnail failed"
+            );
+            return false;
+        }
+        Err(e) => {
+            tracing::warn!(path = %input_path.display(), error = %e, "FFmpeg animated GIF thumbnail errored");
+            return false;
+        }
+    }
+
+    let (out_len, src_len) = match (
+        tokio::fs::metadata(output_path).await,
+        tokio::fs::metadata(input_path).await,
+    ) {
+        (Ok(o), Ok(s)) => (o.len(), s.len()),
+        (o, s) => {
+            // The encode succeeded; without sizes we cannot compare, so keep it.
+            tracing::warn!(
+                path = %input_path.display(),
+                output_err = ?o.err(),
+                source_err = ?s.err(),
+                "GIF thumbnail size check failed — keeping the re-encode"
+            );
+            return true;
+        }
+    };
+    if reencoded_gif_thumb_wins(out_len, src_len) {
+        tracing::debug!(path = %input_path.display(), out_len, src_len, ?fps, "Generated animated GIF thumbnail via FFmpeg");
+        return true;
+    }
+    match tokio::fs::copy(input_path, output_path).await {
+        Ok(_) => {
+            tracing::info!(
+                path = %input_path.display(),
+                reencoded = out_len,
+                source = src_len,
+                "GIF thumbnail re-encode was not smaller — using the source GIF"
+            );
             true
         }
-        _ => false,
+        Err(e) => {
+            // The re-encode is still on disk and still a valid animated thumb.
+            tracing::warn!(path = %input_path.display(), error = %e, "Copying the source GIF as its thumbnail failed — keeping the re-encode");
+            true
+        }
     }
+}
+
+/// The video stream's average frame rate, or `None` when ffprobe cannot say.
+/// `None` means "do not cap" — capping blind is what used to duplicate frames.
+pub(crate) async fn probe_frame_rate(path: &Path) -> Option<f64> {
+    let mut cmd = tokio::process::Command::new("ffprobe");
+    cmd.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=avg_frame_rate",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+    ])
+    .arg(path)
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null());
+    let output = match run_with_timeout(&mut cmd, FFPROBE_TIMEOUT).await {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::debug!(path = %path.display(), error = %e, "ffprobe frame rate failed");
+            return None;
+        }
+    };
+    parse_frame_rate(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+/// Parse ffprobe's `num/den` (or a plain number). `0/0` and garbage are `None`.
+pub(crate) fn parse_frame_rate(s: &str) -> Option<f64> {
+    let rate = match s.split_once('/') {
+        Some((n, d)) => {
+            let (n, d) = (n.trim().parse::<f64>().ok()?, d.trim().parse::<f64>().ok()?);
+            if d == 0.0 {
+                return None;
+            }
+            n / d
+        }
+        None => s.parse::<f64>().ok()?,
+    };
+    (rate.is_finite() && rate > 0.0).then_some(rate)
 }
 
 /// Probe the duration of a media file using ffprobe.
@@ -494,4 +629,160 @@ pub async fn repair_thumbnail_orientation(pool: &sqlx::SqlitePool, storage_root:
     )
     .execute(pool)
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gif_graph_never_upscales_and_caps_only_faster_sources() {
+        for fps in [
+            None,
+            Some(5.0),
+            Some(10.0),
+            Some(14.3),
+            Some(15.4),
+            Some(25.0),
+        ] {
+            let g = gif_thumbnail_filter(fps);
+            assert!(
+                g.starts_with(
+                    "scale='min(iw,512)':'min(ih,512)':force_original_aspect_ratio=decrease,"
+                ),
+                "{g}"
+            );
+            assert!(g.contains("palettegen") && g.contains("paletteuse"), "{g}");
+        }
+        // The live 14.3 fps GIF grew 2.4x under a blanket fps=15.
+        assert!(!gif_thumbnail_filter(Some(100.0 / 7.0)).contains("fps="));
+        assert!(!gif_thumbnail_filter(None).contains("fps="));
+        assert!(gif_thumbnail_filter(Some(25.0)).contains("fps=15,"));
+    }
+
+    #[test]
+    fn a_reencode_must_be_strictly_smaller_than_its_source() {
+        assert!(reencoded_gif_thumb_wins(99, 100));
+        assert!(!reencoded_gif_thumb_wins(100, 100));
+        assert!(!reencoded_gif_thumb_wins(47_289_429, 21_700_300));
+    }
+
+    #[test]
+    fn frame_rates_parse_like_ffprobe_prints_them() {
+        assert_eq!(parse_frame_rate("25/1"), Some(25.0));
+        assert!((parse_frame_rate("100/7").unwrap() - 14.2857).abs() < 1e-3);
+        assert_eq!(parse_frame_rate("12.5"), Some(12.5));
+        assert_eq!(parse_frame_rate("0/0"), None);
+        assert_eq!(parse_frame_rate("0/1"), None);
+        assert_eq!(parse_frame_rate(""), None);
+        assert_eq!(parse_frame_rate("N/A"), None);
+    }
+
+    /// A GIF made by ffmpeg's lavfi `testsrc2`, or `None` when ffmpeg is absent.
+    fn make_gif(name: &str, size: &str, rate: u32, secs: u32) -> Option<std::path::PathBuf> {
+        let path =
+            std::env::temp_dir().join(format!("sp_gifthumb_{}_{name}.gif", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let ok = std::process::Command::new("ffmpeg")
+            .args(["-y", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc2=duration={secs}:size={size}:rate={rate}"))
+            .args(["-loop", "0"])
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        (ok && std::fs::metadata(&path)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false))
+        .then_some(path)
+    }
+
+    fn frame_count(path: &Path) -> u64 {
+        let out = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-count_frames", "-select_streams", "v:0"])
+            .args(["-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+            .arg(path)
+            .output()
+            .expect("ffprobe");
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("frame count")
+    }
+
+    #[tokio::test]
+    async fn a_small_gif_thumbnail_is_never_upscaled_nor_bigger_than_its_source() {
+        let Some(src) = make_gif("small", "160x90", 10, 2) else {
+            eprintln!("ffmpeg unavailable — skipping");
+            return;
+        };
+        let out = src.with_extension("thumb.gif");
+        assert!(generate_thumbnail_file(&src, &out, "image/gif", None).await);
+
+        let dims = image::image_dimensions(&out).expect("thumbnail decodes");
+        let src_len = std::fs::metadata(&src).unwrap().len();
+        let out_len = std::fs::metadata(&out).unwrap().len();
+        let (src_frames, out_frames) = (frame_count(&src), frame_count(&out));
+        let same_bytes = std::fs::read(&src).unwrap() == std::fs::read(&out).unwrap();
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&out);
+
+        // Either a strictly smaller re-encode, or the source itself.
+        assert!(
+            out_len < src_len || same_bytes,
+            "{out_len} B vs {src_len} B, same={same_bytes}"
+        );
+        assert_eq!(dims, (160, 90), "the old graph upscaled this to 512x288");
+        assert!(
+            out_len <= src_len,
+            "thumbnail {out_len} B > source {src_len} B"
+        );
+        assert_eq!(
+            out_frames, src_frames,
+            "a 10 fps source must not gain frames"
+        );
+        assert!(out_frames > 1, "the thumbnail must still animate");
+    }
+
+    #[tokio::test]
+    async fn a_fast_gif_thumbnail_is_capped_at_15_fps() {
+        // Big enough that the downscaled re-encode beats the source, so the
+        // re-encode (and its cap) is what ships rather than the source copy.
+        let Some(src) = make_gif("fast", "1024x576", 30, 2) else {
+            eprintln!("ffmpeg unavailable — skipping");
+            return;
+        };
+        let out = src.with_extension("thumb.gif");
+        assert!(generate_thumbnail_file(&src, &out, "image/gif", None).await);
+        let (src_frames, out_frames) = (frame_count(&src), frame_count(&out));
+        let src_len = std::fs::metadata(&src).unwrap().len();
+        let out_len = std::fs::metadata(&out).unwrap().len();
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&out);
+
+        assert_eq!(src_frames, 60);
+        assert!(
+            out_len < src_len,
+            "precondition: the re-encode won ({out_len} vs {src_len})"
+        );
+        assert!(out_frames <= 31, "2 s at 15 fps, got {out_frames} frames");
+        assert!(out_frames > 1);
+    }
+
+    #[tokio::test]
+    async fn a_large_gif_thumbnail_fits_512() {
+        let Some(src) = make_gif("large", "1024x576", 5, 1) else {
+            eprintln!("ffmpeg unavailable — skipping");
+            return;
+        };
+        let out = src.with_extension("thumb.gif");
+        assert!(generate_thumbnail_file(&src, &out, "image/gif", None).await);
+        let dims = image::image_dimensions(&out).expect("thumbnail decodes");
+        let _ = std::fs::remove_file(&src);
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(dims, (512, 288));
+    }
 }
