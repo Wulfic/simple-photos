@@ -22,6 +22,8 @@ export type SecureGalleryItem = {
   added_at: string;
   /** The photo's date — what both secure feeds are ordered by, newest first (P2). */
   taken_at?: string | null;
+  /** The photo's name, for the Name sort (N9). Absent on an older server. */
+  filename?: string | null;
   gallery_id: string;
   gallery_name?: string | null;
   /**

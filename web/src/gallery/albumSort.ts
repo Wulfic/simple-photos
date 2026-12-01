@@ -39,14 +39,26 @@ const collator = new Intl.Collator(undefined, {
 });
 
 /**
+ * What the sort reads. A resolved album photo has these fields; a secure item
+ * maps onto them (`gallery/secureSort`), so both share one comparator.
+ */
+export interface AlbumSortKey {
+  /** Capture time in ms; missing/0 = oldest. */
+  takenAt?: number | null;
+  filename?: string | null;
+  /** Stable id for the tie-break. */
+  blobId: string;
+}
+
+/**
  * Total order over resolved album photos. Always breaks ties on `blobId` so the
  * result is deterministic — two photos sharing a capture time or filename never
  * swap places between renders, which is the stability `JustifiedGrid` needs to
  * keep the scroll position from jumping.
  */
 export function compareAlbumPhotos(
-  a: PhotoWithBurstCount,
-  b: PhotoWithBurstCount,
+  a: AlbumSortKey,
+  b: AlbumSortKey,
   sort: AlbumSort
 ): number {
   let cmp: number;

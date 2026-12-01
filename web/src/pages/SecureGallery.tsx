@@ -48,6 +48,9 @@ import {
   type SecureSmartAlbum,
 } from "../gallery/secureSmartAlbums";
 import type { SecureGalleryItem as SecureItem } from "../api/galleries";
+import { useAlbumSort } from "../hooks/useAlbumSort";
+import AlbumSortControl from "../components/AlbumSortControl";
+import { sortSecureItems } from "../gallery/secureSort";
 import { GallerySkeleton, AlbumGridSkeleton } from "../components/skeletons";
 import { ConfirmDialog } from "../components/ui";
 import { secureAlbumDeletePrompt } from "../gallery/albumRemoval";
@@ -113,6 +116,10 @@ export default function SecureGallery() {
   const [galleries, setGalleries] = useState<Gallery[]>([]);
   const [galleriesLoading, setGalleriesLoading] = useState(false);
   const [selectedGallery, setSelectedGallery] = useState<Gallery | null>(null);
+  // Date / Name sort (N9) — the regular albums' control, remembered per secure album.
+  const { sort, displaySort, selectField } = useAlbumSort(
+    selectedGallery ? `secure:${selectedGallery.id}` : undefined,
+  );
 
   // Gallery items state
   const [items, setItems] = useState<GalleryItem[]>([]);
@@ -586,12 +593,15 @@ export default function SecureGallery() {
     if (it.burst_id) secureBurstCounts.set(it.burst_id, (secureBurstCounts.get(it.burst_id) ?? 0) + 1);
   }
   const seenBursts = new Set<string>();
-  const displayItems = items.filter((it) => {
+  const collapsedItems = items.filter((it) => {
     if (!it.burst_id) return true;
     if (seenBursts.has(it.burst_id)) return false;
     seenBursts.add(it.burst_id);
     return true;
   });
+  // Sorted AFTER the collapse, so a burst sorts by its representative frame
+  // (#52's rule). The grid and the viewer's page order both read this.
+  const displayItems = sortSecureItems(collapsedItems, sort);
 
   // ── Password Gate ───────────────────────────────────────────────────────────
 
@@ -684,6 +694,9 @@ export default function SecureGallery() {
                 <span>🔒</span> {selectedGallery.name}
               </h2>
               <span className="text-fg-muted text-sm">{displayItems.length} items</span>
+              {displayItems.length > 1 && (
+                <AlbumSortControl sort={displaySort} onSelectField={selectField} />
+              )}
             </div>
             {!isBackupServer && !pushSelect.selectionMode && (
               <div className="flex gap-2">
