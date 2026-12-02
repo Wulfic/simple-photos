@@ -50,6 +50,8 @@ import com.simplephotos.data.remote.dto.toDomain
 import com.simplephotos.ui.screens.viewer.MAX_PANO_DECODE_PX
 import com.simplephotos.ui.screens.viewer.PanoramaOverlay
 import com.simplephotos.ui.screens.viewer.VideoControlsOverlay
+import com.simplephotos.ui.screens.viewer.VideoSurface
+import com.simplephotos.ui.screens.viewer.parseCropInfo
 import com.simplephotos.ui.screens.viewer.describeImageBytes
 import android.net.Uri
 import androidx.compose.ui.viewinterop.AndroidView
@@ -581,6 +583,7 @@ private fun SecureVideoPage(
     // Playback state carried across a source swap.
     var pendingResume by remember(item.blobId) { mutableStateOf<Pair<Long, Boolean>?>(null) }
 
+    val crop = remember(item.cropMetadata) { parseCropInfo(item.cropMetadata) }
     val ladder = remember(item.blobId, item.renditions) { item.renditions.toDomain() }
     val offerable = remember(ladder) { offerableRenditions(ladder) }
     val hasPicker = remember(ladder) { shouldOfferPicker(ladder) }
@@ -663,10 +666,19 @@ private fun SecureVideoPage(
                     }
                 }
 
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx -> android.view.TextureView(ctx) },
-                    update = { v -> activePlayer.setVideoTextureView(v) }
+                // The regular viewer's surface, not a bare TextureView: a bare
+                // one ignores the container rotation and stretches to fill, so a
+                // portrait phone video (landscape frames + rotate=90) played
+                // sideways and squashed (V3). Saved crop/rotate/brightness on
+                // the secure item apply here exactly as on a regular video.
+                VideoSurface(
+                    player = activePlayer,
+                    rotation = crop?.rotate ?: 0,
+                    brightness = crop?.brightness ?: 0f,
+                    crop = crop,
+                    photoWidth = item.width ?: 0,
+                    photoHeight = item.height ?: 0,
+                    editMode = false,
                 )
 
                 // Tap catcher toggles the controls (sits above the video,

@@ -1929,7 +1929,11 @@ N3f has its own undo (quarantine) — designed with it.
       all four places above. Regular photo → regular album picker; secured photo → secure album
       picker only (never offer a regular album for a secured photo — it would un-hide it). Reuse
       the existing add-to-album / secure-add paths, not a new endpoint.
-- [ ] **V3 secure video orientation:** videos in secure albums render wrong — portrait videos
+- [x] **V3 secure video orientation:** DONE (session 6) — Android root cause: `SecureVideoPage` drew a bare
+      TextureView (no `unappliedRotationDegrees`, stretched). Now both viewers call the shared
+      `viewer/VideoSurface.kt` (also applies the secure item's saved crop/rotate/brightness). Web secure
+      = the same `<video objectFit:contain>` as the regular viewer ⇒ no web change. Device check owed (S21+).
+      Original report: videos in secure albums render wrong — portrait videos
       show as landscape, and similar rotation/aspect cases. Compare the secure player's geometry
       source with the regular viewer's (rotation metadata / w-h transposition — see the #49 note
       "photos w/h TRANSPOSED vs ffprobe"). Both clients until proven Android-only.
@@ -1944,6 +1948,41 @@ N3f has its own undo (quarantine) — designed with it.
       must not. Treat as destructive-path work (guard-destructive; test that nothing un-backed-up
       is deleted).
 - Owner instruction (2026-12-02): **stop and report after each major item.**
+
+### §4h plan (session 6, 2026-12-02) — order and shape are mine
+**Finding that shapes everything:** web's secure viewer IS `pages/Viewer.tsx` in `secureGallery`
+mode — it already shares `useZoomPan`/`useSwipeNavigation`, `<video objectFit:contain>` (browser
+applies rotation) and the crop edit panel. Android's is a separate 850-line
+`securegallery/SecurePhotoViewer.kt` that shares none of the regular viewer's gesture, video
+geometry or edit code. So V3/V4/V5 are Android-first; web gets checked, not rewritten.
+**Architecture decision:** keep `SecurePhotoViewer` (it is keyed on `SecureGalleryItem` + the
+secure VM's decrypt path; folding it into `PhotoViewerScreen` means un-coupling that screen from
+`PhotoEntity`/Room — a rewrite, not a fix). Instead EXTRACT the regular viewer's pieces into shared
+composables/modifiers and call them from both viewers. No copies.
+
+Order (each one = build + tests + commit + stop):
+1. **V3** — extract `VideoPlayer.kt`'s surface block (frame size + `unappliedRotationDegrees` +
+   aspect letterbox + saved crop/rotate/brightness) into a shared `VideoSurface`; `SecureVideoPage`
+   uses it with the item's `cropMetadata`. Root cause (code): `SecureVideoPage` draws a bare
+   `fillMaxSize` TextureView ⇒ no aspect, no container rotation ⇒ a portrait phone video (stored
+   landscape + rotate=90) shows sideways/stretched. Test: pure geometry fn (rotation 90 ⇒ swapped,
+   aspect from frame) JVM-tested. Web: same `<video>` path as regular ⇒ note only.
+2. **V4** — extract the regular viewer's pinch/double-tap/pan layer (`PhotoPageContent` zoom state)
+   and the vertical swipe (up=info, down=close) into shared modifiers; both viewers use them.
+3. **V1+V2** — one menu pass, both clients, all four places. Android secure "new window" needs a
+   new whitelisted route `secure_gallery?album=&item=` that lands on the PasswordGate (unlock is
+   per-ViewModel ⇒ a new window always re-asks; `GalleryTokenHolder` is process-wide but never
+   checked by the gate). Add-to-album: regular → existing album picker; secured → secure album
+   picker (existing secure-add path) only.
+4. **V5** — Android secure viewer gets the shared `ViewerEditPanel`; Save = secure crop endpoint
+   (web already uses it); Save Copy → must land in Secure Gallery + the original's secure albums.
+   Server path for a secure copy to be checked before any code.
+5. **V6** — destructive. Read the cleanup code first; guard-destructive; test that an item the
+   server does not verifiably hold is never deleted.
+
+**NOT doing:** merging the two Android viewers; any server endpoint V1–V4 don't need; web rewrites
+where web already shares the regular path.
+
 - **Owner answers (2026-12-02, session 5 start):** V6 — a secured photo whose bytes the server
   holds counts as backed up ⇒ "free up space" DELETES the phone original too (also takes it out of
   the phone's own gallery). V5 — a secure edit behaves exactly like a regular edit, except any

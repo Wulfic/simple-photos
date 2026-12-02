@@ -65,6 +65,29 @@ internal data class CropInfo(
     val rotate: Int = 0
 )
 
+/**
+ * Parse a stored `crop_metadata` JSON (same shape on photos and secure items).
+ * Null for no metadata; a malformed value is logged and treated as none, so a
+ * bad row shows the unedited photo instead of breaking the page.
+ */
+internal fun parseCropInfo(cropMetadata: String?): CropInfo? {
+    if (cropMetadata.isNullOrEmpty()) return null
+    return try {
+        val json = JSONObject(cropMetadata)
+        CropInfo(
+            x = json.optDouble("x", 0.0).toFloat(),
+            y = json.optDouble("y", 0.0).toFloat(),
+            width = json.optDouble("width", 1.0).toFloat(),
+            height = json.optDouble("height", 1.0).toFloat(),
+            brightness = json.optDouble("brightness", 0.0).toFloat(),
+            rotate = json.optInt("rotate", 0)
+        )
+    } catch (e: org.json.JSONException) {
+        android.util.Log.w("PhotoViewer", "ignoring malformed crop_metadata: ${e.message}")
+        null
+    }
+}
+
 /** Result of [cropFit]: the graphicsLayer transform + the crop-rect clip insets
  *  (left/top/right/bottom, in container px) that confine the visible content to
  *  the crop rectangle. */
@@ -291,21 +314,7 @@ internal fun PhotoPageContent(
     }
 
     // Parse crop metadata for zoom/brightness/rotation display
-    val cropInfo = remember(photo.cropMetadata) {
-        photo.cropMetadata?.let {
-            try {
-                val json = JSONObject(it)
-                CropInfo(
-                    x = json.optDouble("x", 0.0).toFloat(),
-                    y = json.optDouble("y", 0.0).toFloat(),
-                    width = json.optDouble("width", 1.0).toFloat(),
-                    height = json.optDouble("height", 1.0).toFloat(),
-                    brightness = json.optDouble("brightness", 0.0).toFloat(),
-                    rotate = json.optInt("rotate", 0)
-                )
-            } catch (_: Exception) { null }
-        }
-    }
+    val cropInfo = remember(photo.cropMetadata) { parseCropInfo(photo.cropMetadata) }
 
     // Brightness color filter — use live edit value during edit mode, stored value otherwise
     val brightnessFilter = remember(cropInfo?.brightness, editMode, editBrightness) {
