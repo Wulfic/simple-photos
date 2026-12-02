@@ -428,8 +428,11 @@ impl AiConfig {
     /// default of 0.60 was far too strict and caused the same person to
     /// fragment into many singleton clusters when their pose, lighting,
     /// or expression varied (e.g. group photos, candid shots).
+    ///
+    /// N8 (TODO §4g): 0.46 with the size gate, cannot-link and merge pass of
+    /// `ai::face_clustering`, measured on the live library's 11,610 faces.
     fn default_face_similarity_threshold() -> f32 {
-        0.42
+        0.46
     }
     fn default_pet_similarity_threshold() -> f32 {
         0.70
@@ -461,7 +464,7 @@ impl Default for AiConfig {
             photos_per_minute: 60,
             face_confidence: 0.7,
             object_confidence: 0.5,
-            face_similarity_threshold: 0.42,
+            face_similarity_threshold: Self::default_face_similarity_threshold(),
             pet_similarity_threshold: 0.70,
             model_dir: "models".into(),
             quality: "high".into(),
