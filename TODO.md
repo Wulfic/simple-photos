@@ -1878,6 +1878,24 @@ N3f has its own undo (quarantine) — designed with it.
       - **Deploy step (next):** check box `config.toml` `[ai] face_similarity_threshold` (a pinned 0.42
         overrides the new default) → dry run on live → owner reads the summary → apply with its count.
 - [ ] **Deploy** (backup + rollback written first) → N8 dry run on live → apply → verify.
+      **Recon (2026-12-02 ~08:00Z, read-only):** box `cb5f613` clean, restarts 0, migr 48; `config.toml`
+      `[ai]` has only `enabled = true` (no pinned threshold; no env override exists) ⇒ 0.46 applies.
+      11,610 faces (0 unassigned), 5,185 people, 1 named, 1 user. Disk `/` 8.5 GB free.
+      **Plan:** `cb5f613` → `dev` HEAD via `deploy-fresh.ps1 -NoWipe -SkipAssets` (server + web + APK).
+      **Backup first** `/root/sp-deploy-backups/n8-<ts>/` = keyed `sqlcipher_export` DB (quick_check,
+      migr 48, face/people counts = live) + live APK + `web-dist.tgz` + SHA256SUMS; image tag
+      `rollback-cb5f613`.
+      **Blast radius:** schema 48→49 (3 additive tables). First background pass on the new binary
+      deletes the 273 ghost people (0 faces; ids + labels logged) — nothing else moves until the repair is
+      applied. Writes after the backup timestamp are lost by a DB rollback.
+      **Rollback — code only** (049 additive, `set_ignore_missing` ⇒ the old binary runs on a 049 DB):
+      `docker tag simple-photos-server:rollback-cb5f613 simple-photos-server:latest` · `git reset --hard
+      cb5f613` · restore `web/dist` from the tgz + the APK · `docker compose up -d --force-recreate`.
+      ⚠ the old binary's pass re-clusters from scratch ⇒ it would undo a repair; undo the repair first.
+      **Rollback — data:** `docker compose down` · move `data/db/simple-photos.db*` aside into the backup
+      dir · copy the backup DB in · code rollback above.
+      **Verify:** HEAD, image Created ≈ now, health, restarts 0, migr 49, 3 recluster tables, faces
+      11,610 still assigned, people = 5,185 − ghosts, served APK sha = local, ERROR census, "ghost" log line.
 
 ### NOT doing (and why)
 - No new face models (SCRFD/ArcFace are the right ones; measured).
@@ -1910,6 +1928,10 @@ N3f has its own undo (quarantine) — designed with it.
       must not. Treat as destructive-path work (guard-destructive; test that nothing un-backed-up
       is deleted).
 - Owner instruction (2026-12-02): **stop and report after each major item.**
+- **Owner answers (2026-12-02, session 5 start):** V6 — a secured photo whose bytes the server
+  holds counts as backed up ⇒ "free up space" DELETES the phone original too (also takes it out of
+  the phone's own gallery). V5 — a secure edit behaves exactly like a regular edit, except any
+  saved copy lands in the Secure Gallery + the original's secure albums, never the regular library.
 
 ## 5. Verification debt carried from the old todo.md (still open)
 **Owed on the S21+ (shipped + deployed; only the device check is left):** N1 (verified 11-26),
