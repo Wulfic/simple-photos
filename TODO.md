@@ -1857,6 +1857,19 @@ N3f has its own undo (quarantine) — designed with it.
 - No face-quality UI (hide/ignore person) this session.
 - No Compose BOM / navigation bump.
 
+## 4h. Owner requests (2026-12-02) — queued after N8 + deploy
+- [ ] **V1 viewer ⋮ "Open in new window":** the photo viewer's three-dot menu gets "Open in new
+      window", opening THIS photo's viewer in a second window. Must appear in the main gallery,
+      regular albums, the Secure Gallery and secure albums. Android already has the plumbing
+      (`ui/navigation/NewWindow.kt` `openInNewWindow(context, route)`, window cap, #21) — wire the
+      viewer route into it; a secure viewer window must not open without the secure unlock. Web
+      viewer: same item if the web viewer has a ⋮ menu (check; web multi-window = #21 BroadcastChannel).
+- [ ] **V2 viewer ⋮ "Add to album":** the same menu gets "Add to album" for the photo on screen, in
+      all four places above. Regular photo → regular album picker; secured photo → secure album
+      picker only (never offer a regular album for a secured photo — it would un-hide it). Reuse
+      the existing add-to-album / secure-add paths, not a new endpoint.
+- Owner instruction (2026-12-02): **stop and report after each major item.**
+
 ## 5. Verification debt carried from the old todo.md (still open)
 **Owed on the S21+ (shipped + deployed; only the device check is left):** N1 (verified 11-26),
 N3 scroll/covers/GIFs (both clients), N5 toggle off ⇒ no secure prompt, N6 fast-scroller thumb,
