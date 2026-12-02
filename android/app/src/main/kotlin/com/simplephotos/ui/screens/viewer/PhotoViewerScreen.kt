@@ -18,8 +18,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -43,8 +41,6 @@ import com.simplephotos.ui.theme.Violet
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -710,89 +706,27 @@ fun PhotoViewerScreen(
         }
     }
 
-    // Vertical swipe threshold for gestures (dp → px converted at composition time)
-    val verticalSwipeThreshold = 100f
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(editMode, liveVerticalDragActive, showInfoPanel, photoZoomed) {
-                // Detect vertical swipes: up → info panel, down → close viewer
-                // Only at the top level so it doesn't conflict with zoom panning.
-                //
-                // Disabled in edit mode AND while a live view that consumes the
-                // VERTICAL axis is active — the 360° sphere (GLSurfaceView) and
-                // tall/vertical flat panos need the vertical drag to look up/down,
-                // and since this gesture reads on the Initial (tunneling) pass and
-                // consumes vertical-dominant drags it would otherwise steal them
-                // and dismiss instead of panning. A WIDE flat pano pans
-                // horizontally, so it stays dismissable (its own pan handler only
-                // consumes the horizontal axis). See android-pano-pending #3.
-                //
-                // ALSO disabled while the info/edit panel is open: it reads on the
-                // Initial (tunneling) pass, so otherwise it swallows the panel's own
-                // vertical scroll drags (the long Edit Metadata form could not be
-                // scrolled). The panel has its own ✕ to close. See
-                // android-scroll-in-capped-column-2026-06-21.
-                // ALSO disabled while the active photo is zoomed in: the per-page
-                // handler owns single-finger pans then, and reading them here on
-                // the Initial pass would steal the pan and dismiss/open-info. (#9)
-                if (editMode || liveVerticalDragActive || showInfoPanel || photoZoomed) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    var totalY = 0f
-                    var totalX = 0f
-                    var consumed = false
-                    var verticalLocked = false
-                    while (true) {
-                        // Read on Initial pass so we see drags BEFORE the
-                        // HorizontalPager child consumes them. Once we've
-                        // confirmed a vertical-dominant swipe we consume the
-                        // changes so the pager doesn't also flip pages.
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull() ?: break
-                        if (!change.pressed) {
-                            // Finger lifted — evaluate the swipe
-                            if (!consumed && kotlin.math.abs(totalY) > verticalSwipeThreshold &&
-                                kotlin.math.abs(totalY) > kotlin.math.abs(totalX) * 1.5f
-                            ) {
-                                if (totalY < 0) {
-                                    showInfoPanel = true
-                                } else {
-                                    if (showInfoPanel) {
-                                        showInfoPanel = false
-                                    } else {
-                                        onBack()
-                                    }
-                                }
-                            }
-                            break
-                        }
-                        if (event.changes.count { it.pressed } == 1) {
-                            val dy = change.positionChange().y
-                            val dx = change.positionChange().x
-                            totalY += dy
-                            totalX += dx
-                            // Lock to vertical once clearly dominant + past
-                            // a small initial threshold so casual horizontal
-                            // pager swipes still work.
-                            if (!verticalLocked &&
-                                kotlin.math.abs(totalY) > 24f &&
-                                kotlin.math.abs(totalY) > kotlin.math.abs(totalX) * 1.5f
-                            ) {
-                                verticalLocked = true
-                            }
-                            if (verticalLocked) {
-                                // Consume so HorizontalPager ignores this drag.
-                                change.consume()
-                            }
-                        } else {
-                            consumed = true // multi-touch — don't interpret as swipe
-                        }
-                    }
-                }
-            }
+            // Swipe up → info panel, swipe down → close (shared with the secure
+            // viewer, V4 — see ViewerGestures.kt). Off whenever the content owns
+            // vertical drags:
+            //  - edit mode;
+            //  - a live view that consumes the VERTICAL axis — the 360° sphere and
+            //    tall/vertical flat panos look up/down with it. A WIDE flat pano
+            //    pans horizontally, so it stays dismissable. android-pano-pending #3;
+            //  - the info/edit panel is open — the detector reads on the Initial
+            //    pass and would swallow the panel's own scroll (the long Edit
+            //    Metadata form could not be scrolled). The panel has its own ✕.
+            //    android-scroll-in-capped-column-2026-06-21;
+            //  - the active photo is zoomed in — its pan would close the viewer. (#9)
+            .viewerVerticalSwipe(
+                enabled = !(editMode || liveVerticalDragActive || showInfoPanel || photoZoomed),
+                onSwipeUp = { showInfoPanel = true },
+                onSwipeDown = onBack,
+            )
     ) {
         val cropPadding by androidx.compose.animation.core.animateDpAsState(
             targetValue = if (editMode && editTab == "crop") 32.dp else 0.dp

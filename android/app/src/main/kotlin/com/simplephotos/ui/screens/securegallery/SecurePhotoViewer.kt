@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -52,6 +53,10 @@ import com.simplephotos.ui.screens.viewer.PanoramaOverlay
 import com.simplephotos.ui.screens.viewer.VideoControlsOverlay
 import com.simplephotos.ui.screens.viewer.VideoSurface
 import com.simplephotos.ui.screens.viewer.parseCropInfo
+import com.simplephotos.ui.screens.viewer.rememberViewerZoomState
+import com.simplephotos.ui.screens.viewer.viewerVerticalSwipe
+import com.simplephotos.ui.screens.viewer.viewerZoomGestures
+import com.simplephotos.ui.screens.viewer.viewerZoomTransform
 import com.simplephotos.ui.screens.viewer.describeImageBytes
 import android.net.Uri
 import androidx.compose.ui.viewinterop.AndroidView
@@ -94,7 +99,19 @@ internal fun SecurePhotoViewer(
     // from stealing the horizontal drag (otherwise panning flips pages). Reset
     // whenever the page changes so a swipe away always re-enables paging.
     var panoLive by remember { mutableStateOf(false) }
-    LaunchedEffect(pagerState.currentPage) { panoLive = false }
+    // True only when that live view also consumes the VERTICAL axis (360° sphere,
+    // tall pano) — the swipe commands step aside then. A wide pano pans
+    // horizontally and stays dismissable, as in the regular viewer.
+    var panoLiveVertical by remember { mutableStateOf(false) }
+    // The active page is zoomed in: its single-finger pan must not read as a
+    // swipe command (V4, #9). Reported by the active page only.
+    var pageZoomed by remember { mutableStateOf(false) }
+    // Single tap on a photo hides / shows the chrome, as in the regular viewer.
+    var showChrome by remember { mutableStateOf(true) }
+    LaunchedEffect(pagerState.currentPage) {
+        panoLive = false
+        panoLiveVertical = false
+    }
 
     // Immersive full-screen parity with the regular viewer
     // (PhotoViewerScreen): hide the system bars so the video controls (and the
@@ -215,6 +232,13 @@ internal fun SecurePhotoViewer(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            // The regular viewer's swipe commands (V4, shared ViewerGestures.kt):
+            // up → Info, down → back. Off while the page owns vertical drags.
+            .viewerVerticalSwipe(
+                enabled = !(panoLiveVertical || pageZoomed || showInfo),
+                onSwipeUp = { if (items.isNotEmpty()) showInfo = true },
+                onSwipeDown = onBack,
+            )
     ) {
         HorizontalPager(
             state = pagerState,
@@ -224,87 +248,98 @@ internal fun SecurePhotoViewer(
             SecureMediaPage(
                 item = effectiveItem(items[page]),
                 viewModel = viewModel,
-                onPanoLiveModeChange = { live ->
-                    if (pagerState.currentPage == page) panoLive = live
-                }
+                isActivePage = pagerState.currentPage == page,
+                onPanoLiveModeChange = { live, usesVertical ->
+                    if (pagerState.currentPage == page) {
+                        panoLive = live
+                        panoLiveVertical = live && usesVertical
+                    }
+                },
+                // Only the active page drives the gate, so an adjacent page
+                // resetting its zoom can't clobber it. (#9)
+                onZoomChange = { z -> if (pagerState.currentPage == page) pageZoomed = z },
+                onTap = { showChrome = !showChrome },
             )
         }
 
-        // Back button overlay
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier
-                .statusBarsPadding()
-                .padding(8.dp)
-                .align(Alignment.TopStart)
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                tint = Color.White
-            )
-        }
-
-        // Overflow (⋮) menu — Info + Download (read-only parity with the
-        // regular/web viewers, #31) plus Remove when the album is editable.
-        if (items.isNotEmpty()) {
-            Box(
+        // Chrome (back, ⋮) — hidden / shown by a single tap on a photo.
+        if (showChrome) {
+            // Back button overlay
+            IconButton(
+                onClick = onBack,
                 modifier = Modifier
                     .statusBarsPadding()
                     .padding(8.dp)
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopStart)
             ) {
-                IconButton(onClick = { overflowOpen = true }) {
-                    Icon(
-                        Icons.Default.MoreVert,
-                        contentDescription = "More options",
-                        tint = Color.White
-                    )
-                }
-                MaterialTheme(
-                    shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White
+                )
+            }
+
+            // Overflow (⋮) menu — Info + Download (read-only parity with the
+            // regular/web viewers, #31) plus Remove when the album is editable.
+            if (items.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(8.dp)
+                        .align(Alignment.TopEnd)
                 ) {
-                    DropdownMenu(
-                        expanded = overflowOpen,
-                        onDismissRequest = { overflowOpen = false }
+                    IconButton(onClick = { overflowOpen = true }) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "More options",
+                            tint = Color.White
+                        )
+                    }
+                    MaterialTheme(
+                        shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp))
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Info") },
-                            onClick = { overflowOpen = false; showInfo = true },
-                            leadingIcon = {
-                                Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Download") },
-                            onClick = {
-                                overflowOpen = false
-                                items.getOrNull(pagerState.currentPage)?.let { downloadCurrent(effectiveItem(it)) }
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                        )
-                        if (onRemove != null) {
+                        DropdownMenu(
+                            expanded = overflowOpen,
+                            onDismissRequest = { overflowOpen = false }
+                        ) {
                             DropdownMenuItem(
-                                text = { Text("Remove from secure album", color = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    overflowOpen = false
-                                    // Raises the shared confirmation in
-                                    // GalleryDetailView — see the note where this
-                                    // viewer's own dialog used to be.
-                                    items.getOrNull(pagerState.currentPage)
-                                        ?.let { onRemove.invoke(it) }
-                                },
+                                text = { Text("Info") },
+                                onClick = { overflowOpen = false; showInfo = true },
                                 leadingIcon = {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
                                 }
                             )
+                            DropdownMenuItem(
+                                text = { Text("Download") },
+                                onClick = {
+                                    overflowOpen = false
+                                    items.getOrNull(pagerState.currentPage)?.let { downloadCurrent(effectiveItem(it)) }
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                            )
+                            if (onRemove != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Remove from secure album", color = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        // Raises the shared confirmation in
+                                        // GalleryDetailView — see the note where this
+                                        // viewer's own dialog used to be.
+                                        items.getOrNull(pagerState.currentPage)
+                                            ?.let { onRemove.invoke(it) }
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -313,7 +348,7 @@ internal fun SecurePhotoViewer(
 
         // Burst filmstrip — step through the frames of the current burst.
         val curCover = items.getOrNull(pagerState.currentPage)
-        if (curCover != null && !panoLive) {
+        if (curCover != null && !panoLive && showChrome) {
             val frames = framesFor(curCover)
             if (frames.size > 1) {
                 SecureBurstStrip(
@@ -447,7 +482,10 @@ private fun SecureBurstThumb(
 private fun SecureMediaPage(
     item: SecureGalleryItem,
     viewModel: SecureGalleryViewModel,
-    onPanoLiveModeChange: (Boolean) -> Unit,
+    isActivePage: Boolean,
+    onPanoLiveModeChange: (live: Boolean, usesVerticalDrag: Boolean) -> Unit,
+    onZoomChange: (Boolean) -> Unit,
+    onTap: () -> Unit,
 ) {
     val sub = item.photoSubtype
     val isVideo = item.mediaType == "video"
@@ -488,7 +526,18 @@ private fun SecureMediaPage(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    // Pinch / double-tap zoom and tap-for-chrome: the regular viewer's gesture
+    // layer, shared (V4). Videos keep their own tap-for-controls, as in the
+    // regular viewer, which doesn't zoom video either.
+    val zoom = rememberViewerZoomState(isActivePage, onZoomChange)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .viewerZoomGestures(zoom, onTap = onTap),
+        contentAlignment = Alignment.Center,
+    ) {
         when {
             loading -> CircularProgressIndicator(color = Color.White)
             failed || decrypted == null -> Text("Failed to decrypt", color = Color.White)
@@ -502,7 +551,7 @@ private fun SecureMediaPage(
                         allowHardware = !isPano,
                     ),
                     contentDescription = "Secure photo",
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().viewerZoomTransform(zoom),
                     contentScale = ContentScale.Fit,
                     onState = { state ->
                         if (state is AsyncImagePainter.State.Error) {
@@ -531,7 +580,7 @@ private fun SecureMediaPage(
                         intrinsicHeight = (item.height ?: 0).toFloat(),
                         is360 = sub == "equirectangular",
                         contentDescription = "Secure panorama",
-                        onLiveModeChange = { live, _ -> onPanoLiveModeChange(live) },
+                        onLiveModeChange = onPanoLiveModeChange,
                     )
                 } else if (isMotion) {
                     SecureMotionOverlay(jpegBytes = decrypted!!, blobKey = item.blobId)

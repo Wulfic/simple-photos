@@ -8,9 +8,6 @@ package com.simplephotos.ui.screens.viewer
 import android.net.Uri
 import android.util.Log
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -18,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -28,7 +24,6 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Density
@@ -330,120 +325,15 @@ internal fun PhotoPageContent(
     // Rotation — use live edit value during edit mode, stored value otherwise
     val rotationDegrees = if (editMode) editRotation.toFloat() else (cropInfo?.rotate ?: 0).toFloat()
 
-    // ── Zoom state (double-tap / pinch-to-zoom) ──────────────────────
-    var zoomScale by remember { mutableStateOf(1f) }
-    var zoomOffsetX by remember { mutableStateOf(0f) }
-    var zoomOffsetY by remember { mutableStateOf(0f) }
-
-    // Report zoom state up to the screen (which gates swipe-to-dismiss) and
-    // reset zoom when this page scrolls off-screen so a page never comes back
-    // still zoomed in. Keyed on the boolean so it only re-fires on toggle, not
-    // on every pinch increment. (#9)
-    val isZoomed = zoomScale > 1f
-    LaunchedEffect(isActivePage, isZoomed) {
-        if (!isActivePage && isZoomed) {
-            zoomScale = 1f
-            zoomOffsetX = 0f
-            zoomOffsetY = 0f
-        }
-        onZoomChange(isActivePage && isZoomed)
-    }
+    // ── Zoom (double-tap / pinch) — the shared viewer gesture layer (V4) ──
+    val zoom = rememberViewerZoomState(isActivePage, onZoomChange)
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .clipToBounds()
-            .pointerInput(Unit) {
-                // Custom gesture handler: only consume horizontal pans when
-                // zoomed in, so that HorizontalPager can still swipe pages
-                // at zoom 1×. Pinch-to-zoom (multi-touch) always works.
-                // NOTE: key must be Unit (not zoomScale) — using zoomScale
-                // as key restarts the coroutine on every scale change,
-                // killing the pinch gesture mid-flight.
-                awaitEachGesture {
-                    val firstDown = awaitFirstDown(requireUnconsumed = false)
-                    // Track whether a second pointer arrives (pinch gesture)
-                    var isMultiTouch = false
-                    var prevCentroid = firstDown.position
-                    var initialDist = 0f
-                    // Single-finger pan (while zoomed) must NOT consume events
-                    // until movement exceeds touch slop — otherwise a stationary
-                    // double-tap is swallowed (the sibling detectTapGestures sees
-                    // the consumed move as a cancel) and you can't zoom back out.
-                    // (#2)
-                    var panTriggered = false
-                    var panAccum = Offset.Zero
-                    val touchSlop = viewConfiguration.touchSlop
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.filter { it.pressed }
-                        if (pressed.isEmpty()) break
-
-                        if (pressed.size >= 2) {
-                            isMultiTouch = true
-                            val c1 = pressed[0].position
-                            val c2 = pressed[1].position
-                            val dist = (c1 - c2).getDistance()
-                            if (initialDist == 0f) {
-                                initialDist = dist
-                                prevCentroid = Offset((c1.x + c2.x) / 2f, (c1.y + c2.y) / 2f)
-                            }
-                            val centroid = Offset((c1.x + c2.x) / 2f, (c1.y + c2.y) / 2f)
-                            val zoomFactor = if (initialDist > 0f) dist / initialDist else 1f
-                            val pan = centroid - prevCentroid
-
-                            val newScale = (zoomScale * zoomFactor).coerceIn(1f, 5f)
-                            if (newScale > 1f) {
-                                zoomOffsetX += pan.x
-                                zoomOffsetY += pan.y
-                            } else {
-                                zoomOffsetX = 0f
-                                zoomOffsetY = 0f
-                            }
-                            zoomScale = newScale
-                            initialDist = dist
-                            prevCentroid = centroid
-                            event.changes.forEach { it.consume() }
-                        } else if (zoomScale > 1f) {
-                            // Single finger pan while zoomed in. Defer consuming
-                            // until past touch slop so a tap/double-tap (which
-                            // barely moves) flows to the tap detector. (#2)
-                            val current = pressed[0].position
-                            val pan = current - prevCentroid
-                            prevCentroid = current
-                            if (!panTriggered) {
-                                panAccum += pan
-                                if (panAccum.getDistance() > touchSlop) panTriggered = true
-                            }
-                            if (panTriggered) {
-                                zoomOffsetX += pan.x
-                                zoomOffsetY += pan.y
-                                event.changes.forEach { it.consume() }
-                            }
-                        } else {
-                            // Single finger at zoom 1× — DON'T consume, let
-                            // HorizontalPager handle horizontal swiping
-                            prevCentroid = pressed[0].position
-                        }
-                    }
-                }
-            }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onToggleControls() },
-                    onDoubleTap = {
-                        if (zoomScale > 1f) {
-                            zoomScale = 1f
-                            zoomOffsetX = 0f
-                            zoomOffsetY = 0f
-                        } else {
-                            zoomScale = 2f
-                        }
-                    }
-                )
-            },
+            .viewerZoomGestures(zoom, onTap = onToggleControls),
         contentAlignment = Alignment.Center
     ) {
         // Compute crop zoom modifier — disabled in edit mode so overlay aligns correctly
@@ -538,18 +428,8 @@ internal fun PhotoPageContent(
             }
         } else Modifier
 
-        // Zoom modifier — applied on top of crop transform
-        val zoomModifier = if (zoomScale > 1f) {
-            Modifier.graphicsLayer {
-                scaleX = zoomScale
-                scaleY = zoomScale
-                translationX = zoomOffsetX
-                translationY = zoomOffsetY
-            }
-        } else Modifier
-
         // Combined: crop first, then edit rotation, then zoom
-        val combinedModifier = cropModifier.then(editRotationModifier).then(zoomModifier)
+        val combinedModifier = cropModifier.then(editRotationModifier).viewerZoomTransform(zoom)
 
         when {
             // Loading encrypted content

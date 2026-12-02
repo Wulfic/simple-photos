@@ -1937,8 +1937,13 @@ N3f has its own undo (quarantine) — designed with it.
       show as landscape, and similar rotation/aspect cases. Compare the secure player's geometry
       source with the regular viewer's (rotation metadata / w-h transposition — see the #49 note
       "photos w/h TRANSPOSED vs ffprobe"). Both clients until proven Android-only.
-- [ ] **V4 secure viewer gestures:** the secure viewer has no pinch/double-tap zoom and none of the
-      regular viewer's swipe commands. Reuse the regular viewer's gesture layer, not a copy.
+- [x] **V4 secure viewer gestures:** DONE (session 7) — the regular viewer's inline zoom layer and
+      vertical swipe moved into shared `viewer/ViewerGestures.kt`; both Android viewers call it. Secure
+      viewer now: pinch / double-tap zoom + zoomed pan on photos, tap hides/shows chrome, swipe up =
+      Info, swipe down = back (off while zoomed / 360° live / Info open). Web secure already shared
+      `useZoomPan`/`useSwipeNavigation` ⇒ no web change. 11 Robolectric tests (mutation-checked).
+      Device check owed (S21+). Original: the secure viewer has no pinch/double-tap zoom and none of
+      the regular viewer's swipe commands. Reuse the regular viewer's gesture layer, not a copy.
 - [ ] **V5 secure viewer edit options:** the secure viewer has no edit options. An edited secure
       photo must stay secure (its saved copy/edit must never land in the regular library).
 - [ ] **V6 Android photo cleanup ignores secure items:** the phone's "free up space / cleanup"
@@ -1969,6 +1974,15 @@ Order (each one = build + tests + commit + stop):
    aspect from frame) JVM-tested. Web: same `<video>` path as regular ⇒ note only.
 2. **V4** — extract the regular viewer's pinch/double-tap/pan layer (`PhotoPageContent` zoom state)
    and the vertical swipe (up=info, down=close) into shared modifiers; both viewers use them.
+   Shape (session 7): new `viewer/ViewerGestures.kt` = `ViewerZoomState` + `rememberViewerZoomState
+   (isActivePage, onZoomChange)` (owns the off-page reset + zoom report) + `Modifier.viewerZoomGestures
+   (state, onTap)` + `Modifier.viewerZoomTransform(state)` + `Modifier.viewerVerticalSwipe(enabled,
+   onSwipeUp, onSwipeDown)`; swipe classification as a pure fn. Regular viewer: behaviour-identical
+   move (threshold stays 100 px, 1.5× dominance, 24 px lock, touch-slop pan). Secure viewer: zoom on
+   image pages (not video — the regular viewer doesn't zoom video either), tap toggles chrome,
+   swipe up = its Info dialog, swipe down = back; swipe gated off while zoomed or a pano is live.
+   Tests: Robolectric compose on the shared modifiers (double-tap 1×↔2×, pinch clamp, swipe up/down,
+   horizontal & disabled & short swipes do nothing). Undo = `git revert`; nothing destructive.
 3. **V1+V2** — one menu pass, both clients, all four places. Android secure "new window" needs a
    new whitelisted route `secure_gallery?album=&item=` that lands on the PasswordGate (unlock is
    per-ViewModel ⇒ a new window always re-asks; `GalleryTokenHolder` is process-wide but never
