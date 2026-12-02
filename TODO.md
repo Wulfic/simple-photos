@@ -1877,7 +1877,7 @@ N3f has its own undo (quarantine) — designed with it.
         Caveat: its 10 strangers don't fool the old algorithm either; the merge-bug RED is in unit tests.
       - **Deploy step (next):** check box `config.toml` `[ai] face_similarity_threshold` (a pinned 0.42
         overrides the new default) → dry run on live → owner reads the summary → apply with its count.
-- [ ] **Deploy** (backup + rollback written first) → N8 dry run on live → apply → verify.
+- [x] **Deploy** (backup + rollback written first) → N8 dry run on live → apply → verify.
       **Recon (2026-12-02 ~08:00Z, read-only):** box `cb5f613` clean, restarts 0, migr 48; `config.toml`
       `[ai]` has only `enabled = true` (no pinned threshold; no env override exists) ⇒ 0.46 applies.
       11,610 faces (0 unassigned), 5,185 people, 1 named, 1 user. Disk `/` 8.5 GB free.
@@ -1906,8 +1906,12 @@ N3f has its own undo (quarantine) — designed with it.
       **Live DRY RUN (08:06Z, keep_named):** faces 11,610 · **changed 1,928** · people listed (≥ 2 photos)
       970 → 968 · largest 1,554 → **445** (= evaluator's chosen variant) · new people 520 · person rows
       removed 279 (273 ghosts + 6 emptied) · named: Veronica (id 137) 250 → 250 untouched · names lost 0.
-      **Waiting on owner** to apply: `recluster_api.ps1 -Mode apply -ExpectChanged 1928` (409 if anything
-      moved since). Undo = `-Mode undo -BatchId <returned id>`; DB backup above is the second net.
+      **APPLIED 2026-12-02 08:05:40Z** (owner OK) batch `ebb56da8-0566-41be-9f63-01489b932448`: moved
+      1,928, removed 279 — identical to the dry run. Verified (keyed copy): 11,610 faces, 0 unassigned,
+      0 dangling, 5,426 person rows (= 5,185 + 520 − 279), 0 ghosts, largest 445, Veronica 137 = 250,
+      photo_count consistent on every row, undo log = 1,928 faces + 5,185 old people; `GET /ai/faces`
+      lists 968. No ERROR lines. **Undo:** `POST /api/ai/faces/recluster/undo {"batch_id":"ebb56da8-…"}`.
+      **Owed (owner):** look at People — the old 1,554-face mix is gone; spot-check a few big people.
 
 ### NOT doing (and why)
 - No new face models (SCRFD/ArcFace are the right ones; measured).
