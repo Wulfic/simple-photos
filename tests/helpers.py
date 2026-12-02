@@ -551,6 +551,13 @@ class APIClient:
         r.raise_for_status()
         return r.json()
 
+    def ai_list_photo_faces(self, photo_id: str) -> list:
+        """Every face detected on one photo, with its person (cluster) id —
+        independent of the People list's >= 2-photo rule."""
+        r = self.get(f"/api/ai/photos/{photo_id}/faces")
+        r.raise_for_status()
+        return r.json()
+
     def ai_rename_face_cluster(self, cluster_id: int, name: str) -> requests.Response:
         return self.put(f"/api/ai/faces/{cluster_id}/name", json_data={"name": name})
 

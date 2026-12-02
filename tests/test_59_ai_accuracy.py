@@ -285,63 +285,48 @@ class TestAiAccuracy:
         status = wait_for_ai_processing(ai_client, total, timeout=360)
         print(f"  AI processing complete: {status}")
 
+    @staticmethod
+    def _portrait_faces(ai_client, timeout=90):
+        """photo_id -> its detected faces, once every detected face has a person.
+
+        Reads each photo's own faces (GET /ai/photos/{id}/faces). The People
+        list is the wrong probe: it shows only people seen in >= 2 photos, and
+        ten different people photographed once each are, correctly, ten
+        one-photo people (N8). Clustering runs on its own throttle after the
+        detection pass, hence the wait for person ids.
+        """
+        face_ids = getattr(TestAiAccuracy, "_face_photo_ids", [])
+        deadline = time.time() + timeout
+        while True:
+            faces = {pid: ai_client.ai_list_photo_faces(pid) for pid in face_ids}
+            unplaced = [f for fs in faces.values() for f in fs if f.get("cluster_id") is None]
+            if not unplaced or time.time() > deadline:
+                return faces
+            time.sleep(3)
+
     def test_face_detection_accuracy(self, ai_client, ai_server):
         """Verify SCRFD detects faces in all face portrait photos."""
-        clusters = ai_client.ai_list_face_clusters()
-        print(f"\n  Face clusters found: {len(clusters)}")
-        for c in clusters:
-            print(f"    Cluster {c.get('id')}: {c.get('photo_count', '?')} photos, "
-                  f"name={c.get('name', 'unnamed')}")
-
-        # For each face photo, check if at least one face was detected
-        # by checking if the photo appears in any cluster
-        all_cluster_photo_ids = set()
-        for cluster in clusters:
-            try:
-                photos = ai_client.ai_list_cluster_photos(cluster["id"])
-                for p in photos:
-                    pid = p.get("photo_id") or p.get("id")
-                    if pid:
-                        all_cluster_photo_ids.add(pid)
-            except Exception as e:
-                print(f"    Warning: could not list photos for cluster {cluster['id']}: {e}")
-
         face_ids = getattr(TestAiAccuracy, "_face_photo_ids", [])
+        faces = self._portrait_faces(ai_client)
         detected = 0
         missed = []
         for i, photo_id in enumerate(face_ids):
-            if photo_id in all_cluster_photo_ids:
+            if faces.get(photo_id):
                 detected += 1
-                print(f"    ✓ {FACE_PHOTOS[i]}: face detected")
+                print(f"    ✓ {FACE_PHOTOS[i]}: {len(faces[photo_id])} face(s)")
             else:
                 missed.append(FACE_PHOTOS[i])
                 print(f"    ✗ {FACE_PHOTOS[i]}: NO face detected")
 
         accuracy = detected / len(face_ids) if face_ids else 0
-        print(f"\n  Face detection accuracy: {detected}/{len(face_ids)} "
-              f"= {accuracy:.1%}")
+        print(f"\n  Face detection accuracy: {detected}/{len(face_ids)} = {accuracy:.1%}")
 
-        if missed:
-            print(f"  Missed faces: {missed}")
-
-        # Also verify distinctness: 10 different people should ideally
-        # produce multiple clusters (not all lumped into one)
-        if len(clusters) >= 2:
-            print(f"  ✓ Clustering produced {len(clusters)} distinct clusters "
-                  f"(good separation)")
-        elif len(clusters) == 1:
-            print(f"  ⚠ Only 1 cluster — all faces grouped together")
-
-        # Dump server logs on failure for debugging
         if accuracy < TARGET_ACCURACY:
-            with open(ai_server["log_path"]) as f:
+            with open(ai_server["log_path"], encoding="utf-8", errors="replace") as f:
                 logs = f.read()
-            # Print only AI-related log lines
             ai_lines = [l for l in logs.split("\n")
-                       if "ai" in l.lower() or "face" in l.lower()
-                       or "scrfd" in l.lower() or "mobilenet" in l.lower()
-                       or "model" in l.lower()]
-            print(f"\n  === AI-related server logs ({len(ai_lines)} lines) ===")
+                        if "face" in l.lower() or "scrfd" in l.lower() or "model" in l.lower()]
+            print(f"\n  === Face server logs ({len(ai_lines)} lines) ===")
             for line in ai_lines[-50:]:
                 print(f"    {line}")
 
@@ -403,7 +388,7 @@ class TestAiAccuracy:
 
         # Dump server logs on failure for debugging
         if accuracy < TARGET_ACCURACY:
-            with open(ai_server["log_path"]) as f:
+            with open(ai_server["log_path"], encoding="utf-8", errors="replace") as f:
                 logs = f.read()
             ai_lines = [l for l in logs.split("\n")
                        if "object" in l.lower() or "mobilenet" in l.lower()
@@ -418,23 +403,64 @@ class TestAiAccuracy:
         )
 
     def test_face_embeddings_distinct(self, ai_client):
-        """Verify face embeddings for different people are distinguishable."""
-        clusters = ai_client.ai_list_face_clusters()
-        # With 10 different people, we should get at least 5 clusters
-        # (some might be grouped if they look similar, but not all in one)
-        print(f"\n  Total face clusters: {len(clusters)}")
+        """Ten different people must not be lumped together (N8 merge bug).
 
-        # At minimum, we want at least 3 clusters from 10 different people
-        if len(clusters) >= 5:
-            print(f"  ✓ Good cluster separation: {len(clusters)} clusters for 10 faces")
-        elif len(clusters) >= 3:
-            print(f"  ⚠ Moderate cluster separation: {len(clusters)} clusters for 10 faces")
-        else:
-            print(f"  ✗ Poor cluster separation: only {len(clusters)} clusters for 10 faces")
+        Each portrait's most confident face must have a person, and the ten
+        portraits must land in at least 8 different people (a look-alike pair
+        or two is tolerated; the old chaining put strangers together).
+        """
+        faces = self._portrait_faces(ai_client)
+        people = []
+        for pid, fs in faces.items():
+            if not fs:
+                continue
+            best = max(fs, key=lambda f: f.get("confidence", 0))
+            assert best.get("cluster_id") is not None, f"face on {pid} never got a person"
+            people.append(best["cluster_id"])
+        distinct = len(set(people))
+        print(f"\n  {len(people)} portraits -> {distinct} people: {sorted(people)}")
+        assert len(people) >= 8, f"only {len(people)} portraits had a face"
+        assert distinct >= 8, f"{len(people)} different people collapsed into {distinct}"
+        assert max(people.count(p) for p in set(people)) <= 2, (
+            f"three or more strangers share one person: {sorted(people)}"
+        )
 
-        # This is informational — we don't fail on clustering quality
-        # since identity separation depends heavily on face similarity threshold
-        assert len(clusters) >= 1, "Expected at least 1 face cluster"
+    def test_people_repair_dry_run_apply_undo(self, ai_client):
+        """POST /ai/faces/recluster (N8c): dry run by default, apply only with
+        the dry run's count, undo by batch id."""
+        before = {pid: [f.get("cluster_id") for f in fs]
+                  for pid, fs in self._portrait_faces(ai_client).items()}
+
+        r = ai_client.post("/api/ai/faces/recluster", json_data={})
+        assert r.status_code == 200, r.text
+        plan = r.json()
+        assert plan["dry_run"] is True and plan["batch_id"] is None
+        s = plan["summary"]
+        assert s["faces"] >= 10 and s["keep_named"] is True
+        changed = s["changed"]
+
+        r = ai_client.post("/api/ai/faces/recluster", json_data={"dry_run": False})
+        assert r.status_code == 400, f"apply without a count must refuse: {r.status_code}"
+        r = ai_client.post("/api/ai/faces/recluster",
+                           json_data={"dry_run": False, "expect_changed": changed + 1})
+        assert r.status_code == 409, f"apply with a wrong count must refuse: {r.status_code}"
+
+        r = ai_client.post("/api/ai/faces/recluster",
+                           json_data={"dry_run": False, "expect_changed": changed})
+        assert r.status_code == 200, r.text
+        batch = r.json()["batch_id"]
+        assert batch
+
+        r = ai_client.post("/api/ai/faces/recluster/undo",
+                           json_data={"batch_id": batch, "dry_run": False})
+        assert r.status_code == 200, r.text
+        assert r.json()["restored"] == changed
+        after = {pid: [f.get("cluster_id") for f in fs]
+                 for pid, fs in self._portrait_faces(ai_client).items()}
+        assert after == before, "undo did not restore every face's person"
+        r = ai_client.post("/api/ai/faces/recluster/undo",
+                           json_data={"batch_id": batch, "dry_run": False})
+        assert r.status_code == 404, "a batch must not undo twice"
 
     def test_summary(self, ai_client):
         """Print a final summary of all AI capabilities."""

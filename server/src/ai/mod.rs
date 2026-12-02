@@ -19,6 +19,7 @@ pub mod models;
 pub mod object;
 pub mod people;
 pub mod processor;
+pub mod recluster;
 pub mod session;
 pub mod tagging;
 pub mod video_frame;

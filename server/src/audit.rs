@@ -128,6 +128,8 @@ pub enum AuditEvent {
     PhotoCropSet,
     /// Batch photo-date repair applied or undone (TODO §4b P1b)
     PhotoDateRepair,
+    /// People repair (face re-cluster) applied or undone (TODO §4g N8c)
+    FaceRecluster,
 
     // ── Tags ─────────────────────────────────────────────────────────
     /// Tag added to a photo
@@ -255,6 +257,7 @@ impl AuditEvent {
             AuditEvent::PhotoFavorite => "photo_favorite",
             AuditEvent::PhotoCropSet => "photo_crop_set",
             AuditEvent::PhotoDateRepair => "photo_date_repair",
+            AuditEvent::FaceRecluster => "face_recluster",
             // Tags
             AuditEvent::TagAdd => "tag_add",
             AuditEvent::TagRemove => "tag_remove",

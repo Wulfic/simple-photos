@@ -1846,10 +1846,37 @@ N3f has its own undo (quarantine) — designed with it.
       the same cannot-link (recovers splits). Plain cannot-link (any shared photo) rejected:
       duplicates/collages made split pairs 55–98. Threshold 0.5 rejected: −10% coverage for no
       conflict gain once cannot-link is on.
-- [ ] **N8b server:** clustering algorithm change (unit tests on synthetic embeddings: chain
+- [x] **N8b server:** `78ffef2` clustering algorithm change (unit tests on synthetic embeddings: chain
       through low-quality faces must not merge; same-person split halves must join).
-- [ ] **N8c server:** stable incremental assignment + ghost cleanup + manual corrections kept;
+- [x] **N8c server:** `78ffef2` (c1) + c2 commit after it. stable incremental assignment + ghost cleanup + manual corrections kept;
       admin dry-run/apply full re-cluster (dry-run default, confirm count, backup first).
+      **Plan (2026-12-02):** one pure `ai/face_clustering.rs::cluster_people` serves both modes —
+      a face's current `cluster_id` is its **anchor**; anchored faces never move and two anchored
+      people never merge (so the incremental pass = same algorithm with anchors; the repair = no
+      anchors). Pets keep `clustering::cluster_faces` (not N8).
+      - **c1 (commit with N8b):** `run_clustering` loads every face (+ photo, px from
+        `MAX(bbox_w·width, bbox_h·height)` like the evaluator; unknown size = 0 ⇒ never links),
+        runs in `spawn_blocking`, then ONE `begin_write` tx: new person rows, assign ONLY
+        `cluster_id IS NULL` faces, recount touched people, delete ghosts (0 faces; ids + labels
+        logged). Tags only for newly placed faces (was: every face every pass). Config default
+        0.42 → 0.46 (box `config.toml` must be checked at deploy for a pinned value).
+        Test (DB): a pass never moves an assigned face, never merges two people, removes ghosts.
+      - **c2:** migration 049 undo log (pattern of 043). `POST /api/ai/faces/recluster` (admin,
+        own library): dry-run by default → counts (faces moving, people before/after, named
+        people kept/split, ghosts). Apply needs `expect_changed` == a fresh dry-run's count (else
+        409) and writes every old `cluster_id` + old person rows to the log under one batch id.
+        `keep_named` option: named people become anchors (left exactly as they are).
+        `POST /api/ai/faces/recluster/undo {batch_id}` restores. Label carry-over without anchors:
+        each new group adopts at most one old id — greedy by (named first, most shared faces) — so
+        unchanged people keep id, name and URL. Tests: dry-run writes nothing; stale/absent count
+        refuses; apply → undo restores exactly; documented reverse of 049 runs.
+      - Recovery for the live apply: verified DB backup (deploy procedure) AND the in-DB undo.
+      - **Done 2026-12-02:** unit 750 (11 algorithm, 4 pass, 9 repair); E2E test_50/59/60/67/78 108 pass /
+        5 skip. test_59 was RED at HEAD for a test reason (it found faces through the People list, which
+        hides one-photo people) — now reads `/ai/photos/{id}/faces`; + E2E for the repair endpoint.
+        Caveat: its 10 strangers don't fool the old algorithm either; the merge-bug RED is in unit tests.
+      - **Deploy step (next):** check box `config.toml` `[ai] face_similarity_threshold` (a pinned 0.42
+        overrides the new default) → dry run on live → owner reads the summary → apply with its count.
 - [ ] **Deploy** (backup + rollback written first) → N8 dry run on live → apply → verify.
 
 ### NOT doing (and why)
@@ -1868,6 +1895,20 @@ N3f has its own undo (quarantine) — designed with it.
       all four places above. Regular photo → regular album picker; secured photo → secure album
       picker only (never offer a regular album for a secured photo — it would un-hide it). Reuse
       the existing add-to-album / secure-add paths, not a new endpoint.
+- [ ] **V3 secure video orientation:** videos in secure albums render wrong — portrait videos
+      show as landscape, and similar rotation/aspect cases. Compare the secure player's geometry
+      source with the regular viewer's (rotation metadata / w-h transposition — see the #49 note
+      "photos w/h TRANSPOSED vs ffprobe"). Both clients until proven Android-only.
+- [ ] **V4 secure viewer gestures:** the secure viewer has no pinch/double-tap zoom and none of the
+      regular viewer's swipe commands. Reuse the regular viewer's gesture layer, not a copy.
+- [ ] **V5 secure viewer edit options:** the secure viewer has no edit options. An edited secure
+      photo must stay secure (its saved copy/edit must never land in the regular library).
+- [ ] **V6 Android photo cleanup ignores secure items:** the phone's "free up space / cleanup"
+      button doesn't account for items moved into secure albums (owner report). Decide the right
+      behaviour from the code first: a secured item whose bytes are verified on the server is
+      safely backed up — find whether cleanup skips it, double-counts it, or deletes something it
+      must not. Treat as destructive-path work (guard-destructive; test that nothing un-backed-up
+      is deleted).
 - Owner instruction (2026-12-02): **stop and report after each major item.**
 
 ## 5. Verification debt carried from the old todo.md (still open)

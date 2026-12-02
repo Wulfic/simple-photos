@@ -903,6 +903,12 @@ fn ai_routes() -> Router<AppState> {
             get(crate::ai::handlers::list_photo_faces),
         )
         .route("/ai/faces/assign", post(crate::ai::handlers::assign_face))
+        // People repair (N8c): admin, dry run by default, undoable.
+        .route("/ai/faces/recluster", post(crate::ai::recluster::recluster))
+        .route(
+            "/ai/faces/recluster/undo",
+            post(crate::ai::recluster::recluster_undo),
+        )
         .route(
             "/ai/faces/{cluster_id}/photos",
             get(crate::ai::handlers::list_cluster_photos),
