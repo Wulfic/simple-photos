@@ -1896,6 +1896,18 @@ N3f has its own undo (quarantine) — designed with it.
       dir · copy the backup DB in · code rollback above.
       **Verify:** HEAD, image Created ≈ now, health, restarts 0, migr 49, 3 recluster tables, faces
       11,610 still assigned, people = 5,185 − ghosts, served APK sha = local, ERROR census, "ghost" log line.
+      **DEPLOYED 2026-12-02 08:03Z** box `fa7dabe`. Backup `/root/sp-deploy-backups/n8-20261202-075830`
+      (quick_check ok, migr 48, 11,610 faces / 5,185 people = live) + image `rollback-cb5f613`.
+      Verified: HEAD clean, started 08:03:47Z, restarts 0, health 200, recluster unauth 401, migr 49,
+      3 recluster tables, 11,610 faces 0 unassigned, served APK `29998eb5…` = local build.
+      Ghosts still 273: the incremental pass only runs after the AI processes a NEW photo (by design) —
+      they go on the next upload, or with the repair. ERROR census: 2× `[LADDER] probe source: no
+      decodable video stream` (boot backfill; the #46/#49 corrupt-bitstream videos, not N8).
+      **Live DRY RUN (08:06Z, keep_named):** faces 11,610 · **changed 1,928** · people listed (≥ 2 photos)
+      970 → 968 · largest 1,554 → **445** (= evaluator's chosen variant) · new people 520 · person rows
+      removed 279 (273 ghosts + 6 emptied) · named: Veronica (id 137) 250 → 250 untouched · names lost 0.
+      **Waiting on owner** to apply: `recluster_api.ps1 -Mode apply -ExpectChanged 1928` (409 if anything
+      moved since). Undo = `-Mode undo -BatchId <returned id>`; DB backup above is the second net.
 
 ### NOT doing (and why)
 - No new face models (SCRFD/ArcFace are the right ones; measured).
