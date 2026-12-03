@@ -26,6 +26,8 @@ backup `/root/sp-deploy-backups/s15-o4-20261203-130537/` — procedure in §1 O4
     false positives).
 - **Order** (one section = one O item; stop + report after each):
   O10 (secure leak) → O7 (secure 401) → O4 → O1 → O9 → O8 → O5 → O6 → O2 → O3.
+  **O11** (slow video loading, added 12-03 mid-O1) — owner: **right after O1**; slow on Android AND
+  web, Secure Gallery AND regular library. New order: O1 → O11 → O9 → O8 → O5 → O6 → O2 → O3.
 
 ## 1. Owner report (2026-12-03) — not yet investigated or triaged
 Recorded as reported. Root causes unknown; each needs a measurement before a plan. Check prior notes
@@ -33,6 +35,43 @@ first (C1 GIF detection #14, G grid GIFs, #48/#48b face centering, C1(d) pet bbo
 clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save Copy).
 - [ ] **O1 GIF detection misses some GIFs.** Not all GIFs are detected as GIFs. Find which ones (by
       source/client) and why the magic-byte sniff + backfill skips them.
+  - **Measured 12-03 (live snapshot 12:00Z; every `photo`-typed row's bytes read — file-backed from
+    disk, blob-only by decrypting the first bytes on the box; Secure Gallery included, its 25,634
+    items are `moved` rows of `photos`):** of the rows tagged `photo`,
+    **≈807 are animated WebP** (717 phone uploads + 84 Takeout files + 4 named `.jpg` + 2 blob-only)
+    and **5 are real GIFs named `.jpeg`** (phone uploads, `koxh9545xdgc1.jpeg` …). 0 APNG. All 2,744
+    `.gif` files are tagged right.
+    Why missed: (1) every classifier is GIF-only — animated WebP is an animated image to the owner
+    but `media_type` is from MIME (`image/webp` ⇒ photo); (2) **register-encrypted trusts the
+    client MIME** and the phone takes it from MediaStore (extension-based) — the #14 backfill only
+    reads `file_path`, and phone rows have `file_path=''` (3,857 rows it never saw).
+    Also found: neither client's delta sync updates `media_type`/`mime_type` on a row it already
+    holds (web `syncReconcile` update branch, Android `syncFromServerEncrypted` existing branch) ⇒ a
+    server re-tag would never reach a cached row.
+  - **Decision:** `media_type = 'gif'` means **animated image** (the GIF album, badge and grid
+    autoplay all key on it); an animated WebP gets `gif` but KEEPS `mime_type = image/webp`.
+    Anything that needs GIF *bytes* keys on `mime_type = 'image/gif'` (server render/save-copy
+    already do; GIF-thumb regen, trash blob_type and both clients' edit rules must).
+  - **Plan (3 commits):**
+    1. Server: `media::animated_override(media_type, header)` (GIF ⇒ `image/gif`+gif; animated WebP
+       ⇒ gif, mime kept), header reads 16 → 32 B, used by every ingest path; **register-encrypted
+       sniffs the uploaded blob** (`chunked::decrypt_head` — first v2 frame / small v1 envelope)
+       when the client says `photo`; failures log and keep the client's type. Admin backfill
+       `POST /api/admin/maintenance/animated-retag` (dry run default, `apply` + `confirm_count`,
+       migration 050 `media_retag_log` with old values ⇒ `/undo {run_id}`). GIF-thumb regen limited
+       to `mime_type='image/gif'`; trash restore blob_type from MIME.
+    2. Web: delta update adopts server `mediaType`/`mimeType`; edit rules use
+       `editMediaType(mediaType, mime)` (animated WebP edits like a still, as today).
+    3. Android: same two (DAO `updateMediaType`; `editMediaType` in the viewer).
+  - **Tests:** server — animated/still WebP + GIF headers; register-encrypted with a `.jpeg` GIF
+    and an animated WebP blob ⇒ `gif` (RED on HEAD); backfill dry run writes nothing, apply needs
+    the matching count, undo restores old values, empty candidate set is a no-op. Web/Android —
+    a delta record with a changed media type updates the cached row (RED on HEAD); edit rule maps
+    webp-gif → photo.
+  - **Deploy:** with O11 (owner 12-03: fix both, then deploy). Then dry-run → apply the backfill
+    (expect ≈812), verify counts, record run id + undo.
+  - **NOT doing:** animated editing of WebP (edits flatten as they do today); APNG (0 in library);
+    sniffing on the phone before upload (the server sniff covers every client); MP4 "GIFs".
 - [ ] **O2 People: one person split into many clusters**, especially across ages (child vs adult
       photos of the same person). Clustering quality, not a display bug. N8 (archive §4g) is the
       baseline: threshold 0.46, cannot-link, repair batch `ebb56da8…`. **Owner 12-03: still
@@ -216,6 +255,44 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O9 Save Copy lands in the wrong place.** The copy must appear wherever it was made: saved
       from inside an album ⇒ also in that album. And it must sort directly next to the original in
       scroll order, so the two appear side by side.
+- [ ] **O11 Video loading is extremely slow** (owner 12-03). LAN and disks are fast, so serving
+      media over the LAN should be quick. Measure before planning: time-to-first-frame per client
+      (web/Android) and per path (regular vs Secure Gallery, original vs #49 ladder rung), server
+      time split (blob read, v2 chunk decrypt, Range handling, transcode-on-demand), and whether
+      the player waits for the whole blob instead of streaming Ranges. Prior notes: #49 video ladder,
+      B6 media cache headers, chunked blob v2 (`decrypt_chunked_range_from_file`).
+  - **Measured 12-03 (CT132):** the server side is NOT the bottleneck. Storage is a CIFS mount of the
+    NAS: 0.8–1.4 GB/s sequential, an 8 MiB read mid-file of a 3.7 GB blob in 7 ms; AES-256-GCM
+    3.9 GB/s/core; the blob Range route seeks + streams. The time goes to **how clients fetch**:
+    (1) **Web — every video, regular AND Secure Gallery, and every #49 rung — is downloaded whole,
+    decrypted whole in JS, then played** (`useViewerMedia.loadEncryptedMedia`, `useVideoRendition`):
+    first frame waits for the entire file; 45 s watchdog kills big ones. 787 videos, avg 108 MB,
+    max 4.6 GB.
+    (2) **Android Secure Gallery downloads the whole video to a temp file** before playing
+    (`SecureVideoPage` → `secure_play_*`); the regular viewer streams `spblob://` frames.
+    (3) Android regular streams one 4 MiB frame per blocking request, no read-ahead, one-frame
+    cache (a moov-at-end MP4 re-fetches frame 0 after reading the tail).
+    (4) **#49 rung blob rows are wrong:** written with `encrypt_file_chunked` (v2 bytes) but recorded
+    `blob_format = 1` and `size_bytes` = PLAINTEXT length (all 132; e.g. 270,117,369 vs 270,119,642
+    on disk). The blob route takes the length from the row ⇒ a full download is cut short by the
+    frame overhead and a Range probe reports the wrong total ⇒ the last frame is unreadable.
+    (5) No client logs a video load at all (0 rows in `client_logs`) — no timings to look at.
+    Also: 30 originals > 32 MiB are real v1 envelopes (no Range on them anywhere) — follow-up.
+  - **Plan (4 commits):**
+    1. Server: rung rows record `blob_format = 2` and the ENCRYPTED size; a gated one-time repair
+       sets both for existing rung blobs from the file on disk (logs each before/after).
+    2. Web: video/audio play by **streaming** `/api/photos/:id/file?token=` (+ gallery token,
+       `&rendition=<short_edge>` for a rung) — the server decrypts only the requested ranges.
+       Whole-blob path stays for local-only rows. A 401 mid-play refreshes the token and resumes.
+    3. Android: Secure Gallery videos stream through `MediaBlobDataSource` like the regular viewer;
+       `ChunkedRandomReader` keeps 3 frames and prefetches the next one; time-to-ready logged
+       (client log) for every video open.
+  - **Tests:** server — rung writer records v2 + encrypted size; repair fixes a mislabelled row, is
+    idempotent, leaves real v1 alone. Web — a server-backed video gets a streaming URL (token,
+    gallery token, rendition), a local-only one keeps the blob path. Android — reader serves a
+    frame re-read from cache without a fetch; prefetch fetches frame n+1 once.
+  - **NOT doing:** re-encrypting the 30 big v1 originals to v2 (separate guarded job, next);
+    transcoding; changing ExoPlayer buffer sizes without a measurement.
 
 ## 2. Open engineering items (carried)
 - [ ] **N2 Server stops answering until restarted** (browser spins then times out; process alive).
