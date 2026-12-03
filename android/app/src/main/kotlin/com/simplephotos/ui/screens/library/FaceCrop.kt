@@ -69,49 +69,84 @@ internal fun facePosition(c: Float, z: Float): Float =
     if (z >= 1f) 0.5f else ((c - z / 2f) / (1f - z)).coerceIn(0f, 1f)
 
 /**
- * Map a normalised face box to the image window that frames it.
+ * Map a normalised face box to the image window that frames it inside a
+ * **square** tile. Twin of web's `faceCropRect` in `thumbnailCss.ts`.
  *
- * The box is normalised against the whole photo and server thumbnails are
- * aspect-preserving downscales, so the fractions carry over unchanged — which
- * is what lets this work without knowing the image's aspect ratio.
+ * The box is normalised against the whole photo, and every thumbnail (server,
+ * Android, web) is an aspect-preserving, EXIF-oriented downscale, so the
+ * fractions carry over to the drawn image unchanged.
  *
- * The window is the box scaled about its own centre by a single factor `k`, so
- * a face that is square in *pixels* produces a square window. Drawing that into
- * a square tile is therefore distortion-free even though [FaceCropRect.zx] and
- * [FaceCropRect.zy] differ — they differ by exactly the photo's aspect ratio,
- * which is the thing that cancels.
+ * [imageAspect] is the drawn image's intrinsic width / height. It is required:
+ * a square tile shows a pixel-SQUARE window undistorted and nothing else, and a
+ * normalised box says nothing about pixels. #48's version scaled the box by one
+ * factor per axis and called that square — true only for a box that is square
+ * in pixels. O4 measured live face boxes at 0.77 w/h on average (85 % narrower
+ * than 0.85), so every People tile drew stretched ~1.3× wide. The tile reads
+ * the aspect off the loaded image, the only source guaranteed to match it.
  *
- * Returns null for a missing or degenerate box; the caller draws a plain crop.
+ * Window side (in units of the image height) = the face's longer pixel side
+ * divided by [targetFraction], clamped to [short side × [minVisibleFraction],
+ * short side]: never larger than the photo, never magnifying a plain cover crop
+ * more than 1 / [minVisibleFraction]. Centred on the face; slid back inside the
+ * image where the face sits near an edge ([facePosition] clamps).
+ *
+ * Returns null for a missing or degenerate box or aspect; the caller draws a
+ * plain crop.
  */
 fun faceCropRect(
     box: TileFaceBox?,
+    imageAspect: Float,
     targetFraction: Float = FACE_TARGET_FRACTION,
     minVisibleFraction: Float = 1f / FACE_MAX_ZOOM,
 ): FaceCropRect? {
     if (box == null) return null
     if (!box.x.isFinite() || !box.y.isFinite() || !box.w.isFinite() || !box.h.isFinite()) return null
     if (box.w <= 0f || box.h <= 0f) return null
+    if (!imageAspect.isFinite() || imageAspect <= 0f) return null
 
     // A bbox larger than the photo is server garbage; clamp before it poisons
     // the ratios below.
     val bw = minOf(1f, box.w)
     val bh = minOf(1f, box.h)
-    val m = maxOf(bw, bh)
 
-    // `k` expands the box about its centre; the face then occupies 1/k of the
-    // tile on both axes, so the target fraction is just k = 1/f — capped at 1/m
-    // (any larger and the window runs off the photo) and floored at
-    // minVisible/m (any smaller and we upscale a thumbnail into mush).
-    // k >= 1 falls out of this: both bounds and the target are >= 1.
-    val k = minOf(
-        1f / m,
-        maxOf(minVisibleFraction / m, 1f / maxOf(targetFraction, 0.0001f)),
+    // Pixel geometry in units of the image height: the image is A × 1.
+    val a = imageAspect
+    val shortSide = minOf(a, 1f)
+    val faceSide = maxOf(bw * a, bh)
+    val side = minOf(
+        shortSide,
+        maxOf(shortSide * minVisibleFraction, faceSide / maxOf(targetFraction, 0.0001f)),
     )
 
-    val zx = minOf(1f, bw * k)
-    val zy = minOf(1f, bh * k)
+    val zx = side / a
+    val zy = side
     val cx = (box.x + bw / 2f).coerceIn(0f, 1f)
     val cy = (box.y + bh / 2f).coerceIn(0f, 1f)
 
     return FaceCropRect(zx = zx, zy = zy, px = facePosition(cx, zx), py = facePosition(cy, zy))
+}
+
+/**
+ * Width / height from an image's intrinsic size, or null while it has none
+ * (Compose reports an unknown size as NaN, a vector as its viewport).
+ */
+fun intrinsicAspect(width: Float, height: Float): Float? =
+    if (width.isFinite() && height.isFinite() && width > 0f && height > 0f) width / height else null
+
+/** What a face tile draws — the twin of web's `faceFramedImgStyle`. */
+sealed interface TileFraming {
+    /** No box: the whole photo, centre-cropped. */
+    object Plain : TileFraming
+
+    /** Box known, image size not yet: draw nothing rather than a crop that jumps. */
+    object Waiting : TileFraming
+
+    data class Framed(val rect: FaceCropRect) : TileFraming
+}
+
+/** Pure, so the tile's one decision is JVM-testable. A degenerate box ⇒ [TileFraming.Plain]. */
+fun tileFraming(box: TileFaceBox?, imageAspect: Float?): TileFraming = when {
+    box == null -> TileFraming.Plain
+    imageAspect == null -> TileFraming.Waiting
+    else -> faceCropRect(box, imageAspect)?.let { TileFraming.Framed(it) } ?: TileFraming.Plain
 }

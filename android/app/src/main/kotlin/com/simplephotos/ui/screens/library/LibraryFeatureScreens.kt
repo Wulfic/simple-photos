@@ -188,9 +188,13 @@ private fun ClusterTile(
             ) {
                 if (!thumbUrl.isNullOrEmpty()) {
                     // Frame the detected face when the server sent a bbox —
-                    // otherwise show the whole (cover-cropped) photo.
-                    val rect = faceCropRect(faceBox)
-                    val cropModifier = if (rect != null) {
+                    // otherwise show the whole (cover-cropped) photo. Framing
+                    // needs the drawn image's aspect (O4: a box is not square in
+                    // pixels), read from the loaded painter, keyed on the URL so a
+                    // recycled tile never frames with the previous image's shape.
+                    var aspect by remember(thumbUrl) { mutableStateOf<Float?>(null) }
+                    val framing = tileFraming(faceBox, aspect)
+                    val cropModifier = when (framing) {
                         // Reproduces the web CSS exactly: FillBounds makes the
                         // image the tile's size, then this scales it up about
                         // the top-left and slides the chosen window into view.
@@ -198,22 +202,35 @@ private fun ClusterTile(
                         // plain offset — with a centred origin the scale would
                         // move the window too, which is the class of mistake
                         // that produced #48 in the first place.
-                        Modifier.graphicsLayer {
+                        is TileFraming.Framed -> Modifier.graphicsLayer {
+                            val rect = framing.rect
                             transformOrigin = TransformOrigin(0f, 0f)
                             scaleX = 1f / rect.zx
                             scaleY = 1f / rect.zy
                             translationX = rect.px * (1f - 1f / rect.zx) * size.width
                             translationY = rect.py * (1f - 1f / rect.zy) * size.height
                         }
-                    } else Modifier
+                        TileFraming.Waiting -> Modifier.graphicsLayer { alpha = 0f }
+                        TileFraming.Plain -> Modifier
+                    }
                     AsyncImage(
                         model = rememberThumbnailRequest(data = thumbUrl),
                         contentDescription = label,
-                        // FillBounds, not Crop: the bbox is normalised against
-                        // the whole photo, so a centre-crop would apply it in a
-                        // coordinate space it does not belong to. Aspect is
-                        // preserved by zx/zy differing, not by the scaler.
-                        contentScale = if (rect != null) ContentScale.FillBounds else ContentScale.Crop,
+                        // FillBounds, not Crop, when framing: the bbox is
+                        // normalised against the whole photo, so a centre-crop
+                        // would apply it in a coordinate space it does not
+                        // belong to. faceCropRect's window is pixel-square, so
+                        // FillBounds + the per-axis scale draws it undistorted.
+                        contentScale = if (framing is TileFraming.Plain) ContentScale.Crop else ContentScale.FillBounds,
+                        onSuccess = { state ->
+                            val s = state.painter.intrinsicSize
+                            // No usable size ⇒ NaN, which tileFraming turns into a
+                            // plain crop: a loaded tile must never stay invisible.
+                            aspect = intrinsicAspect(s.width, s.height) ?: Float.NaN
+                        },
+                        onError = { state ->
+                            Log.w("ClusterTile", "Thumbnail failed for $label: ${state.result.throwable.message}")
+                        },
                         modifier = Modifier.fillMaxSize().then(cropModifier),
                     )
                 } else {
