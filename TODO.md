@@ -2162,15 +2162,75 @@ privately; tests slice on `"
 `LifecycleComposeGuardTest` walk the whole tree, not one file. Per-file test counts identical before/after
 (79 across the 12 files), suite 588/588.
 
+### (c) Box-side verification — DONE 2026-12-03 07:43Z (read-only: docker logs, `mode=ro` keyed attach)
+Box `fa7dabe`, migr 49, image 12-02 08:03Z, 0 restarts, health 200. Phone APK = the 12-01 build.
+**Closed by evidence:**
+- **N7** — 0 "<section> list failed" ever; 0 server `Database error`. (People list loaded 12-02 11:09.)
+- **N11** — last "Could not run backup as foreground service" 12-01 06:39Z (pre-fix APK). Since the
+  fix: 0 refusals, 0 "Backup pass stopped", 165 worker passes. The `ignoringBatteryOptimizations`
+  field has never been logged because no refusal happened — so the "Allow" tap is unproven but moot.
+- **P2** — 104 secured 1970 rows → **0**. One non-secured 1970 row left (`c3ae6772…`, 0×0, size 0,
+  created 11-24): the automatic repair lists it every pass and reports `notOnPhone=1`. Harmless;
+  nothing on the phone can date it. Left alone (deleting it is the owner's call, not a fix).
+- **B2** — calibration readout: image **2.06 MB/s**, video **0.81 MB/s** measured on CT132 and
+  restored at boot (seeds retired). 5,720 skipped paths, 0 at the 3-strike cap.
+- **B4** — 661 rendition rows: 177 rungs produced, 460 not-needed, 45 source rows, 24 retired by
+  the attempt cap. `rungs=0` in every sweep ⇒ the rung backfill has drained.
+- **N2** — watchdog heartbeat every 10 min, async/blocking ping 0.0 ms, RSS ~1.6 GB, no stall.
+- Library: 17,569 photos, all encrypted, 0 parked. Quarantine 1,015 blobs / 4.46 GB still awaits
+  the owner (N3g).
+
+**Found (new — live, deployed code):**
+1. **Android crash: People detail grid.** 2 × `IllegalArgumentException: Key "<photo id>" was
+   already used` in a LazyGrid while flinging, 12-02 11:08:49Z and 11:09:26Z. Mechanism, measured:
+   `GET /ai/faces/{id}/photos` returns one row **per detection**; Android maps to `photoId` and keys
+   `items(photoIds, key = { it })` (`LibraryFeatureScreens.kt` `PhotoIdsGridScaffold`). Both crash
+   ids have 2 and 3 detections in one cluster. Live: **365 (photo, person) pairs over 102 people**
+   — every one of those People pages can crash. Pets/objects: 0 today (same code shape). Web is
+   immune: `PeopleView.tsx` dedups with `new Set`.
+2. **Secured photos listed in People / Pets / Things drill-downs.** `list_cluster_photos`,
+   `list_pet_cluster_photos`, `list_object_photos` have no `ELIGIBLE_PREDICATE` (every geo list
+   has it; the cluster *representative* has it). Both crash ids are in the Secure Gallery.
+   No pixels leak — `serve_thumbnail` 404s without the gallery token — so Android draws **blank
+   tiles** for them, and the list reveals that a secured photo exists. Web drops them (its mirror
+   has no secured rows).
+3. **Codec backfill never drains.** 2 videos (`20260609_015118.MP4`, `20260417_222427.mp4`) fail
+   `probe source: no decodable video stream` in `phase="backfill"` every hourly sweep — 48 ERROR
+   lines/day, forever. The rung phase retires a file after 3 attempts; the backfill phase doesn't.
+   Cheap (0.1 s) but it's the re-thrash shape and it pollutes the ERROR census.
+4. **WARN flood.** "face cluster has no thumbnail-resolvable representative" — 8,480 WARN in one hour
+   (one per fully-secured cluster per `/ai/faces` call). 9,328 of the 9,378 WARN/ERROR lines since
+   boot. Buries real warnings.
+5. Watch only: one `OutOfMemoryError` 12-01 09:53Z in `downloadAndDecryptBlobToFile` — a 37 MB
+   **v1 monolithic** blob decrypted in one allocation (v2 chunked streams). Not repeated. No action.
+
+### (d) Fixes for (c) 1–4 — PLAN (mine; one commit each, in order; not started)
+- **d1 Android** — `gridPhotoIds` dedups `serverIds` (first occurrence wins, order kept). Pure fn ⇒
+  JVM test with a duplicated id; fails on revert. Covers People/Pets/Memories/Trips/Search grids.
+  Client must survive any server list, so this lands even with d2.
+- **d2 Server** — the three AI drill-downs join `photos p` and apply `ELIGIBLE_PREDICATE`. Response
+  shape unchanged (detection rows; bbox per detection). Test: a secured photo's detection is absent
+  from all three; an eligible one is present.
+- **d3 Server** — codec-backfill failure is charged like a rung failure (read `rung_queue`'s
+  backfill candidate query first; reuse the existing attempt/verdict columns, no new migration if
+  avoidable). Test: 3 failures ⇒ no longer a candidate.
+- **d4 Server** — the representative WARN becomes one summary line per request (count + first ids),
+  per-cluster detail at `debug`.
+- **NOT doing:** deleting the 1970 row; v1-blob streaming decrypt; cluster `photo_count` excluding
+  secured photos (count semantics change — separate question).
+- Rollback: `git revert` each; nothing destructive, no migration planned.
+
 ## 5. Verification debt carried from the old todo.md (still open)
 **Owed on the S21+ (shipped + deployed; only the device check is left):** N1 (verified 11-26),
 N3 scroll/covers/GIFs (both clients), N5 toggle off ⇒ no secure prompt, N6 fast-scroller thumb,
-N7 discover sections stay up during processing (else `client_logs` "<section> list failed"),
-N9 secure sort (both clients), N10 secure GIF tiles animate, N11 Settings → Backup → "Allow" then
-no "Could not run backup as foreground service", N12 Settings opens, L3 Secure screen, G grid GIFs,
-F7 Room ≈ server count. Box-side: N3g purge of the 15 GIF-thumb runs after the owner looks.
-Deploy-side (CT132): A1/#42 badge counts, A2/#38 migration 033 backfill, B2/#40 3-strike
-cap + ETA calibration readout, B3/#46 codec backfill drains to zero, B4/#49 rung backfill.
+N9 secure sort (both clients), N10 secure GIF tiles animate, N12 Settings opens, L3 Secure screen,
+G grid GIFs, F7 Room ≈ server count (box: 17,569 rows server-side incl. secured; phone Room 11,359
+on 12-02 — compare against the phone's own eligible count, not the raw total).
+Box-side: N3g purge of the 15 GIF-thumb runs after the owner looks.
+**Closed 12-03 by §4i (c):** N7, N11, P2, B2 calibration, B4 rung backfill. **B3/#46 codec
+backfill does NOT drain** (2 undecodable videos retried hourly) ⇒ §4i (d3).
+A2/#38 also closed: migr 033 long since applied (box at 49), `photo_change_log` 17,602 rows.
+Still open: A1/#42 badge counts (a client-side look, not a box query).
 Device (S21+): B4 quality swap, E1/#43, F1/#41, D2/#50, E3, E3a, Z1e, B5.
 Browser: B4 web quality swap, D2 iOS safe-area, A3/#51 virtualization, E3 web, Z1d.
 Full detail: `git show f6c9ded^:todo.md`, section "2. Verification debt".
