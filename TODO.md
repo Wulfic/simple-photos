@@ -42,6 +42,51 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).
+  - **Measured 12-03 (live snapshot 12:00Z, 11,610 face detections, 967 listed People clusters):**
+    (1) **Stretch:** a face box's PIXEL aspect (`bbox_w·width / bbox_h·height`) averages **0.767**;
+    9,862 / 11,610 are narrower than 0.85 (SCRFD boxes are taller than wide). Both clients'
+    `faceCropRect` scale the box by ONE factor per axis in normalised units, which is distortion-free
+    only for a pixel-square box (#48's stated assumption, never true) ⇒ the window is ~3:4 and gets
+    drawn into a square tile ⇒ faces stretched ~1.3× horizontally. Pets: YOLO body boxes, worse.
+    (2) **Off-face:** of the **119 listed** People covers (eligible clusters only — §4i d4), **19 are
+    videos** (16 %); across all 967 clusters 152 GIF + 38 video. The box comes from
+    one frame (GIF first frame / the chosen video frame); the tile shows an animated GIF or a
+    different poster frame ⇒ the crop drifts off the face. The representative is "highest
+    confidence", media type ignored. (`fc.representative` is NULL for all 5,425 clusters ⇒ the
+    fallback subquery decides every cover.)
+    Checked and NOT a cause: bbox is normalised against the EXIF-oriented full image (SCRFD
+    letterbox undone); server, Android and web thumbnails are aspect-preserving + oriented.
+  - **Plan (3 commits):**
+    1. Server: `eligible_representative_sql` orders by `p.media_type = 'photo' DESC` before
+       confidence ⇒ a cluster with any still photo gets a still cover (People + Pets share it).
+       GIF/video-only clusters keep their best detection. Re-measure the list query on the snapshot
+       (D1 budget: 0.39 s).
+       **DONE:** snapshot: video covers 19 → 2 of 119, rep CTE 0.43 s → 0.39 s; unit 775/775.
+    2. Web: `faceCropRect(box, imageAspect, opts)` — the window is a **pixel square** (side =
+       `max(face px w, h) / targetFraction`, clamped to `[short side / FACE_MAX_ZOOM, short side]`),
+       centred on the face and shifted inside the image; `imageAspect` = the drawn image's natural
+       W/H, read on load (the only source guaranteed to match what is drawn). New `FaceFramedImg`
+       (hidden until its natural size is known — no jump) used by `SmartClusterList`, the Albums
+       People/Pets rows and the info-panel chip. Containers are square (all are today).
+    3. Android: same signature in `FaceCrop.kt`; `ClusterTile` takes the aspect from Coil's
+       `onSuccess` painter intrinsic size; drawn only once known.
+  - **Tests:** property tests on both platforms — for 0.77-aspect boxes on 4:3, 3:4 and 1:1 images,
+    the window is square in pixels (`zx·W == zy·H`) AND the face centre lands at the tile centre
+    unless clamped (RED on HEAD's formula); server — a GIF detection with higher confidence loses to
+    a photo detection; a GIF-only cluster still gets its GIF (RED on HEAD).
+  - **NOT doing:** a "set as cover" picker; re-running AI; changing GIF/video detection frames;
+    non-square containers.
+  - **DONE:** `001327e` server (unit 775/775) · `cc5e9bd` web (495/495, tsc clean; 12 RED on HEAD's
+    maths) · `3d920c0` Android (610/610, lint 0; 3 RED on HEAD's maths). E2E test_50/60/78: 64
+    passed, 5 skipped.
+  - **Backup 12-03 13:05Z** `/root/sp-deploy-backups/s15-o4-20261203-130537/` (CT132): keyed DB export
+    (quick_check ok, migr 49, 17,570 photos / 25,634 secure items = live), APK `8110089e…`,
+    `web-dist.tgz`, GIT_HEAD `6bfe2d6`, SHA256SUMS; image `rollback-6bfe2d6` (`4e753cbded38`). No
+    migration ⇒ code rollback is complete on its own.
+    **Rollback (CT132, /opt/simple-photos):** `docker tag simple-photos-server:rollback-6bfe2d6
+    simple-photos-server:latest` · `git reset --hard 6bfe2d6` · `tar -C web -xzf <B>/web-dist.tgz` ·
+    `cp <B>/simple-photos.apk downloads/simple-photos.apk` · `docker compose up -d --force-recreate`
+    (in `docker-instances/simple-photos`). Blast radius: read-only query order + client rendering.
 - [x] **O10 ⚠ Re-login pass shows duplicates — INCLUDING Secure Gallery items** (owner 12-03,
       Android, updated APK). After logging back in: nothing is re-encrypted (N4 confirmed), but
       while the pass runs (a) the in-app **banner** (not the notification — owner confirmed 12-03)
