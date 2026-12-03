@@ -754,13 +754,7 @@ fun PhotoViewerScreen(
                             }
                         }
                     },
-                    onDurationKnown = { dur ->
-                        if (dur > 0f) {
-                            mediaDuration = dur
-                            // Initialize trimEnd to full duration if not yet set
-                            if (trimEnd <= 0f) trimEnd = dur
-                        }
-                    },
+                    onDurationKnown = { dur -> edit.durationKnown(dur) },
                     playerError = sharedPlayerError,
                     onMediaSizeLoaded = { w, h ->
                         if (pagerState.currentPage == page) {

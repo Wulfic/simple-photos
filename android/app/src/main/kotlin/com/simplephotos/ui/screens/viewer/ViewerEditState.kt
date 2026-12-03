@@ -172,6 +172,17 @@ internal class ViewerEditState {
         editMode = true
     }
 
+    /**
+     * The player measured the media's length. Fills the Trim slider's range and
+     * an unset end handle, so an item without a stored `duration_secs` (common on
+     * secure items) still gets a usable Trim tab. A set end is never moved.
+     */
+    fun durationKnown(dur: Float) {
+        if (dur <= 0f) return
+        mediaDuration = dur
+        if (trimEnd <= 0f) trimEnd = dur
+    }
+
     /** The edit as `crop_metadata`, or null for "no edit". */
     fun metadataJson(): String? =
         buildEditMetadataJson(cropCorners, brightness, rotate, trimStart, trimEnd, mediaDuration)

@@ -208,46 +208,10 @@ internal fun VideoPlayerPage(
         }
     }
 
-    // Enforce trim boundaries during playback — seek to trimStart when
-    // playback begins, and at trimEnd either pause (edit mode, so the user can
-    // scrub the boundary) or loop back to trimStart (normal viewing, #22).
-    LaunchedEffect(isActivePage, trimStart, trimEnd, editMode) {
-        if (!isActivePage) return@LaunchedEffect
-        val listener = object : androidx.media3.common.Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == androidx.media3.common.Player.STATE_READY) {
-                    // Seek to trimStart if set and we're before it
-                    if (trimStart > 0.01f) {
-                        val currentMs = sharedPlayer.currentPosition
-                        if (currentMs < (trimStart * 1000).toLong() - 500) {
-                            sharedPlayer.seekTo((trimStart * 1000).toLong())
-                        }
-                    }
-                }
-            }
-
-            override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
-                // Check trim end boundary
-                if (trimEnd > 0.01f) {
-                    val currentMs = sharedPlayer.currentPosition
-                    if (currentMs >= (trimEnd * 1000).toLong()) {
-                        if (editMode) {
-                            // Editing the trim: stop at the boundary so it can be scrubbed.
-                            sharedPlayer.playWhenReady = false
-                            sharedPlayer.seekTo((trimEnd * 1000).toLong())
-                        } else {
-                            // Normal viewing: loop within the trimmed range.
-                            sharedPlayer.seekTo((trimStart * 1000).toLong())
-                        }
-                    }
-                }
-            }
-        }
-        sharedPlayer.addListener(listener)
-        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
-            cont.invokeOnCancellation { sharedPlayer.removeListener(listener) }
-        }
-    }
+    // Saved trim: start at trimStart, loop within the range while viewing,
+    // pause on the end handle while editing. Shared with the secure viewer
+    // (VideoTrim.kt); only the active page drives the shared player.
+    if (isActivePage) EnforceVideoTrim(sharedPlayer, trimStart, trimEnd, editMode)
 
     // Pause the shared player when swiping away from a video page.
     // (The next video page will call onVideoUriReady which re-prepares.)

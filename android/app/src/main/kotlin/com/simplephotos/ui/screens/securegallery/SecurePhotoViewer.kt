@@ -53,6 +53,7 @@ import com.simplephotos.data.remote.dto.SecureGalleryItem
 import com.simplephotos.data.remote.dto.toDomain
 import com.simplephotos.ui.screens.viewer.MAX_PANO_DECODE_PX
 import com.simplephotos.ui.screens.viewer.PanoramaOverlay
+import com.simplephotos.ui.screens.viewer.EnforceVideoTrim
 import com.simplephotos.ui.screens.viewer.VideoControlsOverlay
 import com.simplephotos.ui.screens.viewer.VideoSurface
 import com.simplephotos.ui.screens.viewer.ViewerCropOverlay
@@ -60,6 +61,7 @@ import com.simplephotos.ui.screens.viewer.ViewerEditPanel
 import com.simplephotos.ui.screens.viewer.ViewerEditState
 import com.simplephotos.ui.screens.viewer.editBrightnessFilter
 import com.simplephotos.ui.screens.viewer.editDisplay
+import com.simplephotos.ui.screens.viewer.editStartFrom
 import com.simplephotos.ui.screens.viewer.isEditableMediaType
 import com.simplephotos.ui.screens.viewer.rememberViewerEditState
 import com.simplephotos.ui.screens.viewer.parseCropInfo
@@ -301,6 +303,9 @@ internal fun SecurePhotoViewer(
                 onMediaSizeLoaded = { w, h ->
                     if (isActive) { activeMediaW = w; activeMediaH = h }
                 },
+                // The player's measured length fills the Trim range when the
+                // item has no stored duration (V5 follow-up).
+                onDurationKnown = { d -> if (isActive) edit.durationKnown(d) },
                 onPanoLiveModeChange = { live, usesVertical ->
                     if (pagerState.currentPage == page) {
                         panoLive = live
@@ -666,6 +671,8 @@ private fun SecureMediaPage(
     edit: ViewerEditState?,
     // The media's intrinsic size once known — the crop overlay's frame.
     onMediaSizeLoaded: (Float, Float) -> Unit,
+    // A video's length (seconds) once its player knows it.
+    onDurationKnown: (Float) -> Unit,
     onPanoLiveModeChange: (live: Boolean, usesVerticalDrag: Boolean) -> Unit,
     onZoomChange: (Boolean) -> Unit,
     onTap: () -> Unit,
@@ -676,7 +683,7 @@ private fun SecureMediaPage(
     val isMotion = sub == "motion" && !isVideo
 
     if (isVideo) {
-        SecureVideoPage(item, viewModel, edit, onMediaSizeLoaded)
+        SecureVideoPage(item, viewModel, isActivePage, edit, onMediaSizeLoaded, onDurationKnown)
         return
     }
 
@@ -828,8 +835,10 @@ private fun SecureMediaPage(
 private fun SecureVideoPage(
     item: SecureGalleryItem,
     viewModel: SecureGalleryViewModel,
+    isActivePage: Boolean,
     edit: ViewerEditState?,
     onMediaSizeLoaded: (Float, Float) -> Unit,
+    onDurationKnown: (Float) -> Unit,
 ) {
     val context = LocalContext.current
     var videoFile by remember(item.blobId) { mutableStateOf<File?>(null) }
@@ -843,6 +852,9 @@ private fun SecureVideoPage(
     var pendingResume by remember(item.blobId) { mutableStateOf<Pair<Long, Boolean>?>(null) }
 
     val crop = remember(item.cropMetadata) { parseCropInfo(item.cropMetadata) }
+    // The saved trim (seconds; 0 = unset). editStartFrom with no duration keeps
+    // an unset end at 0, i.e. "to the end of the clip".
+    val savedTrim = remember(item.cropMetadata) { editStartFrom(item.cropMetadata, 0f) }
     val ladder = remember(item.blobId, item.renditions) { item.renditions.toDomain() }
     val offerable = remember(ladder) { offerableRenditions(ladder) }
     val hasPicker = remember(ladder) { shouldOfferPicker(ladder) }
@@ -880,17 +892,26 @@ private fun SecureVideoPage(
     DisposableEffect(player) { onDispose { player?.release() } }
 
     // Frame size for the crop overlay — the raw size, as the regular player reports it.
+    // Also the length, for the Trim range. Re-keyed on isActivePage: the viewer
+    // drops reports from a page that isn't on screen, so a page that got ready
+    // while it was still the neighbour must report again when it is swiped to.
     val sizeCallback by rememberUpdatedState(onMediaSizeLoaded)
-    DisposableEffect(player) {
+    val durationCallback by rememberUpdatedState(onDurationKnown)
+    DisposableEffect(player, isActivePage) {
         val p = player ?: return@DisposableEffect onDispose {}
         fun report(w: Int, h: Int) { if (w > 0 && h > 0) sizeCallback(w.toFloat(), h.toFloat()) }
+        fun reportDuration() { if (p.duration > 0) durationCallback(p.duration / 1000f) }
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 report(videoSize.width, videoSize.height)
             }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) reportDuration()
+            }
         }
         p.addListener(listener)
         report(p.videoSize.width, p.videoSize.height)
+        if (p.playbackState == Player.STATE_READY) reportDuration()
         onDispose { p.removeListener(listener) }
     }
 
@@ -955,6 +976,20 @@ private fun SecureVideoPage(
                     photoHeight = item.height ?: 0,
                     editMode = edit != null,
                 )
+
+                // The saved trim, or the live one while editing — the regular
+                // viewer's enforcement (V5 follow-up: this page used to play
+                // and loop the whole clip regardless). Active page only: a
+                // neighbour's paused player needs no poll, and becoming active
+                // re-runs the effect, which seeks a ready player to the start.
+                if (isActivePage) {
+                    EnforceVideoTrim(
+                        player = activePlayer,
+                        trimStart = edit?.trimStart ?: savedTrim.trimStart,
+                        trimEnd = edit?.trimEnd ?: savedTrim.trimEnd,
+                        editMode = edit != null,
+                    )
+                }
 
                 // Tap catcher toggles the controls (sits above the video,
                 // below the controls overlay so its widgets stay tappable).
