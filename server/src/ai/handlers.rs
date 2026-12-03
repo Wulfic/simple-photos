@@ -418,23 +418,42 @@ pub async fn list_cluster_photos(
         sqlx::query_as("SELECT id FROM face_clusters WHERE id = ?1 AND user_id = ?2")
             .bind(cluster_id)
             .bind(&auth.user_id)
-            .fetch_optional(&state.pool)
+            .fetch_optional(&state.read_pool)
             .await?
             .ok_or(AppError::NotFound)?;
 
-    let detections: Vec<FaceDetectionRecord> = sqlx::query_as(
+    Ok(Json(
+        fetch_cluster_photos(&state.read_pool, &auth.user_id, cluster_id).await?,
+    ))
+}
+
+/// One face cluster's detections, restricted to photos the gallery feed shows.
+///
+/// §4i d2: these drill-downs had no [`ELIGIBLE_PREDICATE`], so a face on a
+/// photo in the Secure Gallery was listed here. No pixels leaked
+/// (`serve_thumbnail` 404s without the gallery token), but the client drew a
+/// blank tile and the list itself revealed that a secured photo exists. The
+/// cluster *representative* already applied the predicate; the drill-down
+/// under the same card did not. Still one row per DETECTION (each carries its
+/// own bbox) — clients de-duplicate photo ids (Android `gridPhotoIds`, web
+/// `PeopleView`).
+pub(crate) async fn fetch_cluster_photos(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    cluster_id: i64,
+) -> Result<Vec<FaceDetectionRecord>, sqlx::Error> {
+    sqlx::query_as(&format!(
         "SELECT fd.id, fd.photo_id, fd.cluster_id, fd.bbox_x, fd.bbox_y, fd.bbox_w, fd.bbox_h, \
                 fd.confidence, fd.created_at \
          FROM face_detections fd \
-         WHERE fd.cluster_id = ?1 AND fd.user_id = ?2 \
-         ORDER BY fd.confidence DESC",
-    )
+         JOIN photos p ON p.id = fd.photo_id \
+         WHERE fd.cluster_id = ?2 AND fd.user_id = ?1 AND p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
+         ORDER BY fd.confidence DESC"
+    ))
+    .bind(user_id)
     .bind(cluster_id)
-    .bind(&auth.user_id)
-    .fetch_all(&state.pool)
-    .await?;
-
-    Ok(Json(detections))
+    .fetch_all(pool)
+    .await
 }
 
 /// PUT /api/ai/faces/:cluster_id/name — rename a face cluster.
@@ -799,18 +818,30 @@ pub async fn list_object_photos(
     auth: AuthUser,
     Path(class_name): Path<String>,
 ) -> Result<Json<Vec<ObjectDetectionRecord>>, AppError> {
-    let detections: Vec<ObjectDetectionRecord> = sqlx::query_as(
-        "SELECT id, photo_id, class_name, confidence, bbox_x, bbox_y, bbox_w, bbox_h, created_at \
-         FROM object_detections \
-         WHERE user_id = ?1 AND class_name = ?2 \
-         ORDER BY confidence DESC",
-    )
-    .bind(&auth.user_id)
-    .bind(&class_name)
-    .fetch_all(&state.pool)
-    .await?;
+    Ok(Json(
+        fetch_object_photos(&state.read_pool, &auth.user_id, &class_name).await?,
+    ))
+}
 
-    Ok(Json(detections))
+/// One object class's detections on eligible photos only — see
+/// [`fetch_cluster_photos`] for why (§4i d2).
+pub(crate) async fn fetch_object_photos(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    class_name: &str,
+) -> Result<Vec<ObjectDetectionRecord>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT od.id, od.photo_id, od.class_name, od.confidence, \
+                od.bbox_x, od.bbox_y, od.bbox_w, od.bbox_h, od.created_at \
+         FROM object_detections od \
+         JOIN photos p ON p.id = od.photo_id \
+         WHERE od.user_id = ?1 AND od.class_name = ?2 AND p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
+         ORDER BY od.confidence DESC"
+    ))
+    .bind(user_id)
+    .bind(class_name)
+    .fetch_all(pool)
+    .await
 }
 
 // ── Pet clusters ────────────────────────────────────────────────────
@@ -894,22 +925,33 @@ pub async fn list_pet_cluster_photos(
         sqlx::query_as("SELECT id FROM pet_clusters WHERE id = ?1 AND user_id = ?2")
             .bind(cluster_id)
             .bind(&auth.user_id)
-            .fetch_optional(&state.pool)
+            .fetch_optional(&state.read_pool)
             .await?
             .ok_or(AppError::NotFound)?;
 
-    let detections: Vec<PetDetectionRecord> = sqlx::query_as(
-        "SELECT id, photo_id, cluster_id, species, confidence, created_at \
-         FROM pet_detections \
-         WHERE cluster_id = ?1 AND user_id = ?2 \
-         ORDER BY confidence DESC",
-    )
-    .bind(cluster_id)
-    .bind(&auth.user_id)
-    .fetch_all(&state.pool)
-    .await?;
+    Ok(Json(
+        fetch_pet_cluster_photos(&state.read_pool, &auth.user_id, cluster_id).await?,
+    ))
+}
 
-    Ok(Json(detections))
+/// One pet cluster's detections on eligible photos only — see
+/// [`fetch_cluster_photos`] for why (§4i d2).
+pub(crate) async fn fetch_pet_cluster_photos(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    cluster_id: i64,
+) -> Result<Vec<PetDetectionRecord>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT pd.id, pd.photo_id, pd.cluster_id, pd.species, pd.confidence, pd.created_at \
+         FROM pet_detections pd \
+         JOIN photos p ON p.id = pd.photo_id \
+         WHERE pd.cluster_id = ?2 AND pd.user_id = ?1 AND p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
+         ORDER BY pd.confidence DESC"
+    ))
+    .bind(user_id)
+    .bind(cluster_id)
+    .fetch_all(pool)
+    .await
 }
 
 /// PUT /api/ai/pets/:cluster_id/name — rename a pet cluster.
@@ -1459,6 +1501,56 @@ mod tests {
         assert_eq!(clusters[0].rep_bbox_x, None);
     }
 
+    /// §4i d2: a detection on a Secure Gallery photo must not appear in the
+    /// People / Pets / Things drill-downs. Live, both 12-02 crash ids were
+    /// secured photos listed under a person; Android drew blank tiles for them.
+    /// The eligible photo keeps BOTH its detections — the drill-down stays one
+    /// row per detection; de-duplication is the client's job (d1).
+    #[tokio::test]
+    async fn drill_downs_hide_secured_photos() {
+        let pool = memory_pool().await;
+        let u = "user-1";
+        insert_photo(&pool, "open", u).await;
+        insert_photo(&pool, "hidden", u).await;
+        secure_photo(&pool, "hidden").await;
+
+        insert_cluster(&pool, 1, u, 2).await;
+        insert_detection(&pool, u, "hidden", 1, (0.1, 0.1, 0.1, 0.1), 0.99).await;
+        insert_detection(&pool, u, "open", 1, (0.2, 0.2, 0.1, 0.1), 0.9).await;
+        insert_detection(&pool, u, "open", 1, (0.6, 0.6, 0.1, 0.1), 0.8).await;
+        let faces = fetch_cluster_photos(&pool, u, 1).await.unwrap();
+        assert_eq!(
+            faces
+                .iter()
+                .map(|d| d.photo_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["open", "open"],
+            "faces: secured photo listed, or an eligible detection dropped"
+        );
+
+        insert_pet_cluster(&pool, 7, u, "dog", 2).await;
+        insert_pet_detection(&pool, u, "hidden", 7, "dog", None, 0.99).await;
+        insert_pet_detection(&pool, u, "open", 7, "dog", None, 0.9).await;
+        let pets = fetch_pet_cluster_photos(&pool, u, 7).await.unwrap();
+        assert_eq!(
+            pets.iter().map(|d| d.photo_id.as_str()).collect::<Vec<_>>(),
+            vec!["open"],
+            "pets: secured photo listed"
+        );
+
+        insert_object_detection(&pool, u, "hidden", "bicycle", (0.0, 0.0, 0.5, 0.5), 0.99).await;
+        insert_object_detection(&pool, u, "open", "bicycle", (0.0, 0.0, 0.5, 0.5), 0.9).await;
+        let things = fetch_object_photos(&pool, u, "bicycle").await.unwrap();
+        assert_eq!(
+            things
+                .iter()
+                .map(|d| d.photo_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["open"],
+            "objects: secured photo listed"
+        );
+    }
+
     /// The body of `fn <name>` in `src`, brace-matched from its first `{`.
     fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
         let sig = format!("fn {name}(");
@@ -1496,6 +1588,10 @@ mod tests {
         for (src, name) in [
             (ai, "list_face_clusters"),
             (ai, "list_pet_clusters"),
+            // §4i d2: the drill-downs under those cards are whole pages too.
+            (ai, "list_cluster_photos"),
+            (ai, "list_pet_cluster_photos"),
+            (ai, "list_object_photos"),
             (geo, "list_memories"),
             (geo, "list_trips"),
         ] {
