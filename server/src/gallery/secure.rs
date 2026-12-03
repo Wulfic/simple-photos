@@ -580,6 +580,31 @@ pub async fn unlock_secure_galleries(
     }))
 }
 
+/// POST /api/galleries/secure/renew
+/// Trade a still-valid unlock token (`X-Gallery-Token`) for a fresh one (O7),
+/// so a gallery in use stays unlocked past the token's TTL. No password: the
+/// caller proved it within the last TTL. An expired token is refused with the
+/// marked 401 like every other gallery-token check, so a gallery left unused
+/// for the TTL still locks.
+pub async fn renew_secure_token(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+) -> Result<Json<SecureGalleryUnlockResponse>, AppError> {
+    crate::gallery::secure_token::require_header(
+        &headers,
+        &auth.user_id,
+        &state.config.auth.jwt_secret,
+    )?;
+    let (token, expires_in) =
+        crate::gallery::secure_token::generate(&auth.user_id, &state.config.auth.jwt_secret);
+    tracing::debug!(user_id = %auth.user_id, "secure gallery token renewed");
+    Ok(Json(SecureGalleryUnlockResponse {
+        gallery_token: token,
+        expires_in,
+    }))
+}
+
 /// DELETE /api/galleries/secure/:id
 /// Delete a secure gallery and its items.
 ///
@@ -1205,18 +1230,11 @@ pub async fn list_gallery_items(
     // Verify the unlock token: it must be a non-expired, correctly-signed
     // token issued to *this* user. Previously any non-empty string was
     // accepted, which made the password gate cosmetic.
-    let token = headers
-        .get("x-gallery-token")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            AppError::Unauthorized("Gallery token required. Unlock the gallery first.".into())
-        })?;
-
-    if !crate::gallery::secure_token::verify(token, &auth.user_id, &state.config.auth.jwt_secret) {
-        return Err(AppError::Unauthorized(
-            "Invalid or expired gallery token. Unlock the gallery again.".into(),
-        ));
-    }
+    crate::gallery::secure_token::require_header(
+        &headers,
+        &auth.user_id,
+        &state.config.auth.jwt_secret,
+    )?;
 
     // The subtype/burst/duration/motion fields live on the ORIGINAL photo
     // (`op`, joined via original_blob_id) — `add_gallery_item` does not copy
@@ -1351,18 +1369,11 @@ pub async fn list_all_gallery_items(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
     // Verify the unlock token — same contract as the per-gallery endpoint.
-    let token = headers
-        .get("x-gallery-token")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            AppError::Unauthorized("Gallery token required. Unlock the gallery first.".into())
-        })?;
-
-    if !crate::gallery::secure_token::verify(token, &auth.user_id, &state.config.auth.jwt_secret) {
-        return Err(AppError::Unauthorized(
-            "Invalid or expired gallery token. Unlock the gallery again.".into(),
-        ));
-    }
+    crate::gallery::secure_token::require_header(
+        &headers,
+        &auth.user_id,
+        &state.config.auth.jwt_secret,
+    )?;
 
     let items = sqlx::query_as::<_, AllGalleryItemRow>(&format!(
         "SELECT gi.id, \

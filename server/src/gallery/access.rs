@@ -198,17 +198,11 @@ pub async fn require_secure_access(
         return Ok(Confidentiality::Cacheable);
     }
 
-    let provided = token.0.as_deref().ok_or_else(|| {
-        AppError::Unauthorized(
-            "This item is in a secure album. Unlock the album to view it.".into(),
-        )
-    })?;
-
-    if !crate::gallery::secure_token::verify(provided, user_id, &state.config.auth.jwt_secret) {
-        return Err(AppError::Unauthorized(
-            "Invalid or expired gallery token. Unlock the secure album again.".into(),
-        ));
-    }
+    crate::gallery::secure_token::require(
+        token.0.as_deref(),
+        user_id,
+        &state.config.auth.jwt_secret,
+    )?;
 
     Ok(Confidentiality::Secure)
 }

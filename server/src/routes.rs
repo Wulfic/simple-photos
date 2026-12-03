@@ -497,6 +497,10 @@ fn gallery_routes() -> Router<AppState> {
             post(crate::gallery::secure::unlock_secure_galleries),
         )
         .route(
+            "/galleries/secure/renew",
+            post(crate::gallery::secure::renew_secure_token),
+        )
+        .route(
             "/galleries/secure/blob-ids",
             get(crate::gallery::secure::list_secure_blob_ids),
         )
