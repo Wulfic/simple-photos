@@ -76,6 +76,7 @@ pub fn spawn_all(
     spawn_export_cleanup(pool.clone(), storage_root_swap.clone());
     spawn_storage_health_monitor(storage_root_swap.clone(), storage_available.clone());
     spawn_dimension_repair(pool.clone(), config.storage.root.clone());
+    spawn_rung_blob_repair(pool.clone(), config.storage.root.clone());
     spawn_thumbnail_orientation_repair(pool.clone(), config.storage.root.clone());
     spawn_vertical_pano_repair(pool.clone());
     spawn_photo_subtype_backfill(pool.clone(), config.storage.root.clone());
@@ -545,6 +546,16 @@ async fn probe_storage(probe_path: &std::path::Path) -> bool {
 
 /// One-time startup task: re-read EXIF orientation for all photos and fix
 /// width/height where orientations 5-8 had the dimensions un-swapped.
+/// Every-boot, idempotent: correct the `blobs` rows of #49 rendition blobs
+/// (size and format from the file on disk) — TODO.md §1 O11.
+fn spawn_rung_blob_repair(pool: SqlitePool, storage_root: PathBuf) {
+    tokio::spawn(async move {
+        if let Err(e) = crate::transcode::rung_blob_repair::repair(&pool, &storage_root).await {
+            tracing::warn!(error = %e, "[LADDER-REPAIR] rung blob row check failed");
+        }
+    });
+}
+
 fn spawn_dimension_repair(pool: SqlitePool, storage_root: PathBuf) {
     tokio::spawn(async move {
         crate::photos::metadata::repair_orientation_dimensions(&pool, &storage_root).await;

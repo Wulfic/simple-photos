@@ -893,17 +893,24 @@ async fn store_encrypted(
     // key: a rendition sharing content with a photo's own blob would let the
     // dedup path link the two, and a later "reuse this existing blob" would hand
     // a photo its own downscale as the original.
+    //
+    // The row describes the BLOB, not the video (O11): the blob route takes the
+    // file length from `size_bytes` (Content-Length, Range totals) and clients
+    // pick the decrypt path from `blob_format`. Recording the plaintext length
+    // and format 1 cut every full download short by the frame overhead and made
+    // a Range probe report a total that hides the last frame.
     sqlx::query(
         "INSERT INTO blobs (id, user_id, blob_type, size_bytes, client_hash, upload_time, \
          storage_path, content_hash, blob_format) \
-         VALUES (?, ?, 'video', ?, ?, ?, ?, NULL, 1)",
+         VALUES (?, ?, 'video', ?, ?, ?, ?, NULL, ?)",
     )
     .bind(&blob_id)
     .bind(&candidate.user_id)
-    .bind(size_bytes as i64)
+    .bind(result.blob_size as i64)
     .bind(hex::encode(result.blob_sha256))
     .bind(chrono::Utc::now().to_rfc3339())
     .bind(&blob_rel)
+    .bind(chunked::FORMAT_V2)
     .execute(pool)
     .await
     .map_err(|e| {
@@ -1016,6 +1023,54 @@ mod tests {
         .await
         .unwrap();
         pool
+    }
+
+    /// O11: the blob row describes the BLOB. The route serving it takes the
+    /// length from `size_bytes` and clients choose the decrypt path from
+    /// `blob_format`; the plaintext length and format 1 broke both.
+    #[tokio::test]
+    async fn a_stored_rung_records_the_encrypted_size_and_format_v2() {
+        let pool = test_pool().await;
+        let root = TempRoot::new("store_rung");
+        // Any bytes stand in for an encoded rung: store_encrypted only encrypts.
+        let encoded = root.0.join("rung.mp4");
+        std::fs::write(&encoded, vec![7u8; chunked::CHUNK_SIZE + 4096]).unwrap();
+        let candidate = RungCandidate {
+            photo_id: "p1".into(),
+            user_id: "u1".into(),
+            filename: "clip.mp4".into(),
+            mime_type: "video/mp4".into(),
+            file_path: String::new(),
+            encrypted_blob_id: Some("src".into()),
+            width: 3840,
+            height: 2160,
+        };
+        let rung = ladder::Rendition {
+            short_edge: 1080,
+            width: 1920,
+            height: 1080,
+            is_source: false,
+        };
+        let key = [5u8; 32]; // codeql[rust/hard-coded-cryptographic-value] -- test fixture
+
+        let stored = store_encrypted(&pool, &root.0, &key, &candidate, &rung, &encoded)
+            .await
+            .unwrap();
+        let blob_id = stored.blob_id.unwrap();
+        let (size, format, rel): (i64, i64, String) =
+            sqlx::query_as("SELECT size_bytes, blob_format, storage_path FROM blobs WHERE id = ?")
+                .bind(&blob_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let on_disk = std::fs::metadata(root.0.join(rel)).unwrap().len() as i64;
+        assert_eq!(
+            size, on_disk,
+            "blobs.size_bytes must be the encrypted file's length"
+        );
+        assert_eq!(format, chunked::FORMAT_V2);
+        // The rendition row keeps the VIDEO's size.
+        assert_eq!(stored.size_bytes, (chunked::CHUNK_SIZE + 4096) as i64);
     }
 
     /// A scratch storage root that cleans itself up.
