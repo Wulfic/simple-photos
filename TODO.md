@@ -1965,7 +1965,13 @@ N3f has its own undo (quarantine) — designed with it.
       Follow-ups (not done): secure video playback ignores a saved trim (regular enforces it in
       `VideoPlayerPage`); five Android tests carry a private copy of the source-locator now in
       `testutil/MainSource.kt`.
-- [ ] **V6 Android photo cleanup ignores secure items:** the phone's "free up space / cleanup"
+- [x] **V6 Android photo cleanup ignores secure items:** DONE (session 10) — server `12e6297`
+      `POST /photos/held` (hash → proven on disk; secured flagged; trashed/missing/truncated absent);
+      Android `a3a31d8` (hash-keyed plan, streamed re-hash, `MediaStore.createDeleteRequest`, Room
+      forgets only confirmed-gone files). Also fixed: the old code deleted NOTHING on Android 11+
+      (swallowed `SecurityException`). NOT deployed (server + APK). Device check owed: Settings →
+      Free Up shows "N of them are in your Secure Gallery" → system dialog → files leave Samsung
+      Gallery; client_logs tag `FreeUpSpace` shows scan/verify/settled counts. Original: the phone's "free up space / cleanup"
       button doesn't account for items moved into secure albums (owner report). Decide the right
       behaviour from the code first: a secured item whose bytes are verified on the server is
       safely backed up — find whether cleanup skips it, double-counts it, or deletes something it
@@ -2066,6 +2072,46 @@ Order (each one = build + tests + commit + stop):
    - Undo: `git revert`; no migration, no destructive data step (copy only ADDS rows).
 5. **V6** — destructive. Read the cleanup code first; guard-destructive; test that an item the
    server does not verifiably hold is never deleted.
+   Findings (session 10, code read — `SettingsViewModel.calculateFreeableSpace`/`freeUpSpace`):
+   - **The reported bug:** "held by the server" = the set of `encryptedBlobId`s from a full
+     `encrypted-sync` walk, which EXCLUDES secured photos (`ELIGIBLE_PREDICATE`). A secured phone
+     photo keeps its Room row (SYNCED, `localPath` set — `tombstoneVictims` never drops a row with a
+     `localPath`) ⇒ every secured photo is skipped as "not on server" and left out of the count.
+   - **Worse — it almost certainly deletes nothing on the S21+:** `contentResolver.delete(uri)` of
+     media the app didn't create throws `SecurityException`/`RecoverableSecurityException` on API
+     29+ (no MANAGE_MEDIA in the manifest); the loop's `catch (_: Exception) {}` swallows it.
+   - **Guard holes:** an unreadable local file (`localHash == null`) or a row with no hash on either
+     side is DELETED (fails open); "held" is a DB listing, never checks the blob file is on disk;
+     `readBytes()` buffers whole videos (OOM = `Error`, not `Exception` ⇒ crash); count and delete
+     use different filters; logs only to logcat (invisible in client_logs).
+   Design (decided, session 10):
+   - **Server** `POST /api/photos/held {hashes:[≤500]}` (read-only) → `{held:{hash:{photo_id,
+     encrypted_blob_id, size_bytes, secured}}}`. A hash is held iff: a `photos` row of this user has
+     `photo_hash = hash` AND `encrypted_blob_id` set; that blob row is the user's; its file exists at
+     `storage_root/storage_path` with on-disk size == `blobs.size_bytes`. Secured photos count (owner,
+     session 5). Trashed photos have no `photos` row ⇒ never held. Storage offline ⇒ 503 (fail
+     closed). Keyed on HASH, not Room's `serverBlobId`: proves "these exact bytes are on the server"
+     regardless of stale Room state; reuses `lookup-hashes` validation + json_each shape.
+   - **Android** pure `data/cleanup/FreeUpPlan.kt`: `planFreeUp(rows, held)` → candidates + skip
+     counts (noHash, notHeld); `verdictFor(freshHash, candidate)` — fresh streamed hash must equal the
+     row hash AND the held hash, null ⇒ SKIP. `FreeUpRepository`: held lookups in batches of 500,
+     streamed hashing, `DiagnosticLogger` (client_logs) for before/after counts. Delete: API ≥ 30 →
+     `MediaStore.createDeleteRequest` (system confirm dialog = second confirmation, chunks of 500);
+     after the result, re-check each URI and clear `localPath` ONLY for ones actually gone; API < 30
+     → `contentResolver.delete` with every exception logged + counted. Empty candidate list ⇒ refuse.
+     Dialog states count + bytes + how many are secured.
+   - Tests: server unit (held/secured/trashed/missing file/short file/other user/no hash ⇒ only the
+     first two held), E2E (secured photo held, other user's hash not, 501 hashes ⇒ 400); JVM pure
+     planner/verdict (unreadable ⇒ skip, mismatch ⇒ skip, not held ⇒ skip, empty ⇒ nothing).
+   - NOT doing: system trash (`createTrashRequest`) — frees no space for 30 days, defeats the
+     button; the existing dialog already says "permanently"; recovery path = the server copy the
+     held check just proved. No automatic/background cleanup.
+   - Undo: `git revert`; the code adds no data step. Runtime blast radius = phone originals the user
+     confirms twice; each is proven on the server's disk first.
+   - Verified (session 10): server unit 768/768 (12 new; 2 mutations caught), E2E test_112 6/6 +
+     test_96 4/4, clippy/fmt clean; Android JVM 575/575 (17 new; 3 mutations caught), lint 0 errors /
+     128 warnings (baseline), assembleDebug OK. Lint's NewApi caught an API-30 call on a path only
+     the runtime flow guarded — made explicit, not suppressed.
 
 **NOT doing:** merging the two Android viewers; any server endpoint V1–V4 don't need; web rewrites
 where web already shares the regular path.
