@@ -1952,8 +1952,19 @@ N3f has its own undo (quarantine) — designed with it.
       `useZoomPan`/`useSwipeNavigation` ⇒ no web change. 11 Robolectric tests (mutation-checked).
       Device check owed (S21+). Original: the secure viewer has no pinch/double-tap zoom and none of
       the regular viewer's swipe commands. Reuse the regular viewer's gesture layer, not a copy.
-- [ ] **V5 secure viewer edit options:** the secure viewer has no edit options. An edited secure
-      photo must stay secure (its saved copy/edit must never land in the regular library).
+- [x] **V5 secure viewer edit options:** DONE (session 9) — server `6bf32b4` new
+      `POST /galleries/secure/{id}/items/{item_id}/duplicate` (copy filed as 'moved' memberships in
+      the Secure Gallery + every album of the original, same tx; token required; no key ⇒ refused;
+      plaintext drop guard on both duplicate handlers). Web `fd9cd67` Save Copy in the secure edit
+      panel. Android `2b688e4` (extraction: `ViewerEditState`/`ViewerCropOverlay`/`ViewerEditDisplay`)
+      + `725c1cf` (secure viewer Edit/Save/Save Copy; secure image pages now APPLY the stored crop —
+      they ignored it before). NOT deployed (server + APK). Device + browser check owed: edit a secure
+      photo → Save shows the crop in viewer + tile; Save Copy → copy in Secure Gallery and the
+      original's albums, NOT in the main gallery. Original: the secure viewer has no edit options. An
+      edited secure photo must stay secure (its saved copy/edit must never land in the regular library).
+      Follow-ups (not done): secure video playback ignores a saved trim (regular enforces it in
+      `VideoPlayerPage`); five Android tests carry a private copy of the source-locator now in
+      `testutil/MainSource.kt`.
 - [ ] **V6 Android photo cleanup ignores secure items:** the phone's "free up space / cleanup"
       button doesn't account for items moved into secure albums (owner report). Decide the right
       behaviour from the code first: a secured item whose bytes are verified on the server is
