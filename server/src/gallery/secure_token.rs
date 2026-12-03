@@ -92,9 +92,50 @@ pub fn verify(token: &str, user_id: &str, jwt_secret: &str) -> bool {
     }
 }
 
+/// Require a valid `X-Gallery-Token` header for `user_id` — the gate a handler
+/// that reads or writes secure bytes puts in front of itself. Missing and
+/// invalid are both 401, with the same messages `list_gallery_items` uses.
+pub fn require_header(
+    headers: &axum::http::HeaderMap,
+    user_id: &str,
+    jwt_secret: &str,
+) -> Result<(), crate::error::AppError> {
+    use crate::error::AppError;
+    let token = headers
+        .get("x-gallery-token")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            AppError::Unauthorized("Gallery token required. Unlock the gallery first.".into())
+        })?;
+    if !verify(token, user_id, jwt_secret) {
+        tracing::warn!(user_id = %user_id, "[DIAG:SECURE_TOKEN] Rejected invalid or expired gallery token");
+        return Err(AppError::Unauthorized(
+            "Invalid or expired gallery token. Unlock the gallery again.".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn require_header_refuses_missing_foreign_and_garbage_tokens() {
+        let mut h = axum::http::HeaderMap::new();
+        assert!(require_header(&h, "u1", SECRET).is_err(), "missing");
+        h.insert("x-gallery-token", "garbage".parse().unwrap());
+        assert!(require_header(&h, "u1", SECRET).is_err(), "garbage");
+        let (other, _) = generate("u2", SECRET);
+        h.insert("x-gallery-token", other.parse().unwrap());
+        assert!(
+            require_header(&h, "u1", SECRET).is_err(),
+            "another user's token"
+        );
+        let (mine, _) = generate("u1", SECRET);
+        h.insert("x-gallery-token", mine.parse().unwrap());
+        assert!(require_header(&h, "u1", SECRET).is_ok());
+    }
 
     const SECRET: &str = "test-jwt-secret-at-least-32-chars-long-xx";
 

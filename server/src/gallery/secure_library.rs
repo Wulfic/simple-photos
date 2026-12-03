@@ -177,6 +177,115 @@ pub async fn drop_other_memberships(
     Ok(dropped.rows_affected())
 }
 
+/// Where a secure Save Copy (V5) of membership `item_id` comes from and goes to.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SecureCopyPlan {
+    /// The `photos` row to render from: the membership's own photo (`blob_id`
+    /// of a moved row, or a legacy clone's row), else the original it was
+    /// secured from. `None` = a bare blob no `photos` row owns — nothing the
+    /// renderer can read metadata from.
+    pub source_photo_id: Option<String>,
+    /// Every gallery of this user that holds the photo, **always including the
+    /// Secure Gallery**, sorted. The copy gets one membership in each, so it
+    /// is exactly as secured as its original (owner, 2026-12-02: "never the
+    /// regular library").
+    pub galleries: Vec<String>,
+}
+
+/// Resolve a secure copy of `item_id` in `gallery_id`, owner-scoped. `None` when
+/// the user has no such membership (IDOR ⇒ 404 at the caller).
+///
+/// The library is added even if a pre-048 photo somehow lacks its library row:
+/// the copy must land in the Secure Gallery whatever the original's state.
+/// Caller must have run [`ensure_library`].
+pub async fn secure_copy_plan(
+    pool: &SqlitePool,
+    user_id: &str,
+    gallery_id: &str,
+    item_id: &str,
+) -> Result<Option<SecureCopyPlan>, AppError> {
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT gi.blob_id, gi.original_blob_id FROM encrypted_gallery_items gi \
+         JOIN encrypted_galleries g ON g.id = gi.gallery_id \
+         WHERE gi.id = ?1 AND gi.gallery_id = ?2 AND g.user_id = ?3",
+    )
+    .bind(item_id)
+    .bind(gallery_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((blob_id, original_id)) = row else {
+        return Ok(None);
+    };
+
+    // Prefer the membership's own row (moved: the photo; legacy clone: the
+    // clone, which carries the album's edit state) over the original.
+    let source_photo_id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM photos WHERE user_id = ?1 AND id IN (?2, ?3) \
+         ORDER BY (id = ?2) DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(&blob_id)
+    .bind(original_id.as_deref().unwrap_or(&blob_id))
+    .fetch_optional(pool)
+    .await?;
+
+    let mut galleries: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT gi.gallery_id FROM encrypted_gallery_items gi \
+         JOIN encrypted_galleries g ON g.id = gi.gallery_id \
+         WHERE g.user_id = ?1 AND gi.blob_id = ?2",
+    )
+    .bind(user_id)
+    .bind(&blob_id)
+    .fetch_all(pool)
+    .await?;
+    let lib = library_id(user_id);
+    if !galleries.contains(&lib) {
+        galleries.push(lib);
+    }
+    galleries.sort();
+
+    Ok(Some(SecureCopyPlan {
+        source_photo_id,
+        galleries,
+    }))
+}
+
+/// File a freshly-created copy `photo_id` into `galleries` as `'moved'`
+/// memberships — the shape `add_gallery_item` gives a photo it secures, so every
+/// feed, removal and backup path treats the copy like any other secured photo.
+///
+/// Must run in the SAME transaction as the copy's `photos` INSERT: the regular
+/// feeds hide a photo only through these rows (`ELIGIBLE_PREDICATE`), so a commit
+/// in between would publish a copy of a secured photo to the main gallery.
+/// Returns `(gallery_id, item_id)` per row, in `galleries` order.
+pub async fn insert_copy_memberships(
+    conn: &mut SqliteConnection,
+    galleries: &[String],
+    photo_id: &str,
+    added_at: &str,
+) -> Result<Vec<(String, String)>, AppError> {
+    let mut out = Vec::with_capacity(galleries.len());
+    for gallery_id in galleries {
+        let item_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO encrypted_gallery_items \
+             (id, gallery_id, blob_id, added_at, original_blob_id, original_photo_hash, \
+              encrypted_blob_id, encrypted_thumb_blob_id, crop_metadata, storage_mode) \
+             VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, 'moved')",
+        )
+        .bind(&item_id)
+        .bind(gallery_id)
+        .bind(photo_id)
+        .bind(added_at)
+        .bind(photo_id)
+        .execute(&mut *conn)
+        .await?;
+        out.push((gallery_id.clone(), item_id));
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +459,155 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(left, ["i3", "l1", "o1"]);
+    }
+
+    async fn photo(pool: &SqlitePool, id: &str, user: &str) {
+        sqlx::query(
+            "INSERT INTO photos (id, user_id, filename, file_path, mime_type, media_type, \
+             size_bytes, width, height, created_at) \
+             VALUES (?, ?, 'a.jpg', '', 'image/jpeg', 'photo', 1, 1, 1, '2026-12-01T00:00:00Z')",
+        )
+        .bind(id)
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    /// V5: a secure copy goes into the Secure Gallery and every album that
+    /// holds the source photo — and nowhere else.
+    #[tokio::test]
+    async fn secure_copy_plan_targets_library_and_every_album_of_the_photo() {
+        let pool = pool().await;
+        ensure_library(&pool, "u1").await.unwrap();
+        album(&pool, "a1", "u1").await;
+        album(&pool, "a2", "u1").await;
+        album(&pool, "a3", "u1").await; // does not hold p1
+        album(&pool, "b1", "u2").await; // another user's album with the same id
+        photo(&pool, "p1", "u1").await;
+        member(&pool, "l1", "lib-u1", "p1", "x").await;
+        member(&pool, "i1", "a1", "p1", "x").await;
+        member(&pool, "i2", "a2", "p1", "x").await;
+        member(&pool, "o1", "b1", "p1", "x").await;
+
+        let plan = secure_copy_plan(&pool, "u1", "a1", "i1").await.unwrap();
+        assert_eq!(
+            plan,
+            Some(SecureCopyPlan {
+                source_photo_id: Some("p1".into()),
+                galleries: vec!["a1".into(), "a2".into(), "lib-u1".into()],
+            })
+        );
+        // IDOR: the other user's membership, and a mismatched gallery, resolve nothing.
+        assert_eq!(
+            secure_copy_plan(&pool, "u1", "b1", "o1").await.unwrap(),
+            None
+        );
+        assert_eq!(
+            secure_copy_plan(&pool, "u2", "a1", "i1").await.unwrap(),
+            None
+        );
+        assert_eq!(
+            secure_copy_plan(&pool, "u1", "a2", "i1").await.unwrap(),
+            None
+        );
+    }
+
+    /// A photo missing its library row still has its copy filed in the library.
+    #[tokio::test]
+    async fn secure_copy_plan_always_includes_the_library() {
+        let pool = pool().await;
+        ensure_library(&pool, "u1").await.unwrap();
+        album(&pool, "a1", "u1").await;
+        photo(&pool, "p1", "u1").await;
+        member(&pool, "i1", "a1", "p1", "x").await;
+        let plan = secure_copy_plan(&pool, "u1", "a1", "i1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.galleries, ["a1", "lib-u1"]);
+    }
+
+    /// A legacy clone row whose `blob_id` names no `photos` row renders from the
+    /// original; a bare blob with neither resolves no source.
+    #[tokio::test]
+    async fn secure_copy_plan_falls_back_to_the_original_photo() {
+        let pool = pool().await;
+        ensure_library(&pool, "u1").await.unwrap();
+        photo(&pool, "orig", "u1").await;
+        sqlx::query(
+            "INSERT INTO encrypted_gallery_items (id, gallery_id, blob_id, added_at, original_blob_id, storage_mode) \
+             VALUES ('c1', 'lib-u1', 'clone-blob', 'x', 'orig', 'clone'), \
+                    ('c2', 'lib-u1', 'bare-blob', 'x', NULL, 'clone')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let plan = secure_copy_plan(&pool, "u1", "lib-u1", "c1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.source_photo_id.as_deref(), Some("orig"));
+        let bare = secure_copy_plan(&pool, "u1", "lib-u1", "c2")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bare.source_photo_id, None);
+    }
+
+    /// The copy's memberships make it invisible to the main gallery: the same
+    /// `ELIGIBLE_PREDICATE` every regular feed uses excludes it after commit.
+    #[tokio::test]
+    async fn inserted_copy_memberships_hide_the_copy_from_the_main_gallery() {
+        use crate::gallery::eligibility::eligible_for_user;
+        let pool = pool().await;
+        ensure_library(&pool, "u1").await.unwrap();
+        album(&pool, "a1", "u1").await;
+
+        let mut tx = crate::db::begin_write(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO photos (id, user_id, filename, file_path, mime_type, media_type, \
+             size_bytes, width, height, created_at) \
+             VALUES ('copy', 'u1', 'Copy of a.jpg', '', 'image/jpeg', 'photo', 1, 1, 1, 'x')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let rows = insert_copy_memberships(
+            &mut tx,
+            &["a1".to_string(), "lib-u1".to_string()],
+            "copy",
+            "2026-12-02T00:00:00Z",
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        assert_eq!(
+            rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+            ["a1", "lib-u1"]
+        );
+        let eligible: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT p.id FROM photos p WHERE {}",
+            eligible_for_user()
+        ))
+        .bind("u1")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            eligible.is_empty(),
+            "secure copy leaked into the main feed: {eligible:?}"
+        );
+        let modes: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT blob_id, original_blob_id, storage_mode FROM encrypted_gallery_items",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(modes
+            .iter()
+            .all(|m| m == &("copy".into(), "copy".into(), "moved".into())));
     }
 
     /// Migration 048's backfill: one library per user with memberships, one

@@ -2019,7 +2019,40 @@ Order (each one = build + tests + commit + stop):
      lines in touched files are pre-existing), web tsc 0, vitest 451/451.
 4. **V5** — Android secure viewer gets the shared `ViewerEditPanel`; Save = secure crop endpoint
    (web already uses it); Save Copy → must land in Secure Gallery + the original's secure albums.
-   Server path for a secure copy to be checked before any code.
+   Shape (session 9, read-only findings first):
+   - Findings: `POST /photos/:id/duplicate` is regular-only (no membership, so a copy of a secured
+     photo would appear in the main gallery). Regular feeds hide by `ELIGIBLE_PREDICATE` (subqueries
+     on `encrypted_gallery_items`), so a copy is hidden iff its `photos` row and its memberships
+     commit in ONE transaction. Android secure image page applies NO saved crop at all (web does);
+     the secure video page applies it via `VideoSurface`. Regular save-copy leaks plaintext on
+     error: the decrypted temp source and the rendered `uploads/copy-*` file are only removed on
+     the success path.
+   - **Server:** new `POST /galleries/secure/{id}/items/{item_id}/duplicate {crop_metadata}` —
+     requires the `X-Gallery-Token` (fail closed; the crop PUT doesn't, this one reads + writes
+     secure bytes). `save_copy.rs` split into render + persist; both handlers call them (no copy).
+     Secure persist: refuses without an encryption key (never an unencrypted secure file on disk);
+     the `photos` row + blob rows + one `'moved'` membership per gallery the source photo is in
+     (always incl. the Secure Gallery) in the same tx. Temp/rendered plaintext removed on EVERY
+     exit (drop guard), both handlers. Source photo = `photos.id = gi.blob_id`, else
+     `gi.original_blob_id` (legacy clone row); none ⇒ 422 + log.
+   - **Web:** `ViewerEditPanel` shows Save Copy in secure mode; `useViewerActions` secure branch →
+     `api.secureGalleries.duplicateItem` → `secure.onCopied()` reloads the secure feed. Secure GIF
+     keeps its metadata Save (works today) and gains Save Copy.
+   - **Android:** extract from `PhotoViewerScreen`/`PhotoPageContent` (no copies): pure
+     `buildEditMetadataJson` + `EditMetadata.parse` (`viewer/ViewerEditState.kt`), the crop-handle
+     overlay (`viewer/ViewerCropOverlay.kt`), and the display transform (crop fit / rotation /
+     brightness, live while editing) (`viewer/ViewerEditDisplay.kt`). `ViewerEditPanel` takes
+     `mediaType` + `hasSavedEdit` instead of a `PhotoEntity`. `SecurePhotoViewer`: Edit button,
+     pager + swipes locked while editing, Save → existing `setItemCrop`, Save Copy → new repo call →
+     refresh feeds. Secure image pages now show the saved crop (parity bug fixed by the extraction).
+   - Tests: server unit (memberships land in library + every album of the source, nothing for
+     another user, copy NOT eligible for the main feed after commit); E2E (secure copy hidden from
+     `/photos`, listed in each album, no-token ⇒ 401, other user's item ⇒ 404); JVM
+     (`buildEditMetadataJson` defaults ⇒ null, trim only when changed); vitest on the panel's
+     button choice if extracted pure.
+   - NOT doing: merging the viewers; changing regular Save Copy's behaviour beyond the plaintext
+     cleanup; secure trim playback enforcement beyond what `VideoSurface` already gets.
+   - Undo: `git revert`; no migration, no destructive data step (copy only ADDS rows).
 5. **V6** — destructive. Read the cleanup code first; guard-destructive; test that an item the
    server does not verifiably hold is never deleted.
 

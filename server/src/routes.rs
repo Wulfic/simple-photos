@@ -527,6 +527,10 @@ fn gallery_routes() -> Router<AppState> {
             "/galleries/secure/{id}/items/{item_id}/crop",
             put(crate::gallery::secure::set_gallery_item_crop),
         )
+        .route(
+            "/galleries/secure/{id}/items/{item_id}/duplicate",
+            post(crate::editing::save_copy::duplicate_secure_item),
+        )
 }
 
 // ── Trash ────────────────────────────────────────────────────────────

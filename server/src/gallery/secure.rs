@@ -864,7 +864,10 @@ pub struct AddGalleryItemRequest {
 /// expression and join they use, never re-derived (the Z1f lesson). This is what
 /// `add_gallery_item` reports as `new_blob_id`, for a fresh add and an adoption
 /// alike, so a client may key on it exactly as it keys feed items.
-async fn published_blob_id_of(pool: &sqlx::SqlitePool, item_id: &str) -> Result<String, AppError> {
+pub(crate) async fn published_blob_id_of(
+    pool: &sqlx::SqlitePool,
+    item_id: &str,
+) -> Result<String, AppError> {
     Ok(sqlx::query_scalar(&format!(
         "SELECT {SECURE_ITEM_PUBLISHED_BLOB_ID} \
          FROM encrypted_gallery_items gi {SECURE_ITEM_CLONE_JOIN} \
