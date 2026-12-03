@@ -9,7 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 /**
  * TODO.md D2 — 4,283 server photos drawn twice on the owner's phone
@@ -161,7 +161,7 @@ class ServerPhotoTwinsTest {
 
     @Test
     fun `the sync heals twins before the steady-state shortcut can skip it`() {
-        val src = source("com/simplephotos/data/repository/PhotoRepository.kt")
+        val src = mainSource("com/simplephotos/data/repository/PhotoRepository.kt")
         val sync = src.substringAfter("suspend fun syncFromServer(): Int {")
         val heal = sync.indexOf("healTwinsOncePerProcess()")
         val skip = sync.indexOf("if (mode == SyncMode.SKIPPED)")
@@ -171,7 +171,7 @@ class ServerPhotoTwinsTest {
 
     @Test
     fun `register records the canonical blobs and collapses last`() {
-        val src = source("com/simplephotos/data/repository/PhotoRepository.kt")
+        val src = mainSource("com/simplephotos/data/repository/PhotoRepository.kt")
         val reg = src.substringAfter("private suspend fun registerAndMark(").substringBefore("suspend fun downloadMotionVideoToFile")
         assertTrue(reg.contains("canonicalBlobIds("))
         val collapse = reg.indexOf("collapseTwinsOf(")
@@ -182,21 +182,9 @@ class ServerPhotoTwinsTest {
 
     @Test
     fun `the backup dedup path records canonical blobs and collapses`() {
-        val src = source("com/simplephotos/sync/BackupWorker.kt")
+        val src = mainSource("com/simplephotos/sync/BackupWorker.kt")
         val dedup = src.substringAfter("val regRes = api.registerEncryptedPhoto(regReq)").substringBefore("uploaded++")
         assertTrue(dedup.contains("canonicalBlobIds("))
         assertTrue(dedup.contains("collapseTwinsOf("))
-    }
-
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (dir != null) {
-            for (prefix in listOf("app/src/main/kotlin/", "src/main/kotlin/")) {
-                val f = File(dir, prefix + relative)
-                if (f.isFile) return f.readText()
-            }
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
     }
 }

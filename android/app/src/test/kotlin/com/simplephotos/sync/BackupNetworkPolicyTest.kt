@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 /**
  * N11a: automatic backup follows the Wi-Fi-only setting (owner, 2026-12-01);
@@ -35,19 +35,7 @@ class BackupNetworkPolicyTest {
 
     // ── Wiring ───────────────────────────────────────────────────────────
 
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        while (dir != null) {
-            val candidate = File(dir, "app/src/main/kotlin/$relative")
-            if (candidate.isFile) return candidate.readText()
-            val here = File(dir, "src/main/kotlin/$relative")
-            if (here.isFile) return here.readText()
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
-    }
-
-    private val scheduler = source("com/simplephotos/sync/SyncScheduler.kt")
+    private val scheduler = mainSource("com/simplephotos/sync/SyncScheduler.kt")
 
     @Test
     fun `every request's network comes from the one policy`() {
@@ -64,7 +52,7 @@ class BackupNetworkPolicyTest {
 
     @Test
     fun `opening the app reads the setting instead of the defaults`() {
-        val gallery = source("com/simplephotos/ui/screens/gallery/GalleryScreen.kt")
+        val gallery = mainSource("com/simplephotos/ui/screens/gallery/GalleryScreen.kt")
         assertFalse(gallery.contains("SyncScheduler.schedule(context)"))
         assertFalse(gallery.contains("SyncScheduler.triggerNow(context)"))
         assertTrue(gallery.contains("viewModel.startBackups("))
@@ -72,7 +60,7 @@ class BackupNetworkPolicyTest {
 
     @Test
     fun `the setting can actually be changed`() {
-        val settings = source("com/simplephotos/ui/screens/settings/SettingsViewModel.kt")
+        val settings = mainSource("com/simplephotos/ui/screens/settings/SettingsViewModel.kt")
         assertTrue(settings.contains("it[KEY_WIFI_ONLY_BACKUP] ="))
         assertTrue("a change must re-schedule", settings.contains("SyncScheduler.schedule("))
     }

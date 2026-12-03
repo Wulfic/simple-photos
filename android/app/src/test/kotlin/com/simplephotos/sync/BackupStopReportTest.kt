@@ -4,7 +4,7 @@ import androidx.work.WorkInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 class BackupStopReportTest {
 
@@ -28,19 +28,7 @@ class BackupStopReportTest {
 
     // ── Wiring ───────────────────────────────────────────────────────────
 
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        while (dir != null) {
-            val candidate = File(dir, "app/src/main/kotlin/$relative")
-            if (candidate.isFile) return candidate.readText()
-            val here = File(dir, "src/main/kotlin/$relative")
-            if (here.isFile) return here.readText()
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
-    }
-
-    private val worker = source("com/simplephotos/sync/BackupWorker.kt")
+    private val worker = mainSource("com/simplephotos/sync/BackupWorker.kt")
 
     @Test
     fun `a system stop is logged and re-thrown, not reported as a crash to retry`() {

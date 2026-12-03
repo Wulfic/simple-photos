@@ -3,7 +3,7 @@ package com.simplephotos.ui.screens.album
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 /**
  * N7: People / Pets / Memories / Trips vanished while the server was busy —
@@ -14,19 +14,7 @@ import java.io.File
  */
 class DiscoverSectionsWiringTest {
 
-    private val vm: String by lazy {
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        val rel = "com/simplephotos/ui/screens/album/AlbumViewModel.kt"
-        while (dir != null) {
-            listOf("app/src/main/kotlin/$rel", "src/main/kotlin/$rel").forEach {
-                val f = File(dir, it)
-                // Normalised: a Windows checkout is CRLF (autocrlf).
-                if (f.isFile) return@lazy f.readText().replace("\r\n", "\n")
-            }
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate AlbumViewModel.kt from ${System.getProperty("user.dir")}")
-    }
+    private val vm: String by lazy { mainSource("com/simplephotos/ui/screens/album/AlbumViewModel.kt") }
 
     private val body: String by lazy {
         val start = vm.indexOf("fun loadDiscoverSections(")

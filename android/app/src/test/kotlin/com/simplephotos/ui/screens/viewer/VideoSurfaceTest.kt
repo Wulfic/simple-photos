@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 /**
  * V3 — secure videos played sideways/stretched. The geometry is pure and tested
@@ -60,22 +60,10 @@ class VideoSurfaceTest {
         assertEquals("but a rotated fill still fits", 1080f / 2400f, unknown.rotScale, eps)
     }
 
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        while (dir != null) {
-            val candidate = File(dir, "app/src/main/kotlin/$relative")
-            if (candidate.isFile) return candidate.readText()
-            val here = File(dir, "src/main/kotlin/$relative")
-            if (here.isFile) return here.readText()
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
-    }
-
     @Test
     fun `both viewers draw video through the one shared surface`() {
-        val secure = source("com/simplephotos/ui/screens/securegallery/SecurePhotoViewer.kt")
-        val regular = source("com/simplephotos/ui/screens/viewer/VideoPlayer.kt")
+        val secure = mainSource("com/simplephotos/ui/screens/securegallery/SecurePhotoViewer.kt")
+        val regular = mainSource("com/simplephotos/ui/screens/viewer/VideoPlayer.kt")
         assertTrue("secure viewer must call VideoSurface (V3)", secure.contains("VideoSurface("))
         assertTrue("regular viewer must call VideoSurface", regular.contains("VideoSurface("))
         assertFalse(

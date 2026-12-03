@@ -7,7 +7,7 @@ import com.simplephotos.data.remote.dto.SecureGalleryItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 class SecureSortTest {
 
@@ -48,35 +48,23 @@ class SecureSortTest {
 
     // ── Wiring ───────────────────────────────────────────────────────────
 
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        while (dir != null) {
-            val candidate = File(dir, "app/src/main/kotlin/$relative")
-            if (candidate.isFile) return candidate.readText()
-            val here = File(dir, "src/main/kotlin/$relative")
-            if (here.isFile) return here.readText()
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
-    }
-
     @Test
     fun `the secure album shows the shared sort menu and sorts the collapsed tiles`() {
-        val view = source("com/simplephotos/ui/screens/securegallery/GalleryDetailView.kt")
+        val view = mainSource("com/simplephotos/ui/screens/securegallery/GalleryDetailView.kt")
         assertTrue(view.contains("AlbumSortMenu("))
         assertTrue(view.contains("sortSecureItems(collapseSecureBursts(items)"))
     }
 
     @Test
     fun `regular albums use the same menu, not a second copy`() {
-        val album = source("com/simplephotos/ui/screens/album/AlbumDetailScreen.kt")
+        val album = mainSource("com/simplephotos/ui/screens/album/AlbumDetailScreen.kt")
         assertTrue(album.contains("AlbumSortMenu("))
         assertTrue("the inline menu must be gone", !album.contains("AlbumSortField.NAME to \"Name\""))
     }
 
     @Test
     fun `the secure sort is persisted under the shared key helper`() {
-        val vm = source("com/simplephotos/ui/screens/securegallery/SecureGalleryViewModel.kt")
+        val vm = mainSource("com/simplephotos/ui/screens/securegallery/SecureGalleryViewModel.kt")
         assertTrue(vm.contains("albumSortPrefKey(secureSortAlbumKey("))
     }
 }

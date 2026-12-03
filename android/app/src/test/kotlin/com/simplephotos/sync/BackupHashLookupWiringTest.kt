@@ -3,7 +3,7 @@ package com.simplephotos.sync
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 /**
  * TODO.md F2b — the upload loop asks the server before it moves any bytes.
@@ -16,7 +16,7 @@ import java.io.File
  */
 class BackupHashLookupWiringTest {
 
-    private val worker: String = source("com/simplephotos/sync/BackupWorker.kt")
+    private val worker: String = mainSource("com/simplephotos/sync/BackupWorker.kt")
 
     private val pass: String = run {
         val src = worker
@@ -86,17 +86,5 @@ class BackupHashLookupWiringTest {
         assertTrue(pass.contains("triage.hashes[photo.localId]"))
         val read = at("val triaged = triage.hashes[photo.localId]")
         assertTrue("bytes are read only when the triage did not hash the file", pass.substring(read).contains("if (!useChunked && triaged == null)"))
-    }
-
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (dir != null) {
-            for (prefix in listOf("app/src/main/kotlin/", "src/main/kotlin/")) {
-                val f = File(dir, prefix + relative)
-                if (f.isFile) return f.readText()
-            }
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
     }
 }

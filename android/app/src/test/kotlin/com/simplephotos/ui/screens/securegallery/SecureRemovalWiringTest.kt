@@ -4,6 +4,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import com.simplephotos.testutil.mainSource
 
 /**
  * Guards that the Z1 helpers are actually **called**, and that the sentences
@@ -23,39 +24,18 @@ import java.io.File
  */
 class SecureRemovalWiringTest {
 
-    /**
-     * Module source root. Gradle runs unit tests with the module directory as
-     * the working directory, but walking up makes this survive being run from
-     * the repo root too — and a wrong guess would make every assertion below
-     * pass vacuously, which is the failure this whole file is about.
-     */
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        while (dir != null) {
-            val candidate = File(dir, "app/src/main/kotlin/$relative")
-            if (candidate.isFile) return candidate.readText()
-            val here = File(dir, "src/main/kotlin/$relative")
-            if (here.isFile) return here.readText()
-            dir = dir.parentFile
-        }
-        throw AssertionError(
-            "could not locate $relative from ${System.getProperty("user.dir")} — " +
-                "this test cannot pass without reading it"
-        )
-    }
-
     private val galleryDetailView =
-        source("com/simplephotos/ui/screens/securegallery/GalleryDetailView.kt")
+        mainSource("com/simplephotos/ui/screens/securegallery/GalleryDetailView.kt")
     private val secureViewModel =
-        source("com/simplephotos/ui/screens/securegallery/SecureGalleryViewModel.kt")
+        mainSource("com/simplephotos/ui/screens/securegallery/SecureGalleryViewModel.kt")
     private val securePhotoViewer =
-        source("com/simplephotos/ui/screens/securegallery/SecurePhotoViewer.kt")
+        mainSource("com/simplephotos/ui/screens/securegallery/SecurePhotoViewer.kt")
     private val albumDetailScreen =
-        source("com/simplephotos/ui/screens/album/AlbumDetailScreen.kt")
+        mainSource("com/simplephotos/ui/screens/album/AlbumDetailScreen.kt")
     private val galleryListView =
-        source("com/simplephotos/ui/screens/securegallery/GalleryListView.kt")
+        mainSource("com/simplephotos/ui/screens/securegallery/GalleryListView.kt")
     private val secureLibrary =
-        source("com/simplephotos/ui/screens/securegallery/SecureLibrary.kt")
+        mainSource("com/simplephotos/ui/screens/securegallery/SecureLibrary.kt")
 
     /** The body of member [signature] of the view model, up to the next KDoc. */
     private fun vmMember(signature: String): String {
@@ -220,7 +200,7 @@ class SecureRemovalWiringTest {
     fun `logout deletes the decrypted full-GIF cache (G)`() {
         // FullGifCache keeps DECRYPTED copies of the account's GIFs on disk. A
         // logout that forgets it leaves them for the next account to read.
-        val auth = source("com/simplephotos/data/repository/AuthRepository.kt")
+        val auth = mainSource("com/simplephotos/data/repository/AuthRepository.kt")
         val start = auth.indexOf("private suspend fun wipeLocalAccount(")
         assertTrue("wipeLocalAccount must exist", start > 0)
         val body = auth.substring(start)
@@ -232,7 +212,7 @@ class SecureRemovalWiringTest {
             "and the Albums tab's cached Discover lists (D2) — this account's names",
             body.contains("DiscoverCache.FILE_NAME") && body.contains("discover.delete()"),
         )
-        val cache = source("com/simplephotos/ui/components/FullGifCache.kt")
+        val cache = mainSource("com/simplephotos/ui/components/FullGifCache.kt")
         assertTrue(
             "and the cache must live under that name",
             cache.contains("File(context.cacheDir, DIR_NAME)"),

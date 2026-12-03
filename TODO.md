@@ -2121,6 +2121,47 @@ where web already shares the regular path.
   the phone's own gallery). V5 — a secure edit behaves exactly like a regular edit, except any
   saved copy lands in the Secure Gallery + the original's secure albums, never the regular library.
 
+## 4i. Session 11 (2026-12-03) — V5 follow-ups + box checks (Tier 1)
+Owner answers (session start): **do NOT deploy V1–V6 yet.** Do (a) secure video trim, (b) test
+source-locator dedup, (c) read-only box verification. Stop after each major section.
+
+### (a) Secure video playback honours a saved trim — Android only — DONE `58bc2e8` (not deployed)
+- **Verified:** JVM 588/588 (13 new in `VideoTrimTest`; 3 mutations caught — edit-mode loops instead of
+  pausing, `durationKnown` overwrites a set end, secure page drops the call), lint 0 errors / 128
+  warnings (baseline), assembleDebug OK. Device check owed (S21+): trim a secure video → it starts at
+  the start handle and loops at the end; Trim tab end handle pauses playback; regular trimmed video
+  stops/loops at its end (the `onEvents` suspicion above).
+- **Measured (code read):** web's secure viewer is `Viewer.tsx` and reads `cropData` from the secure
+  item's `crop_metadata` (`secureItems` fallback) ⇒ its `onTimeUpdate` trim loop already applies ⇒ no
+  web change. Android `SecureVideoPage` has no trim code at all: a trimmed secure video plays (and
+  loops) the full clip, and while editing Trim the end handle doesn't stop playback.
+- **Also measured:** the regular `VideoPlayerPage` checks `trimEnd` inside `Player.Listener.onEvents`,
+  which media3 calls only when an event fires (state/isPlaying/discontinuity), not while frames
+  play. **Suspicion, not yet a finding:** a trimmed regular video may run past `trimEnd`. A unit test
+  can't drive ExoPlayer, so it stays a question for the device check. The shared enforcement
+  below polls the position instead, so it doesn't rely on `onEvents` either way.
+- **Shape:** new `viewer/VideoTrim.kt`: pure `trimAction(positionMs, trimStart, trimEnd, editMode)` →
+  `None | SeekTo(ms) | PauseAt(ms)` (viewing: past end or >0.5 s before start ⇒ seek start; edit:
+  past end ⇒ pause at end) + `@Composable EnforceVideoTrim(player, trimStart, trimEnd, editMode)`
+  (STATE_READY ⇒ initial seek to start; 100 ms position poll while playing). `VideoPlayerPage`'s
+  inline listener is replaced by it (no copy). `ViewerEditState.durationKnown(dur)` (the regular
+  `onDurationKnown` body) — the secure page reports its player's duration so a secure item with no
+  `duration_secs` still gets a usable Trim slider. Secure trim source: the live edit while editing,
+  else `editStartFrom(item.cropMetadata, 0f)`.
+- **Tests:** JVM `trimAction` table (mutation-checked); `durationKnown` fills only an unset end;
+  wiring (via `testutil/mainSource`) that both video pages call `EnforceVideoTrim`.
+- **NOT doing:** media3 `ClippingConfiguration` (needs a re-prepare per edit and hides the trimmed-out
+  range from the Trim scrubber); any server change. Undo = `git revert`; nothing destructive.
+
+### (b) Private source-walk copies → `testutil/mainSource` — DONE
+Measured: not five but **ten** identical private `source(relative)` copies + `DiscoverSectionsWiringTest`'s
+lazy variant — all eleven now call `mainSource`, which also normalises CRLF (DiscoverSections did it
+privately; tests slice on `"
+    }
+"`). Left alone on purpose: `FastScrollWiringTest`, `RouteStackTest`,
+`LifecycleComposeGuardTest` walk the whole tree, not one file. Per-file test counts identical before/after
+(79 across the 12 files), suite 588/588.
+
 ## 5. Verification debt carried from the old todo.md (still open)
 **Owed on the S21+ (shipped + deployed; only the device check is left):** N1 (verified 11-26),
 N3 scroll/covers/GIFs (both clients), N5 toggle off ⇒ no secure prompt, N6 fast-scroller thumb,

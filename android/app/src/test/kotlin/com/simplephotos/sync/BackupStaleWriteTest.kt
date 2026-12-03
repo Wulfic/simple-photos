@@ -3,7 +3,7 @@ package com.simplephotos.sync
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 /**
  * TODO.md D4 — the upload loop wrote whole stale entities back over fresh rows.
@@ -22,7 +22,7 @@ import java.io.File
 class BackupStaleWriteTest {
 
     private val uploadLoop: String = run {
-        val src = source("com/simplephotos/sync/BackupWorker.kt")
+        val src = mainSource("com/simplephotos/sync/BackupWorker.kt")
         val start = src.indexOf("private suspend fun runBackupPass()")
         val end = src.indexOf("private fun generateVideoThumbnail(")
         check(start >= 0 && end > start) { "could not isolate the upload loop — the guard would pass vacuously" }
@@ -59,17 +59,5 @@ class BackupStaleWriteTest {
                 "matches its twin — it stays a duplicate tile forever",
             failure.contains("SyncStatus.FAILED"),
         )
-    }
-
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (dir != null) {
-            for (prefix in listOf("app/src/main/kotlin/", "src/main/kotlin/")) {
-                val f = File(dir, prefix + relative)
-                if (f.isFile) return f.readText()
-            }
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
     }
 }

@@ -13,7 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 /**
  * TODO.md D1: three differently-named WorkManager requests ran backup passes side
@@ -109,7 +109,7 @@ class BackupRunGateTest {
     /** Wiring guard — a gate with no call site is the Z1 "tested, wired into nothing" shape. */
     @Test
     fun `BackupWorker runs every pass through the gate and re-reads each row`() {
-        val src = source("com/simplephotos/sync/BackupWorker.kt")
+        val src = mainSource("com/simplephotos/sync/BackupWorker.kt")
         val doWork = src.substringAfter("override suspend fun doWork()").substringBefore("private suspend fun runBackupPass()")
         assertTrue("doWork must go through the single-flight gate", doWork.contains("backupGate.runExclusive"))
         assertTrue("a skipped run must re-arm the reactive trigger", doWork.contains("rescheduleReactive"))
@@ -117,17 +117,5 @@ class BackupRunGateTest {
             src.substringAfter("companion object").substringBefore("override suspend fun getForegroundInfo")
                 .contains("SingleFlight()"))
         assertTrue("each row must be re-read before upload", src.contains("stillNeedsUpload("))
-    }
-
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
-        while (dir != null) {
-            for (prefix in listOf("app/src/main/kotlin/", "src/main/kotlin/")) {
-                val f = File(dir, prefix + relative)
-                if (f.isFile) return f.readText()
-            }
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
     }
 }

@@ -3,7 +3,7 @@ package com.simplephotos.ui.screens.securegallery
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
+import com.simplephotos.testutil.mainSource
 
 class SecureGifPlaybackTest {
 
@@ -36,20 +36,8 @@ class SecureGifPlaybackTest {
 
     // ── Wiring: the helper is only worth something if the tile calls it ────
 
-    private fun source(relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir")).absoluteFile
-        while (dir != null) {
-            val candidate = File(dir, "app/src/main/kotlin/$relative")
-            if (candidate.isFile) return candidate.readText()
-            val here = File(dir, "src/main/kotlin/$relative")
-            if (here.isFile) return here.readText()
-            dir = dir.parentFile
-        }
-        throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
-    }
-
-    private val tile = source("com/simplephotos/ui/screens/securegallery/SecureItemTile.kt")
-    private val vm = source("com/simplephotos/ui/screens/securegallery/SecureGalleryViewModel.kt")
+    private val tile = mainSource("com/simplephotos/ui/screens/securegallery/SecureItemTile.kt")
+    private val vm = mainSource("com/simplephotos/ui/screens/securegallery/SecureGalleryViewModel.kt")
 
     @Test
     fun `the secure tile loads the full GIF when its thumbnail is a still`() {

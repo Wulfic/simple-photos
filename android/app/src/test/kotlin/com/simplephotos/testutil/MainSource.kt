@@ -11,17 +11,20 @@ import java.io.File
  * be found: an empty string would make every `contains` assertion pass or fail
  * for the wrong reason.
  *
- * Five older tests carry a private copy of this walk (SecureRemovalWiringTest,
- * ServerPhotoTwinsTest, BackupHashLookupWiringTest, BackupNetworkPolicyTest,
- * BackupRunGateTest, BackupStaleWriteTest); new tests use this one.
+ * Line endings are normalised to `\n`: a Windows checkout may be CRLF
+ * (autocrlf), and tests slice bodies on `"\n    }\n"`.
+ *
+ * Every single-file wiring test reads through this. Tests that walk the whole
+ * source tree (FastScrollWiringTest, RouteStackTest, LifecycleComposeGuardTest)
+ * locate the root themselves.
  */
 fun mainSource(relative: String): String {
     var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
     while (dir != null) {
-        val candidate = File(dir, "app/src/main/kotlin/$relative")
-        if (candidate.isFile) return candidate.readText()
-        val here = File(dir, "src/main/kotlin/$relative")
-        if (here.isFile) return here.readText()
+        for (prefix in listOf("app/src/main/kotlin/", "src/main/kotlin/")) {
+            val f = File(dir, prefix + relative)
+            if (f.isFile) return f.readText().replace("\r\n", "\n")
+        }
         dir = dir.parentFile
     }
     throw AssertionError("could not locate $relative from ${System.getProperty("user.dir")}")
