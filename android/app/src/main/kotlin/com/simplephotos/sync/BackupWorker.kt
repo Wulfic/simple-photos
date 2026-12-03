@@ -971,7 +971,7 @@ class BackupWorker @AssistedInject constructor(
 
     /** The dedup content hash: sha256(original)[..6] as lowercase hex. */
     private fun contentHashHex(digest: ByteArray): String =
-        digest.take(6).joinToString("") { "%02x".format(it) }
+        com.simplephotos.data.media.ContentHash.shortHex(digest)
 
     private fun sha256(bytes: ByteArray): ByteArray =
         java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -1020,16 +1020,9 @@ class BackupWorker @AssistedInject constructor(
      */
     private fun streamDigest(uri: android.net.Uri): ByteArray? {
         return try {
-            applicationContext.contentResolver.openInputStream(uri)?.use { input ->
-                val md = java.security.MessageDigest.getInstance("SHA-256")
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    md.update(buf, 0, n)
-                }
-                md.digest()
-            }
+            applicationContext.contentResolver.openInputStream(uri)?.use(
+                com.simplephotos.data.media.ContentHash::sha256
+            )
         } catch (e: Exception) {
             Log.w(TAG, "streamDigest failed for $uri: ${e.message}")
             null

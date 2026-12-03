@@ -77,6 +77,14 @@ interface PhotoDao {
     suspend fun updateSyncStatus(id: String, status: SyncStatus)
 
     /**
+     * Forget a row's device file after Free up space deleted it (V6). Matches the
+     * path too, so a row re-pointed at a new file since the scan keeps it.
+     * Returns rows changed.
+     */
+    @Query("UPDATE photos SET localPath = NULL WHERE localId = :localId AND localPath = :expectedPath")
+    suspend fun clearLocalPath(localId: String, expectedPath: String): Int
+
+    /**
      * Record a row's content hash WITHOUT touching any other column.
      *
      * The backup pass used to write `photo.copy(photoHash = …)` through [update]

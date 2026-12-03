@@ -61,6 +61,20 @@ data class HashMatchDto(
     @SerializedName("encrypted_thumb_blob_id") val encryptedThumbBlobId: String? = null,
 )
 
+/**
+ * `POST /api/photos/held` (V6). A hash absent from [held] is NOT held — the
+ * phone must keep that file. Servers before V6 answer 404.
+ */
+data class PhotosHeldResponse(val held: Map<String, HeldPhotoDto>? = null)
+
+/** A photo whose encrypted blob the server verified on its own disk. */
+data class HeldPhotoDto(
+    @SerializedName("photo_id") val photoId: String? = null,
+    @SerializedName("encrypted_blob_id") val encryptedBlobId: String? = null,
+    @SerializedName("size_bytes") val sizeBytes: Long? = null,
+    val secured: Boolean? = null,
+)
+
 data class RegisterEncryptedPhotoResponse(
     @SerializedName("photo_id") val photoId: String,
     val duplicate: Boolean? = null,

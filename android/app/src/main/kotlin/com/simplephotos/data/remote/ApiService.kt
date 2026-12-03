@@ -192,6 +192,12 @@ interface ApiService {
         @Body request: LookupHashesRequest
     ): LookupHashesResponse
 
+    /** Which of these content hashes the server holds ON DISK (V6 Free up space). */
+    @POST("api/photos/held")
+    suspend fun photosHeld(
+        @Body request: LookupHashesRequest
+    ): PhotosHeldResponse
+
     // ── Register encrypted photo ─────────────────────────────────────────
     @POST("api/photos/register-encrypted")
     suspend fun registerEncryptedPhoto(

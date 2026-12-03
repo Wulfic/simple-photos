@@ -18,7 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import android.util.Log
 import android.widget.Toast
+import android.app.Activity
 import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -500,14 +504,26 @@ fun SettingsScreen(
                 )
             }
 
-            // ── Free Up Space ────────────────────────────────────────────
-            val context = LocalContext.current
+            // ── Free Up Space (V6) ───────────────────────────────────────
             var showFreeUpDialog by remember { mutableStateOf(false) }
+            // Android 11+: the system's own delete confirmation. RESULT_OK means
+            // the system deleted the files; anything else means it did not.
+            val deleteLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartIntentSenderForResult()
+            ) { result -> viewModel.onDeleteRequestResult(result.resultCode == Activity.RESULT_OK) }
+            val pendingDelete = viewModel.pendingDeleteRequest
+            LaunchedEffect(pendingDelete, viewModel.deleteRequestLaunched) {
+                if (pendingDelete != null && !viewModel.deleteRequestLaunched) {
+                    viewModel.onDeleteRequestLaunched()
+                    deleteLauncher.launch(IntentSenderRequest.Builder(pendingDelete).build())
+                }
+            }
 
             SettingsCard(title = "Free Up Space", icon = Icons.Default.CleaningServices) {
                 if (viewModel.freeableCount > 0) {
                     Text(
-                        "${viewModel.freeableCount} photos already backed up to the server can be removed from this device, freeing up ${formatBytes(viewModel.freeableBytes)}.",
+                        "${viewModel.freeableCount} photos and videos verified on the server can be removed from this device, freeing up ${formatBytes(viewModel.freeableBytes)}." +
+                            if (viewModel.freeableSecured > 0) " ${viewModel.freeableSecured} of them are in your Secure Gallery." else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -544,14 +560,18 @@ fun SettingsScreen(
                     title = { Text("Free Up Space?") },
                     text = {
                         Text(
-                            "This will permanently delete ${viewModel.freeableCount} photos and videos from your device that have already been backed up to the server.\n\nYou'll free up approximately ${formatBytes(viewModel.freeableBytes)}.\n\nThis cannot be undone. The files will still be available on your server."
+                            "This will permanently delete up to ${viewModel.freeableCount} photos and videos from this device" +
+                                (if (viewModel.freeableSecured > 0) ", including ${viewModel.freeableSecured} in your Secure Gallery" else "") +
+                                ". Each file is re-checked against the server copy first; anything that doesn't match is kept.\n\n" +
+                                "You'll free up approximately ${formatBytes(viewModel.freeableBytes)}. They also leave your phone's own gallery app.\n\n" +
+                                "This cannot be undone on the device. The files stay on your server."
                         )
                     },
                     confirmButton = {
                         Button(
                             onClick = {
                                 showFreeUpDialog = false
-                                viewModel.freeUpSpace(context) { _ -> }
+                                viewModel.freeUpSpace()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                         ) {
