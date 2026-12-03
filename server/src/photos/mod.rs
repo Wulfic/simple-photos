@@ -22,6 +22,7 @@ pub mod burst;
 pub mod date_repair;
 pub mod encryption;
 pub mod handlers;
+pub mod held;
 pub mod metadata;
 pub mod metadata_edit;
 pub mod models;

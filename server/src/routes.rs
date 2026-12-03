@@ -331,6 +331,7 @@ fn photo_routes() -> Router<AppState> {
             "/photos/lookup-hashes",
             post(crate::photos::handlers::lookup_hashes),
         )
+        .route("/photos/held", post(crate::photos::held::held))
         .route("/photos/upload", post(crate::photos::upload::upload_photo))
         .route("/photos/{id}/file", get(crate::photos::serve::serve_photo))
         .route(
