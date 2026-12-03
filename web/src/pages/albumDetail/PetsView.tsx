@@ -9,7 +9,7 @@ import { useAuthStore } from "../../store/auth";
 import SmartClusterList from "./SmartClusterList";
 import SmartAlbumDetail from "./SmartAlbumDetail";
 import { resolvePhotosByServerId } from "./resolveServerPhotos";
-import { clusterFaceCropStyle } from "../../utils/thumbnailCss";
+import { clusterFaceBox } from "../../utils/thumbnailCss";
 
 const PetIcon = (
   <svg className="w-10 h-10 text-fg-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -37,10 +37,10 @@ export function PetsView() {
         title: cluster.label || `Unknown ${cluster.species}`,
         alt: cluster.label || cluster.species,
         // Same framing the People tiles get (#48d). The maths in
-        // `clusterFaceCropStyle` is about a normalised box, not about faces, so
-        // the pet's box goes through the identical path — and returns undefined
+        // `clusterFaceBox` framing is about a normalised box, not about faces, so
+        // the pet's box goes through the identical path — and returns null
         // when the server has no box, leaving the plain cover crop.
-        imgStyle: clusterFaceCropStyle(cluster),
+        faceBox: clusterFaceBox(cluster),
         meta: (
           <p className="text-xs text-fg-muted text-center">
             {cluster.photo_count} photo{cluster.photo_count !== 1 ? "s" : ""}

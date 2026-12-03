@@ -16,7 +16,8 @@ import { getErrorMessage } from "../utils/formatters";
 import { diagnosticLogger } from "../utils/diagnosticLogger";
 import { loadWithRetry } from "../utils/loadWithRetry";
 import { cachedDiscover, rememberDiscover, type DiscoverSection } from "../gallery/discoverCache";
-import { clusterFaceCropStyle } from "../utils/thumbnailCss";
+import { clusterFaceBox } from "../utils/thumbnailCss";
+import { FaceFramedImg } from "../components/FaceFramedImg";
 import { randomUuid } from "../utils/uuid";
 import { toast } from "../store/toast";
 import { useIsBackupServer } from "../hooks/useIsBackupServer";
@@ -690,16 +691,13 @@ export default function Albums() {
               >
                 <div className="relative aspect-square bg-surface-raised rounded-full mb-2 mx-auto w-20 h-20 flex items-center justify-center overflow-hidden">
                   {peopleThumbUrls[cluster.id] ? (
-                    <img
+                    // Same face framing as the full People page (#48d): this
+                    // row rendered a plain cover-crop, so the same person's
+                    // tile was framed differently in two places.
+                    <FaceFramedImg
                       src={peopleThumbUrls[cluster.id]}
                       alt={cluster.label || "Unknown"}
-                      // Same face framing as the full People page (#48d): this
-                      // row rendered a plain cover-crop, so the same person's
-                      // tile was framed differently in two places.
-                      style={clusterFaceCropStyle(cluster)}
-                      // Parent clips; see SmartClusterList for why the image
-                      // must not round itself.
-                      className="w-full h-full object-cover"
+                      box={clusterFaceBox(cluster)}
                     />
                   ) : (
                     <svg className="w-10 h-10 text-fg-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -749,20 +747,17 @@ export default function Albums() {
                 onClick={() => navigate(`/albums/smart-pets/${cluster.id}`)}
                 className="card card-interactive p-3 cursor-pointer"
               >
-                {/* `relative` is load-bearing, not tidying: clusterFaceCropStyle
+                {/* `relative` is load-bearing, not tidying: FaceFramedImg
                     positions the image absolutely, so without a positioned
                     ancestor here the blown-up thumb escapes the tile entirely. */}
                 <div className="relative aspect-square bg-surface-raised rounded-full mb-2 mx-auto w-20 h-20 flex items-center justify-center overflow-hidden">
                   {petThumbUrls[cluster.id] ? (
-                    <img
+                    // Same pet framing as the full Pets page (#48d) — the
+                    // mistake #48(d) already caught on the People row.
+                    <FaceFramedImg
                       src={petThumbUrls[cluster.id]}
                       alt={cluster.label || cluster.species}
-                      // Same pet framing as the full Pets page (#48d) — the
-                      // mistake #48(d) already caught on the People row.
-                      style={clusterFaceCropStyle(cluster)}
-                      // Parent clips; rounding the image itself would round the
-                      // zoomed window instead of the tile.
-                      className="w-full h-full object-cover"
+                      box={clusterFaceBox(cluster)}
                     />
                   ) : (
                     <svg className="w-10 h-10 text-fg-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>

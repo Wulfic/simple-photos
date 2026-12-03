@@ -10,7 +10,7 @@ import { useAppNavigate } from "../../hooks/useAppNavigate";
 import SmartClusterList from "./SmartClusterList";
 import SmartAlbumDetail from "./SmartAlbumDetail";
 import { resolvePhotosByServerId } from "./resolveServerPhotos";
-import { clusterFaceCropStyle } from "../../utils/thumbnailCss";
+import { clusterFaceBox } from "../../utils/thumbnailCss";
 
 const PersonIcon = (
   <svg className="w-10 h-10 text-fg-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -62,7 +62,7 @@ export function PeopleView() {
         href: `/albums/smart-people/${cluster.id}`,
         title: cluster.label || "Unknown Person",
         alt: cluster.label || "Unknown",
-        imgStyle: clusterFaceCropStyle(cluster),
+        faceBox: clusterFaceBox(cluster),
         meta: (
           <p className="text-xs text-fg-muted text-center">
             {cluster.photo_count} photo{cluster.photo_count !== 1 ? "s" : ""}

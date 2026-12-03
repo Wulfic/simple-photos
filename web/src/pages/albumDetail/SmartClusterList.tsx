@@ -8,11 +8,13 @@
  *
  * Representative thumbnails come from the shared useIdbThumbnailMap hook.
  */
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAppNavigate } from "../../hooks/useAppNavigate";
 import AppHeader from "../../components/AppHeader";
 import { GallerySkeleton } from "../../components/skeletons";
 import DetailHeader from "../../components/DetailHeader";
+import { FaceFramedImg } from "../../components/FaceFramedImg";
+import type { FaceBox } from "../../utils/thumbnailCss";
 import { useIdbThumbnailMap } from "../../hooks/useIdbThumbnailMap";
 
 export interface ClusterCard {
@@ -28,11 +30,10 @@ export interface ClusterCard {
   alt: string;
   /** Muted text line(s) rendered under the title. */
   meta: ReactNode;
-  /** Optional CSS applied to the thumbnail <img> — used by People to zoom the
-   *  tile onto the detected face (see computeFaceCropStyle). That style
-   *  positions the image absolutely, which is why both tile bodies below are
-   *  `relative`; without it the crop would anchor to the page. */
-  imgStyle?: CSSProperties;
+  /** Face (or pet) box the square "avatar" tile frames onto — People and Pets
+   *  (see `FaceFramedImg`). The framed image is positioned absolutely, which is
+   *  why the tile body is `relative`. Ignored by the 16:9 "card" variant. */
+  faceBox?: FaceBox | null;
 }
 
 interface SmartClusterListProps<T> {
@@ -163,7 +164,7 @@ function ClusterTile({
             // No `rounded-full` on the image: the parent already clips, and
             // rounding a face-cropped image rounds it at its blown-up size,
             // which can cut a corner-anchored crop back off the tile.
-            <img src={thumbUrl} alt={card.alt} style={card.imgStyle} className="w-full h-full object-cover" />
+            <FaceFramedImg src={thumbUrl} alt={card.alt} box={card.faceBox ?? null} />
           ) : (
             placeholder
           )}
@@ -177,7 +178,7 @@ function ClusterTile({
     <div onClick={onClick} className="card card-interactive cursor-pointer overflow-hidden">
       <div className="relative aspect-video bg-surface-raised flex items-center justify-center overflow-hidden">
         {thumbUrl ? (
-          <img src={thumbUrl} alt={card.alt} style={card.imgStyle} className="w-full h-full object-cover" />
+          <img src={thumbUrl} alt={card.alt} className="w-full h-full object-cover" />
         ) : (
           placeholder
         )}
