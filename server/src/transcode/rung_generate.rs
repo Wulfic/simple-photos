@@ -636,15 +636,33 @@ pub async fn generate_one(
         };
 
     // ── Probe: the only geometry this function trusts ────────────────────────
-    let info = probe::probe_video_stream(&source_path)
-        .await
-        .map_err(|e| format!("probe source: {e}"))?;
-
-    if info.width <= 0 || info.height <= 0 {
-        return Ok(Verdict::Skipped(
-            "probe returned no usable dimensions".into(),
-        ));
-    }
+    // §4i d3: a file that probes as "not a video" is charged an attempt, exactly
+    // like a failed encode. Before, this returned before `begin_attempt`, so
+    // nothing was ever recorded and the candidate query (which does honour the
+    // cap) re-selected the file every sweep — 2 live videos, 48 ERROR lines a
+    // day, forever. `Unavailable` (no ffprobe, timeout, spawn error) is the
+    // HOST's fault and stays uncharged: charging it would retire every healthy
+    // video on a box that is briefly missing ffprobe.
+    let info = match probe::probe_video_stream(&source_path).await {
+        Ok(info) if info.width > 0 && info.height > 0 => info,
+        Ok(_) => {
+            return Err(charge_unprobeable(
+                pool,
+                &candidate.photo_id,
+                "probe source: probe returned no usable dimensions",
+            )
+            .await)
+        }
+        Err(e @ probe::ProbeError::NoVideoStream) => {
+            return Err(charge_unprobeable(
+                pool,
+                &candidate.photo_id,
+                &format!("probe source: {e}"),
+            )
+            .await)
+        }
+        Err(e @ probe::ProbeError::Unavailable(_)) => return Err(format!("probe source: {e}")),
+    };
 
     // Bounded by ffprobe's decode-health window, so this costs a few seconds
     // rather than a full decode of a 4K file. `None` on failure means "not
@@ -785,6 +803,24 @@ pub async fn generate_one(
 /// stored path is what the serve layer uses, and a rendition pass that derives
 /// its own would silently diverge for any blob written before a path-scheme
 /// change.
+/// Charge an attempt for a source the probe says is not a usable video, and
+/// return the error to report. Keyed on the 1080 tier like
+/// [`rung_queue::mark_rung_not_needed`]: no rung was planned, so there is no
+/// real short edge, and the candidate queries read ANY non-source row at the
+/// cap as terminal. The row carries no locator, so no picker ever sees it.
+async fn charge_unprobeable(pool: &sqlx::SqlitePool, photo_id: &str, error: &str) -> String {
+    let attempt = match rung_queue::begin_attempt(pool, photo_id, TIER_1080_SHORT_EDGE).await {
+        Ok(n) => n,
+        Err(e) => return format!("{error} (and charging the attempt failed: {e})"),
+    };
+    if let Err(e) =
+        rung_queue::record_failure(pool, photo_id, TIER_1080_SHORT_EDGE, attempt, error).await
+    {
+        return format!("{error} (and recording the failure failed: {e})");
+    }
+    error.to_string()
+}
+
 async fn blob_file_path(
     pool: &sqlx::SqlitePool,
     storage_root: &Path,
@@ -1250,6 +1286,70 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(attempts, 0);
+    }
+
+    /// §4i d3, the live shape: `20260609_015118.MP4` probes as "no decodable
+    /// video stream" and was re-selected by the codec backfill every hourly
+    /// sweep, forever, because the probe failure returned before any attempt
+    /// was charged. Three sweeps must retire it; two must not.
+    #[tokio::test]
+    async fn an_unprobeable_video_is_retired_from_the_backfill_after_the_cap() {
+        let ffprobe = std::process::Command::new("ffprobe")
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ffprobe {
+            // Without ffprobe the probe is `Unavailable` — deliberately uncharged.
+            eprintln!("ffprobe unavailable — skipping");
+            return;
+        }
+
+        let root = TempRoot::new("unprobeable");
+        let rel = "videos/broken.mp4";
+        std::fs::create_dir_all(root.0.join("videos")).unwrap();
+        std::fs::write(root.0.join(rel), b"not a video, just bytes in a .mp4").unwrap();
+
+        let pool = test_pool().await;
+        // Known-small geometry: a codec-backfill candidate, not a ladder one.
+        insert_video(&pool, "p1", rel, 640, 480).await;
+
+        for sweep in 1..=MAX_RUNG_ATTEMPTS {
+            let candidates = rung_queue::find_codec_backfill_candidates(&pool, 10)
+                .await
+                .unwrap();
+            assert_eq!(
+                candidates.len(),
+                1,
+                "sweep {sweep}: still owed an attempt, so still a candidate"
+            );
+            let err = generate_one(&pool, &root.0, None, &candidates[0], 1)
+                .await
+                .expect_err("an unprobeable file must fail");
+            assert!(err.starts_with("probe source:"), "sweep {sweep}: {err}");
+        }
+
+        let after = rung_queue::find_codec_backfill_candidates(&pool, 10)
+            .await
+            .unwrap();
+        assert!(
+            after.is_empty(),
+            "after {MAX_RUNG_ATTEMPTS} failed probes the file must be retired, got {after:?}"
+        );
+        let (attempts, last_error): (i64, Option<String>) = sqlx::query_as(
+            "SELECT attempt_count, last_error FROM video_renditions WHERE photo_id = 'p1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attempts, MAX_RUNG_ATTEMPTS);
+        assert!(last_error.unwrap_or_default().starts_with("probe source:"));
+        assert!(
+            list_renditions(&pool, "p1").await.unwrap().is_empty(),
+            "a retirement marker must never surface in the picker"
+        );
     }
 
     /// A photo still in the encryption backlog must be left alone. Both clients
