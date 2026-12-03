@@ -7,7 +7,7 @@ use axum::Json;
 use serde::Deserialize;
 
 use super::orphan_thumbs::{self, PurgeReport, RestoreReport, SweepOptions, SweepReport};
-use super::{gif_thumbs, secure_reclaim};
+use super::{animated_retag, gif_thumbs, secure_reclaim};
 use crate::audit::{self, AuditEvent};
 use crate::auth::middleware::AuthUser;
 use crate::error::AppError;
@@ -362,6 +362,85 @@ pub async fn purge_gif_thumbnails(
                 "purged": report.purged,
                 "bytes": report.bytes,
                 "failed": report.failed,
+            })),
+        )
+        .await;
+    }
+    Ok(Json(report))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AnimatedRetagRequest {
+    #[serde(default)]
+    pub apply: bool,
+    pub confirm_count: Option<u64>,
+}
+
+/// `POST /api/admin/maintenance/animated-retag` — re-tag animated images
+/// (animated WebP, GIFs under another name) stored as `photo` (TODO.md §1 O1).
+/// Dry run unless `apply` + matching `confirm_count`.
+pub async fn retag_animated(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<AnimatedRetagRequest>,
+) -> Result<Json<animated_retag::RetagReport>, AppError> {
+    require_admin(&state, &auth).await?;
+    let root = (**state.storage_root.load()).clone();
+    // Phone uploads exist only as encrypted blobs: the key is needed to read
+    // them even in a dry run, or the count would miss them.
+    let key = crate::crypto::load_wrapped_key(&state.pool, &state.config.auth.jwt_secret)
+        .await
+        .map_err(|e| AppError::Internal(format!("loading the server encryption key: {e}")))?;
+    let report = animated_retag::retag(
+        &state.pool,
+        &root,
+        key,
+        animated_retag::RetagOptions {
+            apply: req.apply,
+            confirm_count: req.confirm_count,
+        },
+    )
+    .await?;
+    if req.apply {
+        audit::log(
+            &state,
+            AuditEvent::AdminAction,
+            Some(&auth.user_id),
+            &headers,
+            Some(serde_json::json!({
+                "action": "animated_retag",
+                "run_id": report.run_id,
+                "retagged": report.retagged,
+                "skipped_changed": report.skipped_changed,
+                "unreadable": report.unreadable,
+            })),
+        )
+        .await;
+    }
+    Ok(Json(report))
+}
+
+/// `POST /api/admin/maintenance/animated-retag/undo`
+pub async fn undo_animated_retag(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Json(req): Json<RunRequest>,
+) -> Result<Json<animated_retag::UndoReport>, AppError> {
+    require_admin(&state, &auth).await?;
+    let report = animated_retag::undo(&state.pool, &req.run_id, req.apply).await?;
+    if req.apply {
+        audit::log(
+            &state,
+            AuditEvent::AdminAction,
+            Some(&auth.user_id),
+            &headers,
+            Some(serde_json::json!({
+                "action": "animated_retag_undo",
+                "run_id": report.run_id,
+                "restored": report.restored,
+                "photo_changed": report.photo_changed,
             })),
         )
         .await;

@@ -459,8 +459,11 @@ pub async fn restore_from_trash(
         // blobs and drops `blob_format`.
         let restored_blobs = super::snapshot::restore_blobs(&mut tx, &trash_id).await?;
         if restored_blobs.is_empty() {
+            // `gif` is the blob type of GIF *bytes*; an animated WebP is
+            // media_type `gif` (O1) but its blob is an ordinary photo blob.
             let blob_type = match row.media_type.as_str() {
-                "gif" => "gif",
+                "gif" if row.mime_type == "image/gif" => "gif",
+                "gif" => "photo",
                 "video" => "video",
                 "audio" => "audio",
                 _ => "photo",

@@ -18,6 +18,7 @@
 //! - [`date_repair`]     — Batch `taken_at` repair: dry run by default, undo log.
 //! - [`utils`]           — Timestamp normalization and content hashing.
 
+pub mod animated;
 pub mod burst;
 pub mod date_repair;
 pub mod encryption;

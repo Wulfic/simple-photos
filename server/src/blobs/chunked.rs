@@ -272,6 +272,41 @@ fn decrypt_blob_file_to_file_inner(key: &[u8; 32], src: &Path, dst: &Path) -> Re
     }
 }
 
+/// Largest v1 (monolithic) blob [`decrypt_head_from_file`] will read whole. v1
+/// is only written below [`CHUNKED_THRESHOLD_BYTES`]; base64 inflates that by
+/// 4/3, so anything past 64 MiB is not a v1 media blob worth sniffing.
+const V1_HEAD_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The first `n` plaintext media bytes of an encrypted blob file, in either
+/// format — for content sniffing (O1: is this "photo" really an animated
+/// image?). v2 decrypts only the first frame; v1 has one AES-GCM frame for the
+/// whole envelope, so it is read and authenticated whole (it is small by
+/// construction). Fewer than `n` bytes when the media is shorter.
+/// **Blocking** — run inside `spawn_blocking`.
+pub fn decrypt_head_from_file(key: &[u8; 32], src: &Path, n: usize) -> Result<Vec<u8>, String> {
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let mut f = std::fs::File::open(src).map_err(|e| format!("open blob: {e}"))?;
+    let mut magic = [0u8; MAGIC.len()];
+    let got = read_filled(&mut f, &mut magic).map_err(|e| format!("read magic: {e}"))?;
+    if got == MAGIC.len() && magic == MAGIC {
+        drop(f);
+        return decrypt_chunked_range_from_file(key, src, 0, n as u64 - 1);
+    }
+    let len = f.metadata().map_err(|e| format!("stat blob: {e}"))?.len();
+    if len > V1_HEAD_MAX_BYTES {
+        return Err(format!(
+            "v1 blob of {len} bytes is over the {V1_HEAD_MAX_BYTES}-byte sniff cap"
+        ));
+    }
+    drop(f);
+    let enc = std::fs::read(src).map_err(|e| format!("read v1 blob: {e}"))?;
+    let mut bytes = decrypt_v1_to_bytes(key, &enc)?;
+    bytes.truncate(n);
+    Ok(bytes)
+}
+
 /// Per-frame ciphertext overhead: 12-byte nonce + 16-byte AES-GCM tag.
 const FRAME_OVERHEAD: u64 = 12 + 16;
 
@@ -562,6 +597,45 @@ mod tests {
             assert_eq!(out, data, "size {size}");
             let _ = std::fs::remove_file(&src);
             let _ = std::fs::remove_file(&dst);
+        }
+    }
+
+    #[test]
+    fn decrypt_head_reads_the_leading_bytes_of_both_formats() {
+        use base64::Engine;
+        let key = [0x55u8; 32]; // codeql[rust/hard-coded-cryptographic-value] -- test fixture
+        let media: Vec<u8> = (0..(CHUNK_SIZE + 77)).map(|i| (i % 251) as u8).collect();
+
+        // v2: only the first frame is needed for the head.
+        let src = tmp_path("head_src.bin");
+        let v2 = tmp_path("head_v2.spb2");
+        std::fs::write(&src, &media).unwrap();
+        encrypt_file_chunked(&key, &src, &v2, b"{\"v\":2}").unwrap();
+        assert_eq!(decrypt_head_from_file(&key, &v2, 32).unwrap(), media[..32]);
+
+        // v1: the envelope's base64 `data`, decoded, then cut to n.
+        let small = &media[..1000];
+        let envelope = serde_json::json!({
+            "v": 1,
+            "mime_type": "image/jpeg",
+            "data": base64::engine::general_purpose::STANDARD.encode(small),
+        });
+        let v1 = tmp_path("head_v1.bin");
+        std::fs::write(
+            &v1,
+            crypto::encrypt(&key, &serde_json::to_vec(&envelope).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(decrypt_head_from_file(&key, &v1, 32).unwrap(), small[..32]);
+        // Shorter media than asked for: all of it, no error.
+        assert_eq!(decrypt_head_from_file(&key, &v1, 5000).unwrap(), small);
+
+        // Wrong key: an error, never garbage bytes.
+        assert!(decrypt_head_from_file(&[0u8; 32], &v1, 32).is_err());
+        assert!(decrypt_head_from_file(&[0u8; 32], &v2, 32).is_err());
+
+        for p in [&src, &v2, &v1] {
+            let _ = std::fs::remove_file(p);
         }
     }
 

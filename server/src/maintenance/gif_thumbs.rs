@@ -111,7 +111,8 @@ fn facts_sql() -> String {
                    tb.id AS thumb_blob_id, tb.user_id AS thumb_owner, \
                    tb.size_bytes AS thumb_size, tb.storage_path AS thumb_storage_path \
             FROM photos p JOIN blobs tb ON tb.id = p.encrypted_thumb_blob_id \
-            WHERE p.media_type = 'gif' AND p.file_path <> '' AND tb.size_bytes > ?1 \
+            WHERE p.media_type = 'gif' AND p.mime_type = 'image/gif' \
+              AND p.file_path <> '' AND tb.size_bytes > ?1 \
               AND (?2 IS NULL OR p.id = ?2) \
          ), refs AS ( \
             SELECT id, COUNT(*) AS n FROM ({}) \

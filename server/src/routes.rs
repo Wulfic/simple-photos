@@ -258,6 +258,15 @@ fn admin_routes() -> Router<AppState> {
             "/admin/maintenance/gif-thumbnails/purge",
             post(crate::maintenance::handlers::purge_gif_thumbnails),
         )
+        // Re-tag animated images stored as `photo` (TODO.md §1 O1) — dry run unless apply
+        .route(
+            "/admin/maintenance/animated-retag",
+            post(crate::maintenance::handlers::retag_animated),
+        )
+        .route(
+            "/admin/maintenance/animated-retag/undo",
+            post(crate::maintenance::handlers::undo_animated_retag),
+        )
 }
 
 // ── Google Photos / metadata import ──────────────────────────────────

@@ -453,7 +453,7 @@ pub async fn register_encrypted_photo(
     State(state): State<AppState>,
     auth: AuthUser,
     headers: HeaderMap,
-    Json(req): Json<RegisterEncryptedPhotoRequest>,
+    Json(mut req): Json<RegisterEncryptedPhotoRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), AppError> {
     // Verify the blob actually exists and belongs to this user.
     let blob_exists: Option<(String,)> =
@@ -521,7 +521,7 @@ pub async fn register_encrypted_photo(
 
     let photo_id = Uuid::new_v4().to_string();
     let now = utc_now_iso();
-    let media_type = req.media_type.clone().unwrap_or_else(|| {
+    let mut media_type = req.media_type.clone().unwrap_or_else(|| {
         if req.mime_type.starts_with("video/") {
             "video".to_string()
         } else if req.mime_type == "image/gif" {
@@ -530,6 +530,23 @@ pub async fn register_encrypted_photo(
             "photo".to_string()
         }
     });
+    // O1: the client's MIME is extension-derived on the phone, so a GIF saved
+    // as `.jpeg` or any animated WebP arrives as `photo`. Read the blob's first
+    // bytes and store what the content is.
+    let storage_root = (**state.storage_root.load()).clone();
+    if let Some((mime, animated)) = super::animated::reclassify_upload(
+        &state.pool,
+        &storage_root,
+        &state.config.auth.jwt_secret,
+        &auth.user_id,
+        &req.encrypted_blob_id,
+        &media_type,
+    )
+    .await
+    {
+        media_type = animated.to_string();
+        req.mime_type = mime.to_string();
+    }
 
     match insert_registered_photo(
         &state.pool,
