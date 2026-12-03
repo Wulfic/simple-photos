@@ -10,8 +10,8 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-03):** CT132 runs `2ac4d8d` (migr 49). Rollback image `rollback-fa7dabe`,
-backup `/root/sp-deploy-backups/s12-20261203-082244/` — procedure in `TODO-completed.md` §4i (e).
+**Box state (2026-12-03 13:09Z):** CT132 runs `04e7a7a` (migr 49). Rollback image `rollback-6bfe2d6`,
+backup `/root/sp-deploy-backups/s15-o4-20261203-130537/` — procedure in §1 O4 / `TODO-completed.md` §4i (e).
 
 ---
 
@@ -39,7 +39,7 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
       reproduces on the updated APK, AFTER the N8 repair** ⇒ N8 did not fix the split case.
 - [ ] **O3 Pet detection is poor.** Quantify misses / false positives before changing anything.
       Owner 12-03: still poor on the updated APK.
-- [ ] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
+- [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).
   - **Measured 12-03 (live snapshot 12:00Z, 11,610 face detections, 967 listed People clusters):**
@@ -87,6 +87,12 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     simple-photos-server:latest` · `git reset --hard 6bfe2d6` · `tar -C web -xzf <B>/web-dist.tgz` ·
     `cp <B>/simple-photos.apk downloads/simple-photos.apk` · `docker compose up -d --force-recreate`
     (in `docker-instances/simple-photos`). Blast radius: read-only query order + client rendering.
+  - **DEPLOYED 2026-12-03 13:09Z** box `04e7a7a` (server + web + APK) via `deploy-fresh.ps1 -NoWipe
+    -SkipAssets`. Verified: HEAD clean, image `7450e66d0dc9` started 13:09:23Z, restarts 0, health 200,
+    `/ai/faces` unauth 401, migr 49, 17,570 photos / 25,634 secure items unchanged, served APK
+    `227378f1…` = local build, **0 ERROR / 0 WARN** since boot.
+  - **Owed (owner):** install the APK; People and Pets pages + the Albums-page rows (both clients) and
+    the web info-panel face chip: faces not stretched, crop on the face; tiles appear without a jump.
 - [x] **O10 ⚠ Re-login pass shows duplicates — INCLUDING Secure Gallery items** (owner 12-03,
       Android, updated APK). After logging back in: nothing is re-encrypted (N4 confirmed), but
       while the pass runs (a) the in-app **banner** (not the notification — owner confirmed 12-03)
