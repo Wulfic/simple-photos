@@ -97,6 +97,58 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O7 Adding ~900 items to an album → temporary 401 in the Secure Gallery** until the owner
       backed out and came back in. Large-batch add; likely secure-token expiry/refresh during a long
       operation. Find the exact failing request.
+  - **Measured 12-03 (audit_log, live snapshot):** Android uploaded a 316 KB album manifest at
+    08:43/08:44Z (the ~900 add). At **10:27:25–10:27:53 Android made 30 `/auth/refresh` calls in
+    28 s**, while its access token (refreshed 09:31:16, TTL 3600) was still valid ⇒ those 401s were
+    NOT access-token expiry. Nothing logged them: client_logs have no 401, and the server's media
+    gate (`require_secure_access`) returns 401 without a log line.
+  - **Root cause:** the secure unlock token (`sec_<issued>_<tag>`) has a **hard 1-hour TTL from
+    unlock** (`secure_token::TOKEN_TTL_SECS`), and nothing renews it while the gallery is in use.
+    After the hour, every secure thumbnail/media request 401s. Both clients read any 401 as "access
+    token expired" ⇒ Android refreshes once per failing request (the storm; each one rotates the
+    refresh token), the retry 401s again, tiles stay broken. Re-entering the screen = a new unlock
+    = a new token, which is why backing out fixed it. The 900-item add only kept the owner in the
+    gallery past the hour. Web has the same misreading (core.ts refreshes on every 401) and
+    re-locks only when a LIST call fails, never on media.
+  - **Owner decision 12-03:** stay unlocked while in use; lock after ~1 h unused, or on leaving.
+  - **Plan (3 commits: server, Android, web):**
+    1. Server: `AppError::GalleryLocked` ⇒ 401 + header `X-Gallery-Locked: 1` + `error_code:
+       "gallery_locked"`, used by EVERY gallery-token rejection (media gate `access.rs`,
+       `require_header`, the two copies in `secure.rs` folded into `require_header`), each logged
+       WARN with the reason. New `POST /api/galleries/secure/renew`: valid `X-Gallery-Token`
+       required ⇒ fresh token (same shape as unlock). An expired token can't renew ⇒ idle lock holds.
+    2. Android: the authenticator never refreshes on an `X-Gallery-Locked` 401 — it reports it to
+       `GalleryTokenHolder` and the Secure Gallery drops to its unlock gate ("session expired").
+       While the screen is STARTED (nav-entry lifecycle: on screen + app foreground) the VM renews
+       a token older than 10 min (checked each minute) ⇒ the idle lock lands 50–60 min after the
+       last use. VM token and holder token stay one value (list calls send both). Leaving the
+       screen clears the holder (only if it still holds this VM's token — multi-window).
+    3. Web: `request()` never refreshes on an `X-Gallery-Locked` 401 — it clears the token (the
+       page's clear listener drops to the gate). `useGalleryTokenRenewal` runs on the Secure
+       Gallery page and the secure viewer while the tab is visible; list calls read the CURRENT
+       token at call time.
+  - **Tests:** server — the marker on every rejection site; renew: valid ⇒ new token, expired /
+    missing ⇒ marked 401. Android — authenticator: marked 401 ⇒ no refresh + rejection reported;
+    plain 401 ⇒ refresh (unchanged); renewal policy (age/issued parse/foreground). Web — core.ts:
+    marked 401 ⇒ no `/auth/refresh`, token cleared, no logout; renewal policy.
+  - **NOT doing:** a longer TTL (an hour unused still locks); renewing outside the secure screens.
+    (Android's `@Header` + interceptor double `X-Gallery-Token` WAS fixed: the interceptor now
+    skips a request that names its own — otherwise the authenticator read a different value
+    than the server judged.)
+  - **Deploy:** server image (+web bundle) per §4i (e): backup + rollback image + verify; APK.
+  - **DONE:** `0d5684e` server (unit 773/773; E2E test_113 + 06/111/94 = 77 passed) · `2633339`
+    Android (606/606, lint 0; policy test RED 3/5 with the marker branch off) · `7ef3a15` web
+    (466/466, tsc clean; core test RED 3/4 on HEAD's core.ts).
+  - **Backup 12-03 12:35Z** `/root/sp-deploy-backups/s14-o7-20261203-123452/` (CT132): keyed DB
+    export (quick_check ok, migr 49, 17,570 photos / 25,634 secure items = live), served APK
+    (`ddb0c9c7…`), `web-dist.tgz`, GIT_HEAD `2ac4d8d`, SHA256SUMS; image `rollback-2ac4d8d`
+    (`e7dd0b474566`). No migration in O7 ⇒ code rollback is complete on its own.
+    **Rollback (CT132, /opt/simple-photos):** `docker tag simple-photos-server:rollback-2ac4d8d
+    simple-photos-server:latest` · `git reset --hard 2ac4d8d` · `tar -C web -xzf <B>/web-dist.tgz` ·
+    `cp <B>/simple-photos.apk downloads/simple-photos.apk` · `docker compose up -d --force-recreate`
+    (in `docker-instances/simple-photos`). Old APKs keep working against the new server (the
+    marker is a header; renew is additive) and the new APK against the old one (no marker ⇒ old
+    behaviour; renew 404 ⇒ logged, token simply expires as before).
 - [ ] **O8 Scroll position lost after adding items to an album** (and similar actions). The grid
       should return to where the user was, not the top — users have to scroll through thousands of
       items to get back.
