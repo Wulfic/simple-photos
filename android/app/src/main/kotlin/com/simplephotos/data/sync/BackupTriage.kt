@@ -26,7 +26,12 @@ class BackupTriage(
     private val lookup: ServerHashLookup,
     /** Adopt the server's copy: mark the row synced with these ids, collapse twins. */
     private val adopt: suspend (Row, String, HashLookup.Held) -> Unit,
-    /** Store the fresh hash on the not-yet-uploaded row. */
+    /**
+     * Store the fresh hash on a not-yet-uploaded row the triage has DECIDED is not
+     * on the server (a local twin, or a definitive "absent"). Never for an adopted
+     * row or an unanswered one — the hash is what clears a device row for the
+     * library grid (O10), so it must mean "verified".
+     */
     private val remember: suspend (Row, String) -> Unit,
     private val chunkSize: Int = DEFAULT_CHUNK,
 ) {
@@ -60,22 +65,37 @@ class BackupTriage(
                 if (h == null) unreadable++
                 h?.let { row to it }
             }
-            for ((row, h) in hashed) {
-                hashes[row.localId] = h
-                remember(row, h)
-            }
+            for ((row, h) in hashed) hashes[row.localId] = h
             lookup.prefetch(hashed.filter { (row, h) -> row.askServer && h !in synced }.map { it.second })
+            // Decide FIRST, then remember (O10). The stored hash is a verdict, not a
+            // cache: the library grid draws a device row only once it carries one,
+            // and the banner counts it as encryption work. Writing it for the whole
+            // chunk before the lookup made every chunk read as ~200 uploads until
+            // adopted (the banner flickered once per chunk) and would clear a row the
+            // server never answered for — possibly a Secure Gallery photo.
             for ((row, h) in hashed) {
                 when {
-                    h in synced -> twins++
-                    !row.askServer -> upload++
+                    h in synced -> {
+                        twins++
+                        remember(row, h)
+                    }
+                    !row.askServer -> {
+                        upload++
+                        remember(row, h)
+                    }
                     else -> when (val answer = lookup.find(h)) {
                         is HashLookup.Held -> {
-                            adopt(row, h, answer)
+                            adopt(row, h, answer) // markSynced stores the hash
                             synced += h // a second local copy of it is now a twin
                             adopted++
                         }
-                        else -> upload++
+                        HashLookup.Absent -> {
+                            upload++
+                            remember(row, h)
+                        }
+                        // No answer: the upload loop still tries (with [hashes]), but
+                        // the row stays unverified — hidden — until the server names it.
+                        HashLookup.Unknown -> upload++
                     }
                 }
             }

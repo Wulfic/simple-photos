@@ -23,6 +23,7 @@ class BackupTriageTest {
         synced: Set<String> = emptySet(),
         chunk: Int = BackupTriage.DEFAULT_CHUNK,
         val stopAfterAdoptions: Int = Int.MAX_VALUE,
+        val lookupFails: Boolean = false,
     ) {
         val calls = mutableListOf<List<String>>()
         val adopted = mutableListOf<String>()
@@ -33,6 +34,7 @@ class BackupTriageTest {
             lookup = ServerHashLookup(
                 lookup = { hashes ->
                     calls += hashes
+                    if (lookupFails) throw java.io.IOException("server unreachable")
                     LookupHashesResponse(hashes.filter { it in serverHolds }
                         .associateWith { HashMatchDto("photo-$it", "blob-$it", "thumb-$it") })
                 },
@@ -64,7 +66,12 @@ class BackupTriageTest {
         assertEquals(1, r.localTwins)
         assertEquals("only the genuinely new file is encryption work", 1, r.toUpload)
         assertEquals(mapOf("held" to "h1", "twin" to "h2", "new" to "h3"), r.hashes)
-        assertEquals("every readable row's hash is stored for the count", r.hashes, w.remembered)
+        // O10: the stored hash is what clears a device row for the library grid and
+        // what the banner counts — so only a decided, NOT-held row gets one. The
+        // adopted row takes its hash from markSynced; storing it first made each
+        // chunk read as upload work until adopted (banner flicker).
+        assertEquals("only the twin and the genuinely new row are remembered",
+            mapOf("twin" to "h2", "new" to "h3"), w.remembered)
         assertEquals("the synced twin's hash is never sent", listOf(listOf("h1", "h3")), w.calls)
     }
 
@@ -118,5 +125,26 @@ class BackupTriageTest {
         assertEquals(1, r.unreadable)
         assertEquals(setOf("ok"), r.hashes.keys)
         assertEquals(1, r.toUpload)
+    }
+
+    @Test
+    fun `adopted rows are never remembered as pending work`() = runBlocking {
+        val files = (1..450).associate { "r$it" to "h$it" }
+        val w = World(files, serverHolds = files.values.toSet(), chunk = 200)
+        w.triage.run(files.keys.map { BackupTriage.Row(it, true) })
+        assertEquals(450, w.adopted.size)
+        assertTrue("an adopted row's pending hash would count as encryption work (O10a)",
+            w.remembered.isEmpty())
+    }
+
+    @Test
+    fun `no server answer leaves the row unverified - nothing remembered`() = runBlocking {
+        val w = World(files = mapOf("a" to "ha", "b" to "hb"), lookupFails = true)
+        val r = w.triage.run(rows("a", "b"))
+        assertTrue(w.adopted.isEmpty())
+        assertEquals("the upload loop still tries them", 2, r.toUpload)
+        assertEquals("the hashes stay usable by the upload loop", setOf("a", "b"), r.hashes.keys)
+        assertTrue("an unanswered row must not be cleared for the grid (could be secured)",
+            w.remembered.isEmpty())
     }
 }
