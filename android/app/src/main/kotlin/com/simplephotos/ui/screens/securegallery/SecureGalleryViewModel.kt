@@ -409,7 +409,7 @@ class SecureGalleryViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val all = withContext(Dispatchers.IO) {
-                    photoRepository.getAllPhotos().first()
+                    photoRepository.getLibraryPhotos().first()
                 }
                 // Default the picker to the full library each time an album opens.
                 pickerSourceId = "all"
@@ -471,7 +471,7 @@ class SecureGalleryViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 pickerPhotos = withContext(Dispatchers.IO) {
-                    if (sourceId == "all") photoRepository.getAllPhotos().first()
+                    if (sourceId == "all") photoRepository.getLibraryPhotos().first()
                     else photoRepository.getAlbumPhotos(sourceId)
                 }
                 Log.d(TAG, "Picker source '$sourceId' → ${pickerPhotos.size} photos")

@@ -332,7 +332,7 @@ class AlbumViewModel @Inject constructor(
         //
         // This used to prefer the local mirror whenever Room held anything, and
         // treat the summary as a cold-start fallback. That is why Android and web
-        // disagreed: `getAllPhotos()` is the whole Room table, so it counted
+        // disagreed: `getAllPhotos()` (since renamed) was the whole Room table, so it counted
         // device-captured rows the server has never seen, while web counted only
         // rows carrying an encrypted blob. Neither equalled the library.
         //
@@ -342,7 +342,7 @@ class AlbumViewModel @Inject constructor(
         // total written, then overwritten by the local count) cannot recur.
         val allPhotos = try {
             withContext(Dispatchers.IO) {
-                photoRepository.getAllPhotos().first()
+                photoRepository.getLibraryPhotos().first()
             }.excludeSecure(secureBlobIds) // secured photos are hidden from the
             // main gallery + smart grids, so they must not be counted here (#16).
         } catch (e: Exception) {
@@ -424,7 +424,7 @@ class AlbumViewModel @Inject constructor(
     suspend fun loadCoverPhotos(albums: List<AlbumEntity>) {
         // One mirror read, reused for every album — no per-album queries.
         val mirror = try {
-            withContext(Dispatchers.IO) { photoRepository.getAllPhotos().first() }
+            withContext(Dispatchers.IO) { photoRepository.getLibraryPhotos().first() }
         } catch (e: Exception) {
             android.util.Log.w("AlbumViewModel", "album counts: mirror read failed: ${e.message}")
             return

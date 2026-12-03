@@ -52,6 +52,35 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
       exclusion list (`/galleries/secure/blob-ids`, P4 `0d45cb2` `serverPhotoId` match) not loaded
       yet after re-login while the grid already draws; N4 `BackupTriage` adoption. Evidence first:
       phone `client_logs` around the re-login window + Room counts before/after the pass.
+  - **Measured 12-03 (client_logs + live DB snapshot):** re-login at ~11:02:50Z wiped Room (11,358 →
+    0). The MediaStore scan inserts every device file as PENDING with **no server ids and no hash**;
+    the server sync inserts the server rows. Room peaked at 12,216 rows (11:05:58; steady state
+    11,358). Big pass: triage 11:05:55–11:09:26 (8,874 candidates → 4,838 adopted + 4,036 local
+    twins), then the upload loop registered the twins until 11:19:47.
+    **5,179 of the 5,204 adoptions landed on Secure Gallery photos** ⇒ ~5k secured photos were
+    drawn in the main grid as plain device rows until triage adopted them (`excludeSecure` matches
+    only server ids — an untriaged row has none). Twins drew as duplicates for ~14 min.
+  - **Root causes:** (b) `PhotoDao.getAllPhotos` draws every row, including device rows nobody has
+    checked against the server yet. (a) `BackupTriage.run` calls `remember()` (writes `photoHash`)
+    for the whole 200-row chunk BEFORE the lookup/adopt; `countPendingUploads` (pushed by the banner
+    every 2 s) counts PENDING+hash+no-blob ⇒ each chunk reads as ~200 uploads, then 0 once adopted
+    ⇒ the banner flickers once per chunk (26 chunks in 6 min). The server lookup DOES report
+    secured photos as held (no secure filter) — so adoption itself hides them correctly.
+  - **Plan (Android only, 2 commits):**
+    1. `BackupTriage`: decide first, then `remember` — only for a local twin or a definitive
+       `Absent` (or a no-ask row). Adopted rows get their hash from `markSynced`; an `Unknown`
+       answer (lookup failed) leaves the hash unwritten, so the row stays unverified. Fixes (a).
+    2. Library query (`getAllPhotos` → renamed `getLibraryPhotos`, every caller is a library
+       surface): a device row (`localPath` set, no server ids) is drawn only once triage cleared it —
+       `photoHash` set AND no SYNCED row holds that hash. Fail closed: unverified = not drawn. Fixes
+       (b) for secure leak AND twin duplicates.
+  - **Tests:** triage — adopted/Unknown rows are never remembered (RED on HEAD). DAO (Robolectric
+    Room) — untriaged device row hidden, twin hidden, cleared row shown, synced shown (RED on HEAD).
+  - **Trade-off accepted:** a brand-new camera photo appears only after a backup pass has asked the
+    server about it (seconds when online). Offline, it doesn't appear in THIS app until the server
+    answers — it can't be told apart from a secured file restored after a re-login.
+  - **NOT doing:** twin registration speed (4,036 register calls, 10 min — invisible after the
+    gate); the banner's `catch → active=false` on a single failed poll; server changes.
 - [ ] **O5 Videos don't autoplay when swiping in the photo viewer.** Swiping onto a video page
       should start playback. Confirm which clients.
 - [ ] **O6 Settings: photo-size toggle → dropdown** (Android + web). Options: Small, **Normal

@@ -182,7 +182,7 @@ class AlbumDetailViewModel @Inject constructor(
             val existingIds = photos.map { it.localId }.toSet()
             // Don't offer secured photos in the picker — they're hidden from the
             // regular library, so adding them to an album would be surprising (#16).
-            allPhotos = photoRepository.getAllPhotos().first()
+            allPhotos = photoRepository.getLibraryPhotos().first()
                 .excludeSecure(secureBlobIds)
                 .filter { it.localId !in existingIds }
             selectedToAdd = emptySet()

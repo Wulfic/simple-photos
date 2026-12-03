@@ -91,7 +91,7 @@ class GalleryViewModel @Inject constructor(
     private val secureGalleryRepository: SecureGalleryRepository,
     val dataStore: DataStore<Preferences>
 ) : ViewModel() {
-    val photos = photoRepository.getAllPhotos()
+    val photos = photoRepository.getLibraryPhotos()
     /** Exposed for banner composables that need to poll the server. */
     val apiService get() = photoRepository.apiService
 

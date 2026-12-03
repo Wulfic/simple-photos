@@ -11,10 +11,32 @@ import kotlinx.coroutines.flow.Flow
 /** Room DAO for [PhotoEntity] CRUD, reactive queries, and sync-status management. */
 @Dao
 interface PhotoDao {
-    // Secondary sort by filename ensures deterministic order when takenAt ties
-    // (matches server's COALESCE(taken_at, created_at) DESC, filename ASC)
-    @Query("SELECT * FROM photos ORDER BY takenAt DESC, filename ASC")
-    fun getAllPhotos(): Flow<List<PhotoEntity>>
+    /**
+     * Every row a library surface may draw (grid, viewer pager, album grids and
+     * counts, smart albums, the secure-add picker) — NOT the whole table; batch
+     * work uses [getAllPhotosSnapshot].
+     *
+     * A device row (a `localPath`, no server ids) is drawn only once the backup
+     * triage has cleared it: it carries a `photoHash` (written only after the
+     * server said it does NOT hold that content) and no SYNCED row holds the same
+     * hash. Before this, a re-login drew every scanned device file at once — 5,179
+     * were Secure Gallery photos, which `excludeSecure` cannot catch on a row with
+     * no server ids, and thousands more were duplicates of server rows (O10).
+     * Unverified fails closed: the row appears when the triage adopts it (server
+     * ids) or clears it as new (hash). A row with any server id is drawn here and
+     * left to `excludeSecure`.
+     *
+     * Secondary sort by filename ensures deterministic order when takenAt ties
+     * (matches server's COALESCE(taken_at, created_at) DESC, filename ASC).
+     */
+    @Query(
+        "SELECT * FROM photos WHERE serverPhotoId IS NOT NULL OR serverBlobId IS NOT NULL " +
+            "OR localPath IS NULL " +
+            "OR (photoHash IS NOT NULL AND photoHash NOT IN " +
+            "(SELECT photoHash FROM photos WHERE syncStatus = 'SYNCED' AND photoHash IS NOT NULL)) " +
+            "ORDER BY takenAt DESC, filename ASC"
+    )
+    fun getLibraryPhotos(): Flow<List<PhotoEntity>>
 
     /** Non-reactive snapshot of all photos (for dedup and batch operations). */
     @Query("SELECT * FROM photos")

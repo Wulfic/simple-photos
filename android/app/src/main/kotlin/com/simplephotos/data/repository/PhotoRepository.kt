@@ -211,7 +211,7 @@ class PhotoRepository @Inject constructor(
         return if (off == maxBytes) buf else buf.copyOf(off)
     }
 
-    fun getAllPhotos(): Flow<List<PhotoEntity>> = db.photoDao().getAllPhotos()
+    fun getLibraryPhotos(): Flow<List<PhotoEntity>> = db.photoDao().getLibraryPhotos()
 
     suspend fun getPhoto(id: String): PhotoEntity? = db.photoDao().getById(id)
 
@@ -236,7 +236,7 @@ class PhotoRepository @Inject constructor(
      */
     suspend fun getAlbumPhotos(albumId: String): List<PhotoEntity> {
         if (albumId.startsWith("smart-")) {
-            val all = getAllPhotos().first()
+            val all = getLibraryPhotos().first()
             return when (albumId) {
                 // Collapse bursts BEFORE capping so a 46-shot burst counts as
                 // one item toward the 100-item recents window (matching grid).
