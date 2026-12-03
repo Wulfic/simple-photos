@@ -14,8 +14,13 @@ import com.simplephotos.security.secureBiometricOffered
 @Composable
 fun SecureGalleryScreen(
     onBack: () -> Unit,
+    // V1 deep link (a secure photo opened in a new window): applied only after
+    // the password gate below — see SecureDeepLink.
+    openAlbumId: String? = null,
+    openItemId: String? = null,
     viewModel: SecureGalleryViewModel = hiltViewModel()
 ) {
+    LaunchedEffect(Unit) { viewModel.setDeepLink(openAlbumId, openItemId) }
     val context = LocalContext.current
     val activity = context as? FragmentActivity
 

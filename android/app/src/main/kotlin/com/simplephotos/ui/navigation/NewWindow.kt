@@ -65,9 +65,14 @@ private val ROUTE_ID = Regex("[A-Za-z0-9._~-]{1,128}")
  * Whether [route] is a route a second window is allowed to start on.
  *
  * Deliberately a whitelist, and deliberately smaller than [Screen]: the second
- * window is for *browsing* (gallery, albums, a photo, search, trash). Secure
- * albums, settings, diagnostics and the auth screens are not reachable this way
- * — an exported activity must never navigate wherever a caller asks.
+ * window is for *browsing* (gallery, albums, a photo, search, trash). Settings,
+ * diagnostics and the auth screens are not reachable this way — an exported
+ * activity must never navigate wherever a caller asks.
+ *
+ * One secure route is allowed: `secure_item/{albumId}/{itemId}` (V1). It is
+ * safe to hand to any caller because it renders the Secure Gallery's password
+ * gate before anything else — a new window builds a fresh, locked ViewModel —
+ * so the ids only say what to open *after* the user has unlocked.
  */
 fun isValidStartRoute(route: String?): Boolean {
     if (route.isNullOrEmpty()) return false
@@ -76,6 +81,10 @@ fun isValidStartRoute(route: String?): Boolean {
     val path = route.substringBefore('?')
     val query = route.substringAfter('?', missingDelimiterValue = "")
     val segments = path.split('/')
+    if (segments.size == 3) {
+        return segments[0] == "secure_item" && query.isEmpty() && !route.contains('?') &&
+            ROUTE_ID.matches(segments[1]) && ROUTE_ID.matches(segments[2])
+    }
     if (segments.size != 2 || !ROUTE_ID.matches(segments[1])) return false
 
     return when (segments[0]) {

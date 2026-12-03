@@ -7,6 +7,11 @@
  */
 package com.simplephotos.ui.screens.viewer
 
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import com.simplephotos.ui.components.AlbumPickerDialog
+import com.simplephotos.ui.navigation.Screen
+import com.simplephotos.ui.navigation.rememberCanOpenNewWindow
+import com.simplephotos.ui.navigation.rememberNewWindowLauncher
 import android.app.Activity
 import android.content.ContentValues
 import android.net.Uri
@@ -295,6 +300,10 @@ fun PhotoViewerScreen(
     var showTagPanel by remember { mutableStateOf(false) }
     // Top-bar overflow (⋮) menu: tags · download · delete/remove (todo1 #3).
     var showOverflow by remember { mutableStateOf(false) }
+    // ⋮ "Open in new window" (V1) and "Add to album" (V2).
+    val openNewWindow = rememberNewWindowLauncher()
+    val canOpenNewWindow = rememberCanOpenNewWindow()
+    var albumPickerFor by remember { mutableStateOf<PhotoEntity?>(null) }
 
     // ── Download state ───────────────────────────────────────────────
     val scope = rememberCoroutineScope()
@@ -1147,6 +1156,41 @@ fun PhotoViewerScreen(
                                             )
                                         }
                                     )
+                                    // V1: this photo, in a second window. Same
+                                    // route the grid opened, so the new window's
+                                    // swipe list is this album's (or the gallery's).
+                                    DropdownMenuItem(
+                                        text = { Text("Open in new window") },
+                                        enabled = canOpenNewWindow,
+                                        onClick = {
+                                            showOverflow = false
+                                            openNewWindow(
+                                                Screen.PhotoViewer.createRoute(currentPhoto.localId, viewModel.albumId)
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    )
+                                    // V2: file this photo into a (regular) album.
+                                    DropdownMenuItem(
+                                        text = { Text("Add to album") },
+                                        onClick = {
+                                            showOverflow = false
+                                            albumPickerFor = currentPhoto
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_folder),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    )
                                     HorizontalDivider()
                                     if (viewModel.albumId != null) {
                                         // Album context: remove from album, don't delete.
@@ -1293,6 +1337,26 @@ fun PhotoViewerScreen(
             ) {
                 Text(msg)
             }
+        }
+
+        // ── ⋮ Add to album (V2) — the grids' picker, minus the open album ──
+        albumPickerFor?.let { photo ->
+            val albums by viewModel.albums.collectAsState()
+            val added: (String) -> Unit = { name ->
+                android.widget.Toast.makeText(context, "Added to $name", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            AlbumPickerDialog(
+                albums = albums.filter { it.localId != viewModel.albumId },
+                onDismiss = { albumPickerFor = null },
+                onAlbumSelected = { albumId ->
+                    albumPickerFor = null
+                    viewModel.addToAlbum(photo, albumId, added)
+                },
+                onCreateAlbum = { name ->
+                    albumPickerFor = null
+                    viewModel.createAlbumAndAdd(photo, name, added)
+                },
+            )
         }
 
         // ── Original-vs-converted download choice ──────────────────────

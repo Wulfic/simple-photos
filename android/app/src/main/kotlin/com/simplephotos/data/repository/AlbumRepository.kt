@@ -153,6 +153,20 @@ class AlbumRepository @Inject constructor(
         }
     }
 
+    /**
+     * Add photos to an album **and publish the new manifest** — what every "Add
+     * to album" control means. Without the publish the photos join the album on
+     * this device only: every other device keeps the old manifest, and the
+     * album's own next manifest sync overwrites the local addition away.
+     *
+     * One place for the pair, so the gallery, album detail and viewer (V2) can't
+     * drift apart on the second half.
+     */
+    suspend fun addPhotosAndPublish(photoLocalIds: List<String>, albumLocalId: String) {
+        addPhotosToAlbum(photoLocalIds, albumLocalId)
+        getAlbum(albumLocalId)?.let { syncAlbum(it) }
+    }
+
     /** Remove photos from an album — see [addPhotosToAlbum] for why it batches. */
     suspend fun removePhotosFromAlbum(photoLocalIds: List<String>, albumLocalId: String) {
         if (photoLocalIds.isEmpty()) return

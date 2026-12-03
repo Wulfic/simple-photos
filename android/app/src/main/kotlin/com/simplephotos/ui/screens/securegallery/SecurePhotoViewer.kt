@@ -17,6 +17,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
@@ -54,6 +56,8 @@ import com.simplephotos.ui.screens.viewer.VideoControlsOverlay
 import com.simplephotos.ui.screens.viewer.VideoSurface
 import com.simplephotos.ui.screens.viewer.parseCropInfo
 import com.simplephotos.ui.screens.viewer.rememberViewerZoomState
+import com.simplephotos.ui.navigation.rememberCanOpenNewWindow
+import com.simplephotos.ui.navigation.rememberNewWindowLauncher
 import com.simplephotos.ui.screens.viewer.viewerVerticalSwipe
 import com.simplephotos.ui.screens.viewer.viewerZoomGestures
 import com.simplephotos.ui.screens.viewer.viewerZoomTransform
@@ -85,7 +89,14 @@ internal fun SecurePhotoViewer(
     // The FULL (un-collapsed) item list, so the burst filmstrip can resolve
     // every frame of a burst (the pager only swipes between covers).
     allItems: List<SecureGalleryItem> = items,
+    // V1: the route that reopens [item] in a new window (through the secure
+    // password gate), or null when there is none to offer.
+    newWindowRoute: (SecureGalleryItem) -> String? = { null },
+    // V2: file the photo into another SECURE album (never a regular one).
+    onAddToAlbum: ((SecureGalleryItem) -> Unit)? = null,
 ) {
+    val openNewWindow = rememberNewWindowLauncher()
+    val canOpenNewWindow = rememberCanOpenNewWindow()
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)),
         pageCount = { items.size }
@@ -309,6 +320,33 @@ internal fun SecurePhotoViewer(
                                     Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
                                 }
                             )
+                            val current = items.getOrNull(pagerState.currentPage)
+                            val windowRoute = current?.let(newWindowRoute)
+                            if (windowRoute != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Open in new window") },
+                                    enabled = canOpenNewWindow,
+                                    onClick = {
+                                        overflowOpen = false
+                                        openNewWindow(windowRoute)
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+                                )
+                            }
+                            if (onAddToAlbum != null && current != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Add to album") },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onAddToAlbum(current)
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Download") },
                                 onClick = {

@@ -25,6 +25,15 @@ sealed class Screen(val route: String) {
     data object TwoFactorSetup : Screen("two_factor_setup")
     data object FolderSelection : Screen("folder_selection")
     data object SecureGallery : Screen("secure_gallery")
+    /**
+     * One secure photo, opened from a viewer's "Open in new window" (V1). Lands
+     * on the Secure Gallery's password gate first — a new window has its own
+     * ViewModel, so it is never already unlocked — then opens [albumId] (an
+     * album, the Secure Gallery, or a secure smart album) on [itemId].
+     */
+    data object SecureItem : Screen("secure_item/{albumId}/{itemId}") {
+        fun createRoute(albumId: String, itemId: String) = "secure_item/$albumId/$itemId"
+    }
     data object SharedAlbums : Screen("shared_albums")
     data object Diagnostics : Screen("diagnostics")
     // ── Smart album sub-pages (entered from Albums screen, not Library hub) ──

@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import com.simplephotos.data.album.AlbumPhotoResolver
 import com.simplephotos.data.album.VIEWER_PHOTO_IDS_KEY
 import com.simplephotos.data.album.pageIndexOf
+import com.simplephotos.data.local.entities.AlbumEntity
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.local.entities.SyncStatus
 import com.simplephotos.data.remote.dto.FullMetadataResponse
@@ -27,6 +28,9 @@ import android.util.Log
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -289,6 +293,51 @@ class PhotoViewerViewModel @Inject constructor(
                 onDeleted()
             } catch (e: Exception) {
                 error = e.message
+            }
+        }
+    }
+
+    // ── ⋮ "Add to album" (V2) ───────────────────────────────────────────
+    /** Regular albums, for the viewer's album picker. Secured photos never reach
+     *  this viewer (they live in the secure viewer), so this list is safe to offer. */
+    val albums: StateFlow<List<AlbumEntity>> = albumRepository.getAllAlbums()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * File [photo] (its whole burst, as the grids do) into [targetAlbumId] and
+     * publish the manifest. [onDone] gets the album's name for the confirmation.
+     */
+    fun addToAlbum(photo: PhotoEntity, targetAlbumId: String, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val name = withContext(Dispatchers.IO) {
+                    val ids = photoRepository.expandBurstSelection(listOf(photo.localId))
+                    albumRepository.addPhotosAndPublish(ids, targetAlbumId)
+                    albumRepository.getAlbum(targetAlbumId)?.name ?: "album"
+                }
+                Log.i(TAG, "Added ${photo.localId} to album $targetAlbumId")
+                onDone(name)
+            } catch (e: Exception) {
+                Log.e(TAG, "Add to album failed: photo=${photo.localId} album=$targetAlbumId", e)
+                error = "Add to album failed: ${e.message}"
+            }
+        }
+    }
+
+    /** Create an album named [name] and file [photo] into it — see [addToAlbum]. */
+    fun createAlbumAndAdd(photo: PhotoEntity, name: String, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val created = albumRepository.createAlbum(name)
+                    val ids = photoRepository.expandBurstSelection(listOf(photo.localId))
+                    albumRepository.addPhotosAndPublish(ids, created.localId)
+                }
+                Log.i(TAG, "Created album '$name' with ${photo.localId}")
+                onDone(name)
+            } catch (e: Exception) {
+                Log.e(TAG, "Create album + add failed: photo=${photo.localId}", e)
+                error = "Create album failed: ${e.message}"
             }
         }
     }

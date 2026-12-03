@@ -287,8 +287,7 @@ class AlbumDetailViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val expanded = photoRepository.expandBurstSelection(ids)
-                albumRepository.addPhotosToAlbum(expanded.toList(), targetAlbumId)
-                albumRepository.getAlbum(targetAlbumId)?.let { albumRepository.syncAlbum(it) }
+                albumRepository.addPhotosAndPublish(expanded.toList(), targetAlbumId)
                 clearSelection()
                 showAddToAlbum = false
             } catch (e: Exception) {
@@ -308,8 +307,7 @@ class AlbumDetailViewModel @Inject constructor(
             try {
                 val created = albumRepository.createAlbum(name)
                 val expanded = photoRepository.expandBurstSelection(ids)
-                albumRepository.addPhotosToAlbum(expanded.toList(), created.localId)
-                albumRepository.getAlbum(created.localId)?.let { albumRepository.syncAlbum(it) }
+                albumRepository.addPhotosAndPublish(expanded.toList(), created.localId)
                 clearSelection()
                 showAddToAlbum = false
             } catch (e: Exception) {

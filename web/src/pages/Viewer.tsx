@@ -41,6 +41,17 @@ import type { PhotoInfoData } from "../hooks/useViewerMedia";
 import type { Rendition } from "../gallery/renditionChoice";
 import { api } from "../api/client";
 import { ConfirmDialog } from "../components/ui";
+import AddToAlbumModal from "../components/AddToAlbumModal";
+import SecureAddToAlbumDialog, { type SecureAddTarget } from "../components/SecureAddToAlbumDialog";
+import { addSecureItemsTo, secureAddSummary, viewerAddPicker } from "../gallery/secureAddToAlbum";
+import { secureMoveTargets } from "../gallery/secureMovePicker";
+import { splitSecureGalleries } from "../gallery/secureLibrary";
+import { toast } from "../store/toast";
+import {
+  openSecureViewerInNewWindow,
+  openViewerInNewWindow,
+  takeViewerHandoff,
+} from "../utils/viewerWindow";
 import {
   planSecureRemoval,
   executeSecureRemoval,
@@ -151,6 +162,54 @@ export default function Viewer() {
       ? `/albums/${albumId}`
       : "/gallery";
 
+  // ── V1: a viewer opened by "Open in new window" ───────────────────────────
+  // The new tab has no router state; the opener left it in sessionStorage
+  // under the `?handoff=` nonce (utils/viewerWindow.ts). Adopt it into this
+  // history entry and drop the param. No handoff (storage failed, stale link)
+  // still strips the param and shows the one photo.
+  const handoffNonce = new URLSearchParams(location.search).get("handoff");
+  useEffect(() => {
+    if (!handoffNonce || location.state) return;
+    const adopted = takeViewerHandoff(handoffNonce);
+    navigate(`/photo/${id}`, { replace: true, state: adopted ?? undefined });
+  }, [handoffNonce, location.state, id, navigate]);
+
+  // ── V1 + V2: ⋮ "Open in new window" / "Add to album" ─────────────────────
+  // A secure photo goes through the Secure Gallery page (its own gate) and is
+  // only ever offered SECURE albums; a regular one gets the grids' album picker.
+  const secureWindowAlbumId = secureAlbumId ?? secureLibraryId;
+  const handleOpenInNewWindow = useCallback(() => {
+    if (!id) return;
+    const ok = secureGallery
+      ? !!secureWindowAlbumId && openSecureViewerInNewWindow(secureWindowAlbumId, id)
+      : openViewerInNewWindow(id, navState);
+    if (!ok) toast.error("Couldn't open a new window — allow pop-ups for this site");
+  }, [id, secureGallery, secureWindowAlbumId, navState]);
+  const canOpenInNewWindow = !secureGallery || !!secureWindowAlbumId;
+
+  const [showAddToAlbum, setShowAddToAlbum] = useState(false);
+  const [secureAddTargets, setSecureAddTargets] = useState<SecureAddTarget[] | null>(null);
+  const [secureAddBusy, setSecureAddBusy] = useState(false);
+  useEffect(() => {
+    if (!showAddToAlbum || !secureGallery) return;
+    let cancelled = false;
+    setSecureAddTargets(null);
+    api.secureGalleries.list()
+      .then((res) => {
+        if (cancelled) return;
+        const { albums } = splitSecureGalleries(res.galleries);
+        setSecureAddTargets(secureMoveTargets(albums, secureAlbumId ?? ""));
+      })
+      .catch((err: unknown) => {
+        console.error("[Viewer] could not list secure albums for Add to album", err);
+        if (!cancelled) {
+          setShowAddToAlbum(false);
+          toast.error("Couldn't load your secure albums");
+        }
+      });
+    return () => { cancelled = true; };
+  }, [showAddToAlbum, secureGallery, secureAlbumId]);
+
   // ── Favorite state ────────────────────────────────────────────────────────
   const [isFavorite, setIsFavorite] = useState(false);
 
@@ -202,6 +261,12 @@ export default function Viewer() {
     () => (secureGallery ? secureItems?.find((i) => i.blob_id === id) : undefined),
     [secureGallery, secureItems, id],
   );
+  // V2: which picker ⋮ "Add to album" opens — never a regular one for a secured photo.
+  const addPicker = viewerAddPicker({
+    secureGallery: !!secureGallery,
+    hasSecureItem: !!currentSecureItem && !!secureItems,
+    isBackupServer,
+  });
 
   // ── Remove from secure album (F4, Android `SecurePhotoViewer` parity) ──────
   // The same plan → ask → execute pipeline as the secure grid, so the viewer
@@ -678,7 +743,49 @@ export default function Viewer() {
         onRemoveFromSecureAlbum={canRemoveFromSecureAlbum ? requestSecureRemoval : undefined}
         onStartSlideshow={() => slideshow.start(currentIndex)}
         hasSlideshow={hasSlideshow}
+        onOpenInNewWindow={canOpenInNewWindow ? handleOpenInNewWindow : undefined}
+        onAddToAlbum={addPicker ? () => setShowAddToAlbum(true) : undefined}
       />
+
+      {/* V2: ⋮ Add to album — regular albums for a regular photo, secure albums
+          ONLY for a secured one (a regular album would un-hide it). */}
+      {showAddToAlbum && addPicker === "regular" && id && (
+        <AddToAlbumModal
+          blobIds={[id]}
+          onClose={() => setShowAddToAlbum(false)}
+          onAdded={(album, count) => {
+            setShowAddToAlbum(false);
+            toast.success(count > 0 ? `Added to "${album.name}"` : `Already in "${album.name}"`);
+          }}
+        />
+      )}
+      {showAddToAlbum && addPicker === "secure" && currentSecureItem && secureItems && (
+        <SecureAddToAlbumDialog
+          count={1}
+          sourceName="this album"
+          targets={secureAddTargets}
+          busy={secureAddBusy}
+          onClose={() => setShowAddToAlbum(false)}
+          onPick={async (targetId) => {
+            setSecureAddBusy(true);
+            const name = secureAddTargets?.find((t) => t.id === targetId)?.name ?? "the album";
+            try {
+              const summary = secureAddSummary(
+                await addSecureItemsTo(targetId, secureItems, [currentSecureItem.id]),
+                name,
+              );
+              if (summary.success) toast.success(summary.success);
+              if (summary.error) toast.error(summary.error);
+            } catch (err) {
+              console.error("[Viewer] secure add to album failed", targetId, err);
+              toast.error("Couldn't add to the album");
+            } finally {
+              setSecureAddBusy(false);
+              setShowAddToAlbum(false);
+            }
+          }}
+        />
+      )}
 
       {/* Converting banner — shown while ffmpeg renders a video/audio file */}
       {isRenderingVideo && (

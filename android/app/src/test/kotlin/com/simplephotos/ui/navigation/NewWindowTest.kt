@@ -44,6 +44,26 @@ class StartRouteValidationTest {
     }
 
     @Test
+    fun `accepts a secure item route - it lands on the password gate (V1)`() {
+        assertTrue(isValidStartRoute(Screen.SecureItem.createRoute("9b1c-album", "4f2e-item")))
+        assertTrue(isValidStartRoute(Screen.SecureItem.createRoute("secure-smart-videos", "4f2e")))
+    }
+
+    @Test
+    fun `rejects a malformed secure item route`() {
+        assertFalse(isValidStartRoute("secure_item/onlyone"))
+        assertFalse(isValidStartRoute("secure_item/a/b/c"))
+        assertFalse(isValidStartRoute("secure_item/a/b?x=y"))
+        assertFalse(isValidStartRoute("secure_item/a/b?"))
+        assertFalse(isValidStartRoute("secure_item//b"))
+        assertFalse(isValidStartRoute("secure_item/a/../b"))
+        assertFalse(isValidStartRoute("secure_item/a b/c"))
+        // Three segments are ONLY for the secure item route.
+        assertFalse(isValidStartRoute("photo_viewer/a/b"))
+        assertFalse(isValidStartRoute("settings/a/b"))
+    }
+
+    @Test
     fun `rejects null empty and unknown routes`() {
         assertFalse(isValidStartRoute(null))
         assertFalse(isValidStartRoute(""))

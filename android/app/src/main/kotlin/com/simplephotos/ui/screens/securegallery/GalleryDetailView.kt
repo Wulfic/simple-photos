@@ -1,5 +1,6 @@
 package com.simplephotos.ui.screens.securegallery
 
+import com.simplephotos.ui.navigation.Screen
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -90,8 +91,9 @@ internal fun GalleryDetailView(
     // ask". Also fed by the viewer, so a removal requested from the pager can be
     // declined without losing the page.
     var pendingRemoval by remember { mutableStateOf<List<SecureGalleryItem>?>(null) }
-    // Push (#43, an ADD since Z1): pick another secure album for the selection.
-    var showMoveTarget by remember { mutableStateOf(false) }
+    // Push (#43, an ADD since Z1): pick another secure album for these item ids —
+    // the grid selection, or the viewer's ⋮ "Add to album" (V2). Null = closed.
+    var addTargetItemIds by remember { mutableStateOf<List<String>?>(null) }
     // Exiting selection mode whenever the album's items change keeps the bar
     // honest (e.g. after a delete the selection is gone).
     fun exitSelection() { selectionMode = false; selectedItemIds = emptySet() }
@@ -207,14 +209,53 @@ internal fun GalleryDetailView(
         )
     }
 
+    // V1 deep link: once the album's items are on screen, open the viewer on the
+    // linked item. Gives up (logged) only when the album has loaded and the item
+    // isn't in it — an empty list may simply not have arrived yet.
+    val pendingItemId = viewModel.pendingOpenItemId
+    LaunchedEffect(pendingItemId, displayItems, itemsLoading) {
+        val itemId = pendingItemId ?: return@LaunchedEffect
+        val page = SecureDeepLink.pageFor(displayItems, items, itemId)
+        if (page != null) {
+            viewerIndex = page
+            viewModel.consumeOpenItem()
+        } else if (!itemsLoading && displayItems.isNotEmpty()) {
+            android.util.Log.w("GalleryDetailView", "Deep-linked item $itemId is not in \"$title\" — not opening")
+            viewModel.consumeOpenItem()
+        }
+    }
+
+    // The ONE add-to-album picker (#43 push, an ADD since Z1): the selection bar
+    // and the viewer's ⋮ "Add to album" (V2) both open it. Emitted before the
+    // viewer's early return so it shows over the pager too. Secure albums only —
+    // a secured photo is never offered a regular album (that would un-hide it).
+    addTargetItemIds?.let { ids ->
+        SecureAddToAlbumDialog(
+            count = ids.size,
+            sourceTitle = title,
+            targets = viewModel.addTargets,
+            onPick = { targetId ->
+                viewModel.pushItemsTo(ids, targetId)
+                addTargetItemIds = null
+                exitSelection()
+            },
+            onDismiss = { addTargetItemIds = null },
+        )
+    }
+
     // Full-screen viewer for secure items only
     if (viewerIndex != null) {
+        val openAlbumId = viewModel.openAlbumId
         SecurePhotoViewer(
             items = displayItems,
             allItems = items,
             initialIndex = viewerIndex!!,
             viewModel = viewModel,
             onBack = { viewerIndex = null },
+            newWindowRoute = { item ->
+                openAlbumId?.let { Screen.SecureItem.createRoute(it, item.id) }
+            },
+            onAddToAlbum = { item -> addTargetItemIds = listOf(item.id) },
             onRemove = { item ->
                 // Ask first (Z1e). Burst-aware: the confirmation and the removal
                 // share one expansion, so a burst cover asks about the stack.
@@ -222,63 +263,6 @@ internal fun GalleryDetailView(
             }
         )
         return
-    }
-
-    // Target-album picker for the push direction (#43, an ADD since Z1).
-    if (showMoveTarget) {
-        val targets = viewModel.addTargets
-        AlertDialog(
-            onDismissRequest = { showMoveTarget = false },
-            title = { Text("Add ${selectedItemIds.size} to") },
-            text = {
-                if (targets.isEmpty()) {
-                    Text("No other secure albums to add to.")
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        // Z1: this ADDS. Said plainly, because the same control
-                        // used to move, and a user who learned the old behaviour
-                        // will otherwise assume it empties the current album.
-                        Text(
-                            "${if (selectedItemIds.size != 1) "They stay" else "It stays"} in " +
-                                "“$title” as well.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 8.dp)
-                        )
-                        targets.forEach { g ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        viewModel.pushItemsTo(selectedItemIds.toList(), g.id)
-                                        showMoveTarget = false
-                                        exitSelection()
-                                    }
-                                    .padding(vertical = 12.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Folder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(g.name, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showMoveTarget = false }) { Text("Cancel") }
-            }
-        )
     }
 
     Scaffold(
@@ -310,7 +294,7 @@ internal fun GalleryDetailView(
                         // and "Move" is the verb this item was filed to kill.
                         if (viewModel.addTargets.isNotEmpty()) {
                             TextButton(
-                                onClick = { if (selectedItemIds.isNotEmpty()) showMoveTarget = true },
+                                onClick = { if (selectedItemIds.isNotEmpty()) addTargetItemIds = selectedItemIds.toList() },
                                 enabled = selectedItemIds.isNotEmpty()
                             ) {
                                 Text("Add to album")

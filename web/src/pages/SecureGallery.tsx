@@ -20,13 +20,13 @@ import JustifiedGrid from "../components/gallery/JustifiedGrid";
 import { getErrorMessage } from "../utils/formatters";
 import { getEffectiveAspectRatio } from "../utils/thumbnailCss";
 import {
-  expandSecureSelection,
   collapseBurstStacks,
-  planSecureAddsToTarget,
   secureMoveTargets,
 } from "../gallery/secureMovePicker";
 import { addableToAlbum, secureViewKind, splitSecureGalleries } from "../gallery/secureLibrary";
-import { isConflict } from "../api/core";
+import { addSecureItemsTo, secureAddSummary } from "../gallery/secureAddToAlbum";
+import SecureAddToAlbumDialog from "../components/SecureAddToAlbumDialog";
+import { secureOpenIndex } from "../gallery/secureDeepLink";
 import { useIsBackupServer } from "../hooks/useIsBackupServer";
 import { useAuthStore } from "../store/auth";
 import {
@@ -495,38 +495,6 @@ export default function SecureGallery() {
     });
   }
 
-  /**
-   * Add `selectedIds` (tiles of `pool`) to album `targetGalleryId`. A burst tile
-   * carries every frame (or a burst is split across albums); each add is
-   * isolated so one failure never aborts the rest. 409 = already there, which
-   * is the server answering authoritatively — a no-op, not a failure.
-   */
-  async function addItemsTo(
-    targetGalleryId: string,
-    pool: GalleryItem[],
-    selectedIds: Iterable<string>,
-  ): Promise<{ added: number; already: number; failed: number }> {
-    const expanded = expandSecureSelection(pool, selectedIds);
-    const adds = planSecureAddsToTarget(pool, expanded);
-    let added = 0;
-    let already = 0;
-    let failed = 0;
-    for (const ad of adds) {
-      try {
-        await api.secureGalleries.addItem(targetGalleryId, ad.blobId);
-        added++;
-      } catch (err) {
-        if (isConflict(err)) {
-          already++;
-        } else {
-          console.error("[SecureGallery] add to album failed", err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
-          failed++;
-        }
-      }
-    }
-    return { added, already, failed };
-  }
-
   async function refreshAll() {
     await loadAllItems();
     await loadGalleries();
@@ -539,10 +507,12 @@ export default function SecureGallery() {
     setMoving(true);
     setError("");
     setSuccess("");
-    const { added, already, failed } = await addItemsTo(selectedGallery.id, addableItems, moveSelected);
-    if (added > 0) setSuccess(`Added ${added} item${added !== 1 ? "s" : ""} to "${selectedGallery.name}".`);
-    else if (already > 0 && failed === 0) setSuccess(`Those photos are already in "${selectedGallery.name}".`);
-    if (failed > 0) setError(`${failed} item${failed !== 1 ? "s" : ""} couldn't be added.`);
+    const summary = secureAddSummary(
+      await addSecureItemsTo(selectedGallery.id, addableItems, moveSelected),
+      selectedGallery.name,
+    );
+    if (summary.success) setSuccess(summary.success);
+    if (summary.error) setError(summary.error);
     setMoveSelected(new Set());
     setShowMovePicker(false);
     setMoving(false);
@@ -557,10 +527,12 @@ export default function SecureGallery() {
     setError("");
     setSuccess("");
     const targetName = galleries.find((g) => g.id === targetGalleryId)?.name ?? "the album";
-    const { added, already, failed } = await addItemsTo(targetGalleryId, items, pushSelect.selectedIds);
-    if (added > 0) setSuccess(`Added ${added} item${added !== 1 ? "s" : ""} to "${targetName}".`);
-    else if (already > 0 && failed === 0) setSuccess(`Those photos are already in "${targetName}".`);
-    if (failed > 0) setError(`${failed} item${failed !== 1 ? "s" : ""} couldn't be added.`);
+    const summary = secureAddSummary(
+      await addSecureItemsTo(targetGalleryId, items, pushSelect.selectedIds),
+      targetName,
+    );
+    if (summary.success) setSuccess(summary.success);
+    if (summary.error) setError(summary.error);
     pushSelect.clear();
     setShowMoveTarget(false);
     setMovingPush(false);
@@ -583,6 +555,55 @@ export default function SecureGallery() {
   // Sorted AFTER the collapse, so a burst sorts by its representative frame
   // (#52's rule). The grid and the viewer's page order both read this.
   const displayItems = sortSecureItems(collapsedItems, sort);
+
+  // Open the viewer on displayItems[idx]. The grid's tap and the V1 deep link
+  // (`?open=`) both come through here, so they hand the viewer the same state.
+  function openViewer(idx: number, replace = false) {
+    const item = displayItems[idx];
+    if (!item) return;
+    navigate(`/photo/${item.blob_id}`, {
+      replace,
+      state: {
+        photoIds: displayItems.map((i) => i.blob_id),
+        currentIndex: idx,
+        secureGallery: true,
+        secureAlbumId: selectedGallery?.id,
+        // Lets the viewer's remove say "move out" vs "un-file" (L1).
+        secureLibraryId: libraryId,
+        // Full (un-collapsed) item list, including every frame of every burst —
+        // the Viewer's BurstStrip needs this to show burst frames, since secured
+        // photos never sync into the local IDB photo cache it normally reads
+        // subtype/burst info from (they're intentionally excluded from main
+        // gallery sync).
+        secureItems: items,
+      },
+    });
+  }
+
+  // V1: `?album=…&open=<blob>` — a secure photo opened in a new window. Runs
+  // only once unlocked and the album's items are in (the ?album effect above
+  // selects the album). Replaces the history entry so Back from the viewer
+  // doesn't bounce into it again.
+  const openBlob = searchParams.get("open");
+  const openViewLoading = viewKind === "smart" ? allItemsLoading : itemsLoading;
+  // One-shot: the effect below has no dependency list (it reads this render's
+  // displayItems/openViewer), so the ref stops a second render re-navigating.
+  const openHandledRef = useRef(false);
+  useEffect(() => {
+    if (openHandledRef.current) return;
+    if (!openBlob || !authenticated || !selectedGallery) return;
+    if (selectedGallery.id !== searchParams.get("album")) return;
+    if (openViewLoading || items.length === 0) return;
+    const idx = secureOpenIndex(displayItems, items, openBlob);
+    if (idx === null) {
+      console.warn(`[SecureGallery] linked item ${openBlob} is not in "${selectedGallery.name}" — not opening`);
+      openHandledRef.current = true;
+      navigate(`/secure-gallery?album=${selectedGallery.id}`, { replace: true });
+      return;
+    }
+    openHandledRef.current = true;
+    openViewer(idx, true);
+  });
 
   // ── Password Gate ───────────────────────────────────────────────────────────
 
@@ -907,23 +928,7 @@ export default function SecureGallery() {
                     onClick={() =>
                       pushSelect.selectionMode
                         ? pushSelect.toggle(item.id)
-                        : navigate(`/photo/${item.blob_id}`, {
-                        state: {
-                          photoIds: displayItems.map((i) => i.blob_id),
-                          currentIndex: idx,
-                          secureGallery: true,
-                          secureAlbumId: selectedGallery?.id,
-                          // Lets the viewer's remove say "move out" vs "un-file" (L1).
-                          secureLibraryId: libraryId,
-                          // Full (un-collapsed) item list, including every frame of
-                          // every burst — the Viewer's BurstStrip needs this to show
-                          // burst frames, since secured photos never sync into the
-                          // local IDB photo cache it normally reads subtype/burst
-                          // info from (they're intentionally excluded from main
-                          // gallery sync).
-                          secureItems: items,
-                        },
-                      })
+                        : openViewer(idx)
                     }
                   />
                   {pushSelect.selectionMode && pushSelected && (
@@ -968,52 +973,14 @@ export default function SecureGallery() {
 
           {/* Target-album picker (#43): which album to ADD the selection to. */}
           {showMoveTarget && (
-            <div
-              className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-              onClick={() => { if (!movingPush) setShowMoveTarget(false); }}
-            >
-              <div className="card p-5 w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
-                <h3 className="text-base font-semibold text-fg mb-3 flex items-center gap-2">
-                  <span>🔒</span>
-                  Add {pushSelect.selectedIds.size} item{pushSelect.selectedIds.size !== 1 ? "s" : ""} to
-                </h3>
-                {/* Z1: this ADDS. Said plainly, because the same control used to
-                    move, and a user who learned the old behaviour will otherwise
-                    assume this empties the current album. */}
-                <p className="text-xs text-fg-muted mb-3">
-                  {pushSelect.selectedIds.size !== 1 ? "They stay" : "It stays"} in “
-                  {selectedGallery?.name ?? "this album"}” as well.
-                </p>
-                {moveTargets.length === 0 ? (
-                  <p className="text-sm text-fg-muted">
-                    No albums to add to yet — create one from the Secure list.
-                  </p>
-                ) : (
-                  <div className="space-y-1 max-h-72 overflow-y-auto">
-                    {moveTargets.map((t) => (
-                      <button
-                        key={t.id}
-                        onClick={() => addSelectedTo(t.id)}
-                        disabled={movingPush}
-                        className="w-full text-left px-3 py-2 rounded-md hover:bg-surface-raised flex items-center gap-2 disabled:opacity-50"
-                      >
-                        <span className="shrink-0">🔒</span>
-                        <span className="truncate">{t.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <div className="flex justify-end mt-4">
-                  <button
-                    onClick={() => setShowMoveTarget(false)}
-                    disabled={movingPush}
-                    className="btn btn-secondary btn-md"
-                  >
-                    {movingPush ? "Adding…" : "Cancel"}
-                  </button>
-                </div>
-              </div>
-            </div>
+            <SecureAddToAlbumDialog
+              count={pushSelect.selectedIds.size}
+              sourceName={selectedGallery?.name ?? "this album"}
+              targets={moveTargets}
+              busy={movingPush}
+              onPick={(id) => addSelectedTo(id)}
+              onClose={() => setShowMoveTarget(false)}
+            />
           )}
           {pendingDelete && (
             <ConfirmDialog

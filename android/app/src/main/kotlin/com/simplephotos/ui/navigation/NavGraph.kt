@@ -268,6 +268,21 @@ fun NavGraph(startRoute: String? = null) {
                 onBack = { navController.popBackStack() }
             )
         }
+        // V1: a secure photo opened in a new window. Same screen, same gate —
+        // the deep link only applies after unlock.
+        composable(
+            route = Screen.SecureItem.route,
+            arguments = listOf(
+                navArgument("albumId") { type = NavType.StringType },
+                navArgument("itemId") { type = NavType.StringType },
+            )
+        ) { backStackEntry ->
+            SecureGalleryScreen(
+                onBack = { navController.popBackStack() },
+                openAlbumId = backStackEntry.arguments?.getString("albumId"),
+                openItemId = backStackEntry.arguments?.getString("itemId"),
+            )
+        }
         composable(Screen.SharedAlbums.route) {
             SharedAlbumsScreen(
                 onBack = { navController.popBackStack() }

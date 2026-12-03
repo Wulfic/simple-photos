@@ -153,7 +153,48 @@ class SecureGalleryViewModel @Inject constructor(
     val displaySecureSort: AlbumSort get() = secureSort ?: DEFAULT_ALBUM_SORT
 
     /** The open album's id (real or smart), the key its sort is stored under. */
-    private val openAlbumId: String? get() = selectedGallery?.id ?: selectedSmartAlbumId
+    val openAlbumId: String? get() = selectedGallery?.id ?: selectedSmartAlbumId
+
+    // ── Deep link (V1: a secure photo opened in a new window) ───────────────
+    // Held until unlock; never applied before it. The album part is applied when
+    // the gallery list arrives, the item part by GalleryDetailView once the
+    // album's items are on screen (it owns the pager index).
+    private var pendingOpenAlbumId: String? = null
+
+    /** The item a deep link asked to open, until GalleryDetailView opens it. */
+    var pendingOpenItemId by mutableStateOf<String?>(null)
+        private set
+
+    /** Record a deep link. One-shot: a recomposition can't re-arm it. */
+    fun setDeepLink(albumId: String?, itemId: String?) {
+        if (deepLinkSet || albumId.isNullOrEmpty() || itemId.isNullOrEmpty()) return
+        deepLinkSet = true
+        pendingOpenAlbumId = albumId
+        pendingOpenItemId = itemId
+        Log.i(TAG, "Deep link recorded: album=$albumId item=$itemId (applies after unlock)")
+    }
+    private var deepLinkSet = false
+
+    private fun applyDeepLink() {
+        val albumId = pendingOpenAlbumId ?: return
+        pendingOpenAlbumId = null
+        when (val t = SecureDeepLink.target(albumId, galleries)) {
+            is SecureDeepLink.Target.Album -> selectGallery(t.gallery)
+            is SecureDeepLink.Target.Smart -> selectSmartAlbum(t.id)
+            SecureDeepLink.Target.Missing -> {
+                Log.w(TAG, "Deep link names no secure album '$albumId' — showing the list")
+                pendingOpenItemId = null
+                // An empty list is a failed fetch (already reported), not proof
+                // the album is gone — don't overwrite that error with a guess.
+                if (galleries.isNotEmpty()) error = "That secure album no longer exists"
+            }
+        }
+    }
+
+    /** GalleryDetailView opened (or gave up on) the deep-linked item. */
+    fun consumeOpenItem() {
+        pendingOpenItemId = null
+    }
 
     fun selectSecureSortField(field: AlbumSortField) {
         val albumId = openAlbumId ?: return
@@ -251,6 +292,7 @@ class SecureGalleryViewModel @Inject constructor(
                 // Galleries FIRST: which feed the smart albums read depends on
                 // whether the server lists a Secure Gallery.
                 fetchGalleries()
+                applyDeepLink()
                 loadAllItems()
             } catch (e: Exception) {
                 Log.e(TAG, "Unlock failed", e)
@@ -335,6 +377,9 @@ class SecureGalleryViewModel @Inject constructor(
     }
 
     fun deselectGallery() {
+        // A deep-linked item that never resolved (e.g. the album was empty) must
+        // not fire later in whichever album the user opens next.
+        pendingOpenItemId = null
         selectedGallery = null
         selectedSmartAlbumId = null
         items = emptyList()

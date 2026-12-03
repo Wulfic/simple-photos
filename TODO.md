@@ -1919,13 +1919,21 @@ N3f has its own undo (quarantine) — designed with it.
 - No Compose BOM / navigation bump.
 
 ## 4h. Owner requests (2026-12-02) — queued after N8 + deploy
-- [ ] **V1 viewer ⋮ "Open in new window":** the photo viewer's three-dot menu gets "Open in new
+- [x] **V1 viewer ⋮ "Open in new window":** DONE (session 8) — Android regular → `photo_viewer/{id}?albumId=`;
+      secure → new whitelisted `secure_item/{albumId}/{itemId}` (password gate first, then album, then
+      the item; pending link cleared on back). Web regular → sessionStorage handoff + nonce
+      (`utils/viewerWindow.ts`); secure → `/secure-gallery?album=&open=` through the page's own gate.
+      Device + browser check owed. Original: the photo viewer's three-dot menu gets "Open in new
       window", opening THIS photo's viewer in a second window. Must appear in the main gallery,
       regular albums, the Secure Gallery and secure albums. Android already has the plumbing
       (`ui/navigation/NewWindow.kt` `openInNewWindow(context, route)`, window cap, #21) — wire the
       viewer route into it; a secure viewer window must not open without the secure unlock. Web
       viewer: same item if the web viewer has a ⋮ menu (check; web multi-window = #21 BroadcastChannel).
-- [ ] **V2 viewer ⋮ "Add to album":** the same menu gets "Add to album" for the photo on screen, in
+- [x] **V2 viewer ⋮ "Add to album":** DONE (session 8) — Android regular → `AlbumPickerDialog` →
+      `AlbumRepository.addPhotosAndPublish` (gallery + album VMs moved onto it); secure → the hoisted
+      `SecureAddToAlbumDialog` → `pushItemsTo`. Web regular → `AddToAlbumModal`; secure →
+      `SecureAddToAlbumDialog` + shared `addSecureItemsTo`; picker choice = pure `viewerAddPicker`
+      (mutation-checked: a secured photo never falls back to the regular picker). Original: the same menu gets "Add to album" for the photo on screen, in
       all four places above. Regular photo → regular album picker; secured photo → secure album
       picker only (never offer a regular album for a secured photo — it would un-hide it). Reuse
       the existing add-to-album / secure-add paths, not a new endpoint.
@@ -1988,6 +1996,27 @@ Order (each one = build + tests + commit + stop):
    per-ViewModel ⇒ a new window always re-asks; `GalleryTokenHolder` is process-wide but never
    checked by the gate). Add-to-album: regular → existing album picker; secured → secure album
    picker (existing secure-add path) only.
+   Shape (session 7, owner: "do V1/V2/V5/V6 in one go, one APK"):
+   - Android regular ⋮: "Open in new window" → `photo_viewer/{localId}?albumId=` (already
+     whitelisted); "Add to album" → `AlbumPickerDialog` (all albums but the open one, + create) →
+     new `AlbumRepository.addPhotosAndPublish` (add + manifest sync — the sequence the gallery and
+     album VMs each copy; they move onto it too).
+   - Android secure ⋮: "Open in new window" → new route `secure_item/{albumId}/{itemId}` (whitelisted,
+     3 segments) → `SecureGalleryScreen` with a pending deep link: PasswordGate first (new VM ⇒ always
+     asks), then select album/smart album, then open the viewer on the item (burst frame → its cover
+     page; pure `SecureDeepLink.pageFor`). "Add to album" → the existing push picker, hoisted out of
+     the selection bar into one dialog both use → `pushItemsTo` (secure albums only).
+   - Web: no new-window code exists. Regular → `utils/viewerWindow.ts`: write the viewer's nav state to
+     sessionStorage under one key + nonce, `window.open('/photo/:id?handoff=nonce')` (an opened tab gets
+     a copy of sessionStorage), Viewer adopts it when `location.state` is empty. Secure →
+     `window.open('/secure-gallery?album=…&open=<blob>')`: the page's own gate + `?album` restore, then
+     opens the viewer — no secure item list in storage. Add to album: regular → `AddToAlbumModal`
+     `[id]`; secure → `SecureAddToAlbumDialog` + `addSecureItemsTo` extracted from SecureGallery.
+   - Tests: route whitelist (new route accepted, malformed rejected), `pageFor`, handoff write/read/
+     nonce-mismatch, `viewerAddPicker` (secured ⇒ secure picker or nothing). Top-bar call-through NOT
+     tested — web has no jsdom (see #51 note); the picker rule it guarded is the pure fn instead.
+   - Verified (session 8): JVM 544/544, Android lint 0 errors / 128 warnings (= baseline; flagged
+     lines in touched files are pre-existing), web tsc 0, vitest 451/451.
 4. **V5** — Android secure viewer gets the shared `ViewerEditPanel`; Save = secure crop endpoint
    (web already uses it); Save Copy → must land in Secure Gallery + the original's secure albums.
    Server path for a secure copy to be checked before any code.
