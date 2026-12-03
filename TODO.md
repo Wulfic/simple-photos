@@ -42,7 +42,7 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).
-- [ ] **O10 ⚠ Re-login pass shows duplicates — INCLUDING Secure Gallery items** (owner 12-03,
+- [x] **O10 ⚠ Re-login pass shows duplicates — INCLUDING Secure Gallery items** (owner 12-03,
       Android, updated APK). After logging back in: nothing is re-encrypted (N4 confirmed), but
       while the pass runs (a) the in-app **banner** (not the notification — owner confirmed 12-03)
       appears and disappears several times during one pass, and
@@ -81,6 +81,14 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     answers — it can't be told apart from a secured file restored after a re-login.
   - **NOT doing:** twin registration speed (4,036 register calls, 10 min — invisible after the
     gate); the banner's `catch → active=false` on a single failed poll; server changes.
+  - **DONE 12-03:** `4e2da98` (a) triage remembers only after deciding · `947cb25` (b)
+    `getLibraryPhotos` gate. Android 596/596, lint 0 errors. **APK deployed 11:57Z** (sha
+    `ddb0c9c7…`, served by `/api/downloads/android` — verified). Server unchanged (`2ac4d8d`).
+    Rollback: `cp /root/sp-deploy-backups/s13-o10-apk/simple-photos.apk
+    /opt/simple-photos/downloads/simple-photos.apk` inside CT132 (sha `2013d310…`).
+  - **Owed (owner):** install the APK, log out + back in: no secured photos and no duplicate tiles
+    in the grid while the pass runs; the banner shows at most once (or not at all — nothing new to
+    encrypt). Box-side proof after that re-login: client_logs "Local DB photo status" + no flicker.
 - [ ] **O5 Videos don't autoplay when swiping in the photo viewer.** Swiping onto a video page
       should start playback. Confirm which clients.
 - [ ] **O6 Settings: photo-size toggle → dropdown** (Android + web). Options: Small, **Normal
