@@ -13,7 +13,7 @@ import { useAuthStore } from "../store/auth";
 import { useBackupStore } from "../store/backup";
 import { useProcessingStore } from "../store/processing";
 import { applyEditsToImageDownload } from "../utils/media";
-import { supportsInPlaceEditSave } from "../gallery/utils/gifDetection";
+import { editMediaType, supportsInPlaceEditSave } from "../gallery/utils/gifDetection";
 import type { CropMetadata, PreloadEntry } from "./useViewerMedia";
 
 interface ViewerLocationState {
@@ -398,14 +398,14 @@ export default function useViewerActions({
     // Secure items are the exception: a secure GIF's in-place save works (the
     // secure tile applies the crop via CSS — animation is preserved), so
     // leave-and-save keeps the edit on the item rather than minting a copy.
-    if (!secure && !supportsInPlaceEditSave(mediaType) && buildEditMetadata()) {
+    if (!secure && !supportsInPlaceEditSave(editMediaType(mediaType, mimeType)) && buildEditMetadata()) {
       await handleSaveCopy();
     } else {
       await handleSaveEdit();
     }
     setShowLeavePrompt(false);
     navigate(backTo);
-  }, [secure, mediaType, buildEditMetadata, handleSaveCopy, handleSaveEdit, navigate, backTo]);
+  }, [secure, mediaType, mimeType, buildEditMetadata, handleSaveCopy, handleSaveEdit, navigate, backTo]);
 
   const handleLeaveAndDiscard = useCallback(() => {
     setEditMode(false);
@@ -504,9 +504,10 @@ export default function useViewerActions({
     // Static images bake edits client-side via Canvas. GIFs must NOT — canvas
     // would flatten the animation to a single frame — so they route through the
     // server ffmpeg render path alongside video/audio.
-    const isImage = mediaType === "photo";
+    const editType = editMediaType(mediaType, mimeType);
+    const isImage = editType === "photo";
     const isServerRendered =
-      mediaType === "video" || mediaType === "audio" || mediaType === "gif";
+      editType === "video" || editType === "audio" || editType === "gif";
 
     // ── Converted file without edits: ask user which version to download ─
     if (!cropData) {

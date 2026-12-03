@@ -64,6 +64,16 @@ export function searchGifSource(r: SearchGifFields): { blobId: string; serverPho
 }
 
 /**
+ * The media type the EDIT rules should use (O1). `gif` means "animated image",
+ * and an animated WebP is one (`mimeType` stays `image/webp`) — but the GIF
+ * edit rules (no in-place Save, server ffmpeg render) are about GIF *bytes*.
+ * WebP edits take the still-image path, exactly as before it was tagged `gif`.
+ */
+export function editMediaType<T extends string>(mediaType: T, mimeType?: string | null): T | "photo" {
+  return mediaType === "gif" && mimeType === "image/webp" ? "photo" : mediaType;
+}
+
+/**
  * True when a media type supports a non-destructive, in-place "Save" of edits
  * (crop/rotate/brightness stored as `crop_metadata`, rendered live by a client
  * transform). GIFs do NOT: a metadata-only save never re-bakes the animated-GIF

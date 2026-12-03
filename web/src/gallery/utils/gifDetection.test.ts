@@ -10,6 +10,7 @@ import {
   needsFullGifLoad,
   mediaTypeFromMime,
   supportsInPlaceEditSave,
+  editMediaType,
   editPanelSaveActions,
 } from "./gifDetection";
 
@@ -109,5 +110,23 @@ describe("gifDetection", () => {
         expect(editPanelSaveActions(t, true)).toEqual({ showSave: true, saveCopyPrimary: false });
       }
     });
+  });
+});
+
+describe("editMediaType (O1)", () => {
+  it("edits an animated WebP like a still image", () => {
+    expect(editMediaType("gif", "image/webp")).toBe("photo");
+    expect(supportsInPlaceEditSave(editMediaType("gif", "image/webp"))).toBe(true);
+  });
+
+  it("keeps the GIF edit rules for GIF bytes and for an unknown mime", () => {
+    expect(editMediaType("gif", "image/gif")).toBe("gif");
+    expect(editMediaType("gif", "image/jpeg")).toBe("gif"); // a GIF registered under a .jpeg name
+    expect(editMediaType("gif", undefined)).toBe("gif");
+  });
+
+  it("leaves every other media type alone", () => {
+    expect(editMediaType("photo", "image/webp")).toBe("photo");
+    expect(editMediaType("video", "video/mp4")).toBe("video");
   });
 });

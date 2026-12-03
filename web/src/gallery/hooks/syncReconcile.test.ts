@@ -333,6 +333,49 @@ describe("reconcileSyncedPhotos — mirror contents are unchanged by batching", 
     });
   });
 
+  // O1: the server re-tags a cached `photo` that is really an animated image.
+  // If the existing-row path ignores the classification, the GIF album, badge
+  // and autoplay never see it on a browser that already synced the row.
+  describe("a server re-tag reaches the cached row", () => {
+    it("adopts an animated WebP as gif, keeping its webp mime", async () => {
+      await db.photos.put(cachedFor("anim", { mimeType: "image/webp" }));
+      const cached = await db.photos.toArray();
+
+      await reconcileSyncedPhotos(
+        [record("anim", { media_type: "gif", mime_type: "image/webp" })],
+        cached,
+      );
+
+      const row = await db.photos.get("anim");
+      expect(row?.mediaType).toBe("gif");
+      expect(row?.mimeType).toBe("image/webp");
+    });
+
+    it("adopts a GIF that was registered under a jpeg name", async () => {
+      await db.photos.put(cachedFor("jgif"));
+      const cached = await db.photos.toArray();
+
+      await reconcileSyncedPhotos(
+        [record("jgif", { media_type: "gif", mime_type: "image/gif" })],
+        cached,
+      );
+
+      const row = await db.photos.get("jgif");
+      expect(row?.mediaType).toBe("gif");
+      expect(row?.mimeType).toBe("image/gif");
+    });
+
+    it("does not write a row whose classification is unchanged", async () => {
+      await seedSteadyState(1);
+      const cached = await db.photos.toArray();
+      const put = vi.spyOn(db.photos, "bulkPut");
+
+      await reconcileSyncedPhotos([record("p0000")], cached);
+
+      expect(put).not.toHaveBeenCalled();
+    });
+  });
+
   // ── The resolution ladder (#49) ────────────────────────────────────────
   //
   // The sync feed is the ONLY delivery path for renditions: the server's

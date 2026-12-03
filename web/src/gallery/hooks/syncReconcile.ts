@@ -275,6 +275,14 @@ export async function reconcileSyncedPhotos(
           updates.motionVideoBlobId = serverMotionBlob;
         const serverCrop = record.crop_metadata ?? undefined;
         if (existing.cropData !== serverCrop) updates.cropData = serverCrop;
+        // Server wins on the classification too (O1): the server re-tags a
+        // `photo` that is really an animated image (GIF under another name,
+        // animated WebP), and this mirror only learns of it here.
+        const serverMediaType =
+          (record.media_type as MediaType | null | undefined) ?? mediaTypeFromMime(record.mime_type);
+        if (existing.mediaType !== serverMediaType) updates.mediaType = serverMediaType;
+        if (record.mime_type && existing.mimeType !== record.mime_type)
+          updates.mimeType = record.mime_type;
 
         // The resolution ladder (#49). Renditions land minutes-to-hours after
         // the photo, so this is almost always an *update* to an existing row

@@ -28,6 +28,7 @@ import useZoomPan from "../hooks/useZoomPan";
 import usePhotoPreload from "../hooks/usePhotoPreload";
 import useViewerMedia from "../hooks/useViewerMedia";
 import useViewerActions from "../hooks/useViewerActions";
+import { editMediaType } from "../gallery/utils/gifDetection";
 import useViewerEdit, { EDIT_CROP_PADDING_SCALE, cropFitStyle } from "../hooks/useViewerEdit";
 import useSwipeNavigation from "../hooks/useSwipeNavigation";
 import { useIsBackupServer } from "../hooks/useIsBackupServer";
@@ -1223,7 +1224,7 @@ export default function Viewer() {
       {editMode && mediaUrl && (mediaType === "photo" || mediaType === "gif" || mediaType === "video" || mediaType === "audio") && (
         <ViewerEditPanel
           editTab={editTab} setEditTab={setEditTab}
-          mediaType={mediaType} brightness={brightness} setBrightness={setBrightness}
+          mediaType={editMediaType(mediaType, mimeType)} brightness={brightness} setBrightness={setBrightness}
           rotateValue={rotateValue} onRotate={rotateBy}
           cropData={cropData} trimStart={trimStart} trimEnd={trimEnd}
           setTrimStart={setTrimStart} setTrimEnd={setTrimEnd} duration={mediaDuration}
