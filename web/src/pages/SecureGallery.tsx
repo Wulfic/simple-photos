@@ -35,7 +35,9 @@ import {
   clearGalleryToken,
   hasFreshGalleryToken,
   isGalleryTokenRejection,
+  onGalleryTokenCleared,
 } from "../utils/galleryToken";
+import { useGalleryTokenRenewal } from "../hooks/useGalleryTokenRenewal";
 import { useSecureAdd } from "../store/secureAdd";
 import {
   SecureGalleryItem,
@@ -82,6 +84,17 @@ type GalleryItem = SecureItem;
 /** Synthesize a Gallery card from a computed secure smart album. */
 function smartToGallery(sa: SecureSmartAlbum): Gallery {
   return { id: sa.id, name: sa.label, created_at: "", item_count: sa.count };
+}
+
+const SESSION_EXPIRED = "Your secure session expired. Enter your password to continue.";
+
+/**
+ * The unlock token to send now. Renewal (O7) replaces the stored token without
+ * re-rendering this page, so the page's state copy can be one renewal behind;
+ * the stored one is current. The state copy covers a store that can't be read.
+ */
+function currentToken(fallback: string): string {
+  return getGalleryToken() ?? fallback;
 }
 
 /**
@@ -224,6 +237,26 @@ export default function SecureGallery() {
     setAuthError(message ?? "");
   }, []);
 
+  // O7: stay unlocked while the page is in use — renew the token while it is
+  // open and the tab visible; ~1 h unused still locks.
+  useGalleryTokenRenewal(authenticated);
+
+  // O7: the token can be dropped from outside this page — any request (a
+  // thumbnail, the viewer) that gets the server's gallery-locked 401 clears it.
+  // Follow it to the gate. `lock()` itself also lands here; its own
+  // `setAuthError` runs after and wins.
+  useEffect(
+    () =>
+      onGalleryTokenCleared(() => {
+        setGalleryToken("");
+        setAuthenticated(false);
+        setSelectedGallery(null);
+        setItems([]);
+        setAuthError(SESSION_EXPIRED);
+      }),
+    [],
+  );
+
   // When the browser Back button removes the ?album param, return to the
   // album list without navigating away from the page entirely.
   useEffect(() => {
@@ -279,12 +312,12 @@ export default function SecureGallery() {
     setAllItemsLoading(true);
     try {
       const res = libraryId
-        ? await api.secureGalleries.listItems(libraryId, galleryToken)
-        : await api.secureGalleries.listAllItems(galleryToken);
+        ? await api.secureGalleries.listItems(libraryId, currentToken(galleryToken))
+        : await api.secureGalleries.listAllItems(currentToken(galleryToken));
       setAllItems(res.items);
     } catch (err: unknown) {
       if (isGalleryTokenRejection(err)) {
-        lock("Your secure session expired. Enter your password to continue.");
+        lock(SESSION_EXPIRED);
       } else {
         console.error("[SecureGallery] Failed to load aggregate items", err);
         setError("Failed to load secure albums.");
@@ -303,14 +336,14 @@ export default function SecureGallery() {
     async (galleryId: string) => {
       setItemsLoading(true);
       try {
-        const res = await api.secureGalleries.listItems(galleryId, galleryToken);
+        const res = await api.secureGalleries.listItems(galleryId, currentToken(galleryToken));
         setItems(res.items);
       } catch (err: unknown) {
         // A rejected token means the session lapsed — send the user back to the
         // gate to re-unlock instead of stranding them on a permanently empty
         // album with a generic error.
         if (isGalleryTokenRejection(err)) {
-          lock("Your secure session expired. Enter your password to continue.");
+          lock(SESSION_EXPIRED);
         } else {
           setError("Failed to load album items.");
         }

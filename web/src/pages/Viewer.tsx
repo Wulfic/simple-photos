@@ -37,6 +37,7 @@ import { diagnosticLogger } from "../utils/diagnosticLogger";
 import { castMedia, getCastState, subscribeCastState } from "../utils/cast";
 import { useAuthStore } from "../store/auth";
 import { appendGalleryTokenParam } from "../utils/galleryToken";
+import { useGalleryTokenRenewal } from "../hooks/useGalleryTokenRenewal";
 import type { PhotoInfoData } from "../hooks/useViewerMedia";
 import type { Rendition } from "../gallery/renditionChoice";
 import { api } from "../api/client";
@@ -142,6 +143,8 @@ export default function Viewer() {
   const secureAlbumId = navState.secureAlbumId;
   const secureLibraryId = navState.secureLibraryId;
   const secureItems = navState.secureItems;
+  // O7: a secure photo open in the viewer counts as using the Secure Gallery.
+  useGalleryTokenRenewal(secureGallery);
   // Burst context passed when hopping between frames via the filmstrip.
   const navBurstId = navState.burstId;
   const hasPrev = !!photoIds && currentIndex > 0;

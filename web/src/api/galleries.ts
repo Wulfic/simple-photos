@@ -111,6 +111,19 @@ export const secureGalleriesApi = {
       }
     ),
 
+  /**
+   * Trade a still-valid unlock token for a fresh one (O7) — no password. An
+   * expired token is refused with the marked 401 (`request()` then clears it).
+   */
+  renew: (galleryToken: string) =>
+    request<{ gallery_token: string; expires_in: number }>(
+      `/galleries/secure/renew`,
+      {
+        method: "POST",
+        headers: { "X-Gallery-Token": galleryToken },
+      }
+    ),
+
   listItems: (galleryId: string, galleryToken: string) =>
     request<{ items: SecureGalleryItem[] }>(
       `/galleries/secure/${galleryId}/items`,
