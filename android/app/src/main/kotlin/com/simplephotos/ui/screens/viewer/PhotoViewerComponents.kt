@@ -18,11 +18,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -311,19 +308,11 @@ internal fun PhotoPageContent(
     // Parse crop metadata for zoom/brightness/rotation display
     val cropInfo = remember(photo.cropMetadata) { parseCropInfo(photo.cropMetadata) }
 
-    // Brightness color filter — use live edit value during edit mode, stored value otherwise
+    // Brightness — live edit value during edit mode, stored value otherwise
+    // (shared with the secure viewer, V5 — see ViewerEditDisplay.kt).
     val brightnessFilter = remember(cropInfo?.brightness, editMode, editBrightness) {
-        val bValue = if (editMode) editBrightness else (cropInfo?.brightness ?: 0f)
-        if (bValue != 0f) {
-            val b = 1f + bValue / 100f
-            ColorFilter.colorMatrix(ColorMatrix().apply {
-                setToScale(b, b, b, 1f)
-            })
-        } else null
+        editBrightnessFilter(cropInfo, editMode, editBrightness)
     }
-
-    // Rotation — use live edit value during edit mode, stored value otherwise
-    val rotationDegrees = if (editMode) editRotation.toFloat() else (cropInfo?.rotate ?: 0).toFloat()
 
     // ── Zoom (double-tap / pinch) — the shared viewer gesture layer (V4) ──
     val zoom = rememberViewerZoomState(isActivePage, onZoomChange)
@@ -344,92 +333,11 @@ internal fun PhotoPageContent(
         val baseW = if (intrinsicWidth > 0f) intrinsicWidth else (photo.width ?: 0).toFloat()
         val baseH = if (intrinsicHeight > 0f) intrinsicHeight else (photo.height ?: 0).toFloat()
 
-        val cropModifier = if (
-            !editMode && cropInfo != null && baseW > 0 && baseH > 0 &&
-            containerW > 0 && containerH > 0
-        ) {
-            // Contain-fit size of the FULL (un-rotated) image inside the
-            // container — the element the crop fractions are measured against
-            // (= what ContentScale.Fit renders; web: elW/elH).
-            val imgAspect = baseW / baseH
-            val containerAspect = containerW / containerH
-            val rendW: Float
-            val rendH: Float
-            if (imgAspect > containerAspect) {
-                rendW = containerW; rendH = containerW / imgAspect
-            } else {
-                rendH = containerH; rendW = containerH * imgAspect
-            }
-            // Fit the crop rect to the viewport, centre it, and CLIP to it (the
-            // old code skipped the clip — full-width/height crops then showed the
-            // whole image). Handles 0/90/180/270. See [cropFit].
-            val cf = cropFit(
-                cropInfo.x, cropInfo.y, cropInfo.width, cropInfo.height, cropInfo.rotate,
-                rendW, rendH, containerW, containerH
-            )
-            Modifier.graphicsLayer {
-                scaleX = cf.scale
-                scaleY = cf.scale
-                translationX = cf.tx
-                translationY = cf.ty
-                rotationZ = cf.rot
-                transformOrigin = TransformOrigin(0.5f, 0.5f)
-                // Clip is applied in the layer's pre-transform (local) space, so
-                // it confines the image to the crop rect before the fit transform
-                // runs — off-crop pixels are removed, not just shifted.
-                clip = true
-                shape = CropInsetShape(cf.insL, cf.insT, cf.insR, cf.insB)
-            }
-        } else if (!editMode && rotationDegrees != 0f) {
-            // No crop but has saved rotation — scale so rotated image fits container
-            val rot = rotationDegrees.toInt() % 360
-            val isSwapped = rot == 90 || rot == 270 || rot == -90 || rot == -270
-            if (isSwapped && baseW > 0 && baseH > 0 && containerW > 0 && containerH > 0) {
-                val origAspect = baseW / baseH
-                val containerAspect = containerW / containerH
-                val origRendW: Float; val origRendH: Float
-                if (origAspect > containerAspect) {
-                    origRendW = containerW; origRendH = containerW / origAspect
-                } else {
-                    origRendH = containerH; origRendW = containerH * origAspect
-                }
-                val rotScale = minOf(containerW / origRendH, containerH / origRendW)
-                Modifier.graphicsLayer {
-                    scaleX = rotScale; scaleY = rotScale
-                    rotationZ = rotationDegrees
-                }
-            } else {
-                Modifier.graphicsLayer { rotationZ = rotationDegrees }
-            }
-        } else Modifier
-
-        // Live rotation modifier for edit mode preview — includes scale so
-        // a 90°/270° rotated image fits within the container bounds
-        val editRotationModifier = if (editMode && rotationDegrees != 0f) {
-            val rot = rotationDegrees.toInt() % 360
-            val isSwapped = rot == 90 || rot == 270 || rot == -90 || rot == -270
-            if (isSwapped && baseW > 0 && baseH > 0 && containerW > 0 && containerH > 0) {
-                val origAspect = baseW / baseH
-                val containerAspect = containerW / containerH
-                val origRendW: Float; val origRendH: Float
-                if (origAspect > containerAspect) {
-                    origRendW = containerW; origRendH = containerW / origAspect
-                } else {
-                    origRendH = containerH; origRendW = containerH * origAspect
-                }
-                // Scale so the rotated bounding box (swapped W↔H) fits the container
-                val rotScale = minOf(containerW / origRendH, containerH / origRendW)
-                Modifier.graphicsLayer {
-                    scaleX = rotScale; scaleY = rotScale
-                    rotationZ = rotationDegrees
-                }
-            } else {
-                Modifier.graphicsLayer { rotationZ = rotationDegrees }
-            }
-        } else Modifier
-
-        // Combined: crop first, then edit rotation, then zoom
-        val combinedModifier = cropModifier.then(editRotationModifier).viewerZoomTransform(zoom)
+        // Stored crop / rotation while viewing, live rotation while editing,
+        // then zoom (shared with the secure viewer, V5).
+        val combinedModifier = editDisplayModifier(
+            cropInfo, editMode, editRotation, baseW, baseH, containerW, containerH
+        ).viewerZoomTransform(zoom)
 
         when {
             // Loading encrypted content

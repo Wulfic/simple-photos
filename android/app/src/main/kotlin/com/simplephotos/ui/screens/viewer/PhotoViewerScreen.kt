@@ -20,10 +20,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -40,12 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import com.simplephotos.ui.theme.Violet
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -77,13 +73,6 @@ import org.json.JSONObject
 
 private const val TAG = "PhotoViewerScreen"
 
-// Mutable crop region used during edit mode (normalised 0..1)
-private data class CropCorners(
-    val x: Float,
-    val y: Float,
-    val w: Float,
-    val h: Float
-)
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -523,14 +512,17 @@ fun PhotoViewerScreen(
     }
 
     // ── Edit mode state ──────────────────────────────────────────────
-    var editMode by remember { mutableStateOf(false) }
-    var editTab by remember { mutableStateOf("crop") } // "crop" | "brightness" | "rotate" | "trim"
-    var cropCorners by remember { mutableStateOf(CropCorners(0f, 0f, 1f, 1f)) }
-    var brightnessValue by remember { mutableStateOf(0f) }
-    var rotateValue by remember { mutableStateOf(0) } // 0, 90, 180, 270
-    var trimStart by remember { mutableStateOf(0f) }
-    var trimEnd by remember { mutableStateOf(0f) }
-    var mediaDuration by remember { mutableStateOf(0f) }
+    // The edit session is shared with the secure viewer (V5, ViewerEditState.kt);
+    // the local names delegate to it so the rest of this screen reads as before.
+    val edit = rememberViewerEditState()
+    var editMode by edit::editMode
+    var editTab by edit::editTab
+    var cropCorners by edit::cropCorners
+    var brightnessValue by edit::brightness
+    var rotateValue by edit::rotate
+    var trimStart by edit::trimStart
+    var trimEnd by edit::trimEnd
+    var mediaDuration by edit::mediaDuration
     var mediaIntrinsicWidth by remember { mutableStateOf(-1f) }
     var mediaIntrinsicHeight by remember { mutableStateOf(-1f) }
 
@@ -580,69 +572,14 @@ fun PhotoViewerScreen(
         Log.d(TAG, "[enterEditMode] photo=${photo.localId}, server=${photo.serverPhotoId}, " +
             "dims=${photo.width}×${photo.height}, mediaType=${photo.mediaType}, " +
             "cropMetadata=${photo.cropMetadata}")
-        val cm = photo.cropMetadata
-        // Use photo duration as fallback for trim end
-        val dur = photo.durationSecs ?: 0f
-        if (dur > 0f && mediaDuration <= 0f) mediaDuration = dur
-
-        if (cm != null) {
-            try {
-                val json = JSONObject(cm)
-                cropCorners = CropCorners(
-                    x = json.optDouble("x", 0.0).toFloat(),
-                    y = json.optDouble("y", 0.0).toFloat(),
-                    w = json.optDouble("width", 1.0).toFloat(),
-                    h = json.optDouble("height", 1.0).toFloat()
-                )
-                brightnessValue = json.optDouble("brightness", 0.0).toFloat()
-                rotateValue = json.optInt("rotate", 0)
-                trimStart = json.optDouble("trimStart", 0.0).toFloat()
-                val savedEnd = json.optDouble("trimEnd", 0.0).toFloat()
-                trimEnd = if (savedEnd > 0f) savedEnd else mediaDuration
-            } catch (_: Exception) {
-                cropCorners = CropCorners(0f, 0f, 1f, 1f)
-                brightnessValue = 0f
-                rotateValue = 0
-                trimStart = 0f
-                trimEnd = mediaDuration
-            }
-        } else {
-            cropCorners = CropCorners(0f, 0f, 1f, 1f)
-            brightnessValue = 0f
-            rotateValue = 0
-            trimStart = 0f
-            trimEnd = mediaDuration
-        }
-        // Select default tab based on media type (match web behavior)
-        val isMedia = photo.mediaType == "video" || photo.mediaType == "audio"
-        editTab = if (isMedia) "trim" else "crop"
-        editMode = true
+        edit.enter(photo.cropMetadata, photo.mediaType, photo.durationSecs)
     }
 
     fun saveEdit() {
         val photo = currentPhoto ?: return
         Log.d(TAG, "[saveEdit] photo=${photo.localId}, crop=(${cropCorners.x},${cropCorners.y},${cropCorners.w},${cropCorners.h}), " +
             "rotate=$rotateValue, brightness=$brightnessValue, trimStart=$trimStart, trimEnd=$trimEnd")
-        val c = cropCorners
-        val isDefaultCrop = c.x <= 0.01f && c.y <= 0.01f && c.w >= 0.99f && c.h >= 0.99f
-        val isDefaultBrightness = kotlin.math.abs(brightnessValue) < 1f
-        val isDefaultRotate = rotateValue == 0
-        val isDefaultTrim = trimStart <= 0.01f &&
-            (mediaDuration <= 0f || kotlin.math.abs(trimEnd - mediaDuration) < 0.5f)
-        val allDefault = isDefaultCrop && isDefaultBrightness && isDefaultRotate && isDefaultTrim
-
-        val meta = if (allDefault) null else JSONObject().apply {
-            put("x", c.x.toDouble().coerceIn(0.0, 1.0))
-            put("y", c.y.toDouble().coerceIn(0.0, 1.0))
-            put("width", c.w.toDouble().coerceIn(0.05, 1.0))
-            put("height", c.h.toDouble().coerceIn(0.05, 1.0))
-            put("rotate", rotateValue)
-            put("brightness", brightnessValue.toDouble())
-            if (!isDefaultTrim) {
-                put("trimStart", trimStart.toDouble())
-                put("trimEnd", trimEnd.toDouble())
-            }
-        }.toString()
+        val meta = edit.metadataJson()
 
         // GIFs have no in-place metadata Save (issue #18): a metadata-only save
         // can't re-bake the animated-GIF thumbnail (Coil's animated drawable
@@ -665,26 +602,7 @@ fun PhotoViewerScreen(
         val photo = currentPhoto ?: return
         Log.d(TAG, "[saveCopy] photo=${photo.localId}, crop=(${cropCorners.x},${cropCorners.y},${cropCorners.w},${cropCorners.h}), " +
             "rotate=$rotateValue, brightness=$brightnessValue, trimStart=$trimStart, trimEnd=$trimEnd")
-        val c = cropCorners
-        val isDefaultCrop = c.x <= 0.01f && c.y <= 0.01f && c.w >= 0.99f && c.h >= 0.99f
-        val isDefaultBrightness = kotlin.math.abs(brightnessValue) < 1f
-        val isDefaultRotate = rotateValue == 0
-        val isDefaultTrim = trimStart <= 0.01f &&
-            (mediaDuration <= 0f || kotlin.math.abs(trimEnd - mediaDuration) < 0.5f)
-        val allDefault = isDefaultCrop && isDefaultBrightness && isDefaultRotate && isDefaultTrim
-
-        val meta = if (allDefault) null else JSONObject().apply {
-            put("x", c.x.toDouble().coerceIn(0.0, 1.0))
-            put("y", c.y.toDouble().coerceIn(0.0, 1.0))
-            put("width", c.w.toDouble().coerceIn(0.05, 1.0))
-            put("height", c.h.toDouble().coerceIn(0.05, 1.0))
-            put("rotate", rotateValue)
-            put("brightness", brightnessValue.toDouble())
-            if (!isDefaultTrim) {
-                put("trimStart", trimStart.toDouble())
-                put("trimEnd", trimEnd.toDouble())
-            }
-        }.toString()
+        val meta = edit.metadataJson()
         viewModel.duplicatePhoto(photo, meta) {
             editMode = false
         }
@@ -694,11 +612,7 @@ fun PhotoViewerScreen(
         val photo = currentPhoto ?: return
         Log.d(TAG, "[clearCrop] photo=${photo.localId}")
         viewModel.saveCropMetadata(photo, null)
-        cropCorners = CropCorners(0f, 0f, 1f, 1f)
-        brightnessValue = 0f
-        rotateValue = 0
-        trimStart = 0f
-        trimEnd = mediaDuration
+        edit.resetToDefaults()
     }
 
     // Immersive full-screen: hide system bars when viewer is open
@@ -864,148 +778,15 @@ fun PhotoViewerScreen(
         // (like getBoundingClientRect() in the web version).
         // When rotated 90/270°, the effective aspect ratio is swapped.
         if (editMode && editTab == "crop") {
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().padding(cropPadding)
-            ) {
-                val cc = cropCorners
-
-                // Container dimensions in pixels (same coordinate space as Canvas)
-                val cW = constraints.maxWidth.toFloat()
-                val cH = constraints.maxHeight.toFloat()
-
-                // Use dynamically retrieved intrinsic size if available, fallback to DB
-                val rawW = if (mediaIntrinsicWidth > 0f) mediaIntrinsicWidth else (currentPhoto?.width ?: 0).toFloat()
-                val rawH = if (mediaIntrinsicHeight > 0f) mediaIntrinsicHeight else (currentPhoto?.height ?: 0).toFloat()
-
-                // Account for rotation applied manually in edit mode: 90/270 swaps effective width↔height
-                val rot = rotateValue % 360
-                val isSwapped = rot == 90 || rot == 270 || rot == -90 || rot == -270
-                val photoW = if (isSwapped) rawH else rawW
-                val photoH = if (isSwapped) rawW else rawH
-
-                val mL: Float   // media left offset in pixels
-                val mT: Float   // media top offset in pixels
-                val mW: Float   // media rendered width in pixels
-                val mH: Float   // media rendered height in pixels
-                if (photoW > 0f && photoH > 0f && cW > 0f && cH > 0f) {
-                    val imgAspect = photoW / photoH
-                    val containerAspect = cW / cH
-                    if (imgAspect > containerAspect) {
-                        mW = cW; mH = cW / imgAspect
-                    } else {
-                        mH = cH; mW = cH * imgAspect
-                    }
-                    mL = (cW - mW) / 2f
-                    mT = (cH - mH) / 2f
-                } else {
-                    mL = 0f; mT = 0f; mW = cW; mH = cH
-                }
-
-                // Visual dot = 16dp, touch target = 40dp (easy to grab on mobile)
-                val dotRadius = 8.dp
-                val touchRadius = 20.dp
-
-                // Darkened overlay outside crop + white border lines + corner dots
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val left = mL + cc.x * mW
-                    val top = mT + cc.y * mH
-                    val right = mL + (cc.x + cc.w) * mW
-                    val bottom = mT + (cc.y + cc.h) * mH
-
-                    val dimColor = Color.Black.copy(alpha = 0.5f)
-                    // Top
-                    drawRect(dimColor, topLeft = Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, top))
-                    // Bottom
-                    drawRect(dimColor, topLeft = Offset(0f, bottom), size = androidx.compose.ui.geometry.Size(size.width, size.height - bottom))
-                    // Left
-                    drawRect(dimColor, topLeft = Offset(0f, top), size = androidx.compose.ui.geometry.Size(left, bottom - top))
-                    // Right
-                    drawRect(dimColor, topLeft = Offset(right, top), size = androidx.compose.ui.geometry.Size(size.width - right, bottom - top))
-
-                    // White border lines
-                    val strokeW = 2f
-                    drawLine(Color.White, Offset(left, top), Offset(right, top), strokeWidth = strokeW)
-                    drawLine(Color.White, Offset(right, top), Offset(right, bottom), strokeWidth = strokeW)
-                    drawLine(Color.White, Offset(right, bottom), Offset(left, bottom), strokeWidth = strokeW)
-                    drawLine(Color.White, Offset(left, bottom), Offset(left, top), strokeWidth = strokeW)
-
-                    // 4 white corner dots
-                    val dotRadiusPx = dotRadius.toPx()
-                    for (center in listOf(
-                        Offset(left, top), Offset(right, top),
-                        Offset(left, bottom), Offset(right, bottom)
-                    )) {
-                        drawCircle(Color.Black.copy(alpha = 0.4f), radius = dotRadiusPx + 2f, center = center)
-                        drawCircle(Color.White, radius = dotRadiusPx, center = center)
-                    }
-                }
-
-                // Invisible touch targets for the 4 corners
-                val cornerDefs = listOf(
-                    "tl" to Offset(mL + cc.x * mW, mT + cc.y * mH),
-                    "tr" to Offset(mL + (cc.x + cc.w) * mW, mT + cc.y * mH),
-                    "bl" to Offset(mL + cc.x * mW, mT + (cc.y + cc.h) * mH),
-                    "br" to Offset(mL + (cc.x + cc.w) * mW, mT + (cc.y + cc.h) * mH)
-                )
-
-                for ((corner, pos) in cornerDefs) {
-                    Box(
-                        modifier = Modifier
-                            .offset(
-                                x = with(androidx.compose.ui.platform.LocalDensity.current) { pos.x.toDp() } - touchRadius,
-                                y = with(androidx.compose.ui.platform.LocalDensity.current) { pos.y.toDp() } - touchRadius
-                            )
-                            .size(touchRadius * 2)
-                            .pointerInput(corner, mW, mH) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    val minSize = 0.05f
-                                    val dx = dragAmount.x / mW
-                                    val dy = dragAmount.y / mH
-                                    cropCorners = when (corner) {
-                                        "tl" -> {
-                                            val newX = (cropCorners.x + dx).coerceIn(0f, cropCorners.x + cropCorners.w - minSize)
-                                            val newY = (cropCorners.y + dy).coerceIn(0f, cropCorners.y + cropCorners.h - minSize)
-                                            CropCorners(
-                                                x = newX, y = newY,
-                                                w = cropCorners.w + (cropCorners.x - newX),
-                                                h = cropCorners.h + (cropCorners.y - newY)
-                                            )
-                                        }
-                                        "tr" -> {
-                                            val newR = (cropCorners.x + cropCorners.w + dx).coerceIn(cropCorners.x + minSize, 1f)
-                                            val newY = (cropCorners.y + dy).coerceIn(0f, cropCorners.y + cropCorners.h - minSize)
-                                            CropCorners(
-                                                x = cropCorners.x, y = newY,
-                                                w = newR - cropCorners.x,
-                                                h = cropCorners.h + (cropCorners.y - newY)
-                                            )
-                                        }
-                                        "bl" -> {
-                                            val newX = (cropCorners.x + dx).coerceIn(0f, cropCorners.x + cropCorners.w - minSize)
-                                            val newB = (cropCorners.y + cropCorners.h + dy).coerceIn(cropCorners.y + minSize, 1f)
-                                            CropCorners(
-                                                x = newX, y = cropCorners.y,
-                                                w = cropCorners.w + (cropCorners.x - newX),
-                                                h = newB - cropCorners.y
-                                            )
-                                        }
-                                        "br" -> {
-                                            val newR = (cropCorners.x + cropCorners.w + dx).coerceIn(cropCorners.x + minSize, 1f)
-                                            val newB = (cropCorners.y + cropCorners.h + dy).coerceIn(cropCorners.y + minSize, 1f)
-                                            CropCorners(
-                                                x = cropCorners.x, y = cropCorners.y,
-                                                w = newR - cropCorners.x,
-                                                h = newB - cropCorners.y
-                                            )
-                                        }
-                                        else -> cropCorners
-                                    }
-                                }
-                            }
-                    )
-                }
-            }
+            // Intrinsic size if loaded, else the DB dims (shared overlay, V5).
+            ViewerCropOverlay(
+                corners = cropCorners,
+                onCornersChange = { cropCorners = it },
+                mediaWidth = if (mediaIntrinsicWidth > 0f) mediaIntrinsicWidth else (currentPhoto?.width ?: 0).toFloat(),
+                mediaHeight = if (mediaIntrinsicHeight > 0f) mediaIntrinsicHeight else (currentPhoto?.height ?: 0).toFloat(),
+                rotate = rotateValue,
+                modifier = Modifier.fillMaxSize().padding(cropPadding),
+            )
         }
 
         // ── Top bar overlay ────────────────────────────────────────────
@@ -1309,14 +1090,15 @@ fun PhotoViewerScreen(
             brightnessValue = brightnessValue,
             onBrightnessChange = { brightnessValue = it },
             rotateValue = rotateValue,
-            onRotateLeft = { rotateValue = (rotateValue + 270) % 360 },
-            onRotateRight = { rotateValue = (rotateValue + 90) % 360 },
+            onRotateLeft = { edit.rotateLeft() },
+            onRotateRight = { edit.rotateRight() },
             trimStart = trimStart,
             onTrimStartChange = { trimStart = it },
             trimEnd = trimEnd,
             onTrimEndChange = { trimEnd = it },
             mediaDuration = mediaDuration,
-            currentPhoto = currentPhoto,
+            mediaType = currentPhoto?.mediaType ?: "photo",
+            hasSavedEdit = currentPhoto?.cropMetadata != null,
             onSave = { saveEdit() },
             onSaveCopy = { saveCopy() },
             onReset = { clearCrop() },
