@@ -726,6 +726,39 @@ class SecureGalleryViewModel @Inject constructor(
     }
 
     /**
+     * Save Copy of a secure item (V5): the server renders the edit in and files
+     * the copy in the Secure Gallery + every secure album holding the original.
+     * Refreshes the feeds so the copy's tile appears. [onDone] gets whether it
+     * worked; a failure is logged and surfaced through [error].
+     */
+    fun saveSecureCopy(item: SecureGalleryItem, cropMetadata: String?, onDone: (Boolean) -> Unit = {}) {
+        val gid = item.galleryId ?: selectedGallery?.id
+        if (gid == null) {
+            Log.e(TAG, "saveSecureCopy: no owning gallery for item ${item.id}")
+            error = "Could not determine which album this photo belongs to."
+            onDone(false)
+            return
+        }
+        viewModelScope.launch {
+            var ok = false
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    secureGalleryRepository.duplicateItem(gid, item.id, cropMetadata, galleryToken)
+                }
+                Log.i(TAG, "Secure copy of ${item.id} stored as ${res.photoId} in " +
+                    "${res.galleries.size} galleries (hasEdit=${cropMetadata != null})")
+                ok = true
+                refreshFeeds()
+            } catch (e: Exception) {
+                Log.e(TAG, "saveSecureCopy failed for ${item.id}", e)
+                error = "Save Copy failed: ${e.message}"
+            } finally {
+                onDone(ok)
+            }
+        }
+    }
+
+    /**
      * Remove a single item (or whole burst) from the selected secure gallery.
      * Delegates to [removeItems] so burst stacks are removed in full.
      */

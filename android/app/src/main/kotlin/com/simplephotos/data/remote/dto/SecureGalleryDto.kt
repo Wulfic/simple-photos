@@ -133,3 +133,23 @@ data class SecureBlobIdsResponse(
 data class SecureGallerySetCropRequest(
     @SerializedName("crop_metadata") val cropMetadata: String?
 )
+
+/**
+ * A secure Save Copy (V5): the server renders the edits in and files the copy
+ * in the Secure Gallery + every secure album holding the original.
+ */
+data class SecureGalleryDuplicateRequest(
+    @SerializedName("crop_metadata") val cropMetadata: String?
+)
+
+data class SecureGalleryDuplicateResponse(
+    @SerializedName("photo_id") val photoId: String,
+    @SerializedName("item_id") val itemId: String,
+    @SerializedName("blob_id") val blobId: String,
+    val galleries: List<SecureGalleryDuplicateMembership> = emptyList(),
+)
+
+data class SecureGalleryDuplicateMembership(
+    @SerializedName("gallery_id") val galleryId: String,
+    @SerializedName("item_id") val itemId: String,
+)

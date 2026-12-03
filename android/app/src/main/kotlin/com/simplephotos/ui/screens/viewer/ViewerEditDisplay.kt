@@ -12,7 +12,7 @@ import androidx.compose.ui.graphics.graphicsLayer
  * image page (V5), which before this applied NO stored crop at all.
  *
  * Moved verbatim from `PhotoPageContent`; the two identical "fit a quarter-turn
- * inside the container" blocks became [rotatedFitModifier].
+ * inside the container" blocks became [rotatedFit].
  */
 
 /**
@@ -39,7 +39,7 @@ internal fun editBrightnessFilter(saved: CropInfo?, editMode: Boolean, editBrigh
  * [baseW]/[baseH] are the image's intrinsic size; [containerW]/[containerH] the
  * page's, in px.
  */
-internal fun editDisplayModifier(
+internal fun Modifier.editDisplay(
     saved: CropInfo?,
     editMode: Boolean,
     editRotation: Int,
@@ -67,7 +67,7 @@ internal fun editDisplayModifier(
             saved.x, saved.y, saved.width, saved.height, saved.rotate,
             rendW, rendH, containerW, containerH
         )
-        return Modifier.graphicsLayer {
+        return this.graphicsLayer {
             scaleX = cf.scale
             scaleY = cf.scale
             translationX = cf.tx
@@ -82,13 +82,13 @@ internal fun editDisplayModifier(
         }
     }
     if (rotationDegrees != 0f) {
-        return rotatedFitModifier(rotationDegrees, baseW, baseH, containerW, containerH)
+        return rotatedFit(rotationDegrees, baseW, baseH, containerW, containerH)
     }
-    return Modifier
+    return this
 }
 
 /** Rotate by [degrees]; for a quarter turn, scale so the swapped box fits the container. */
-private fun rotatedFitModifier(
+private fun Modifier.rotatedFit(
     degrees: Float,
     baseW: Float,
     baseH: Float,
@@ -108,10 +108,10 @@ private fun rotatedFitModifier(
             origRendH = containerH; origRendW = containerH * origAspect
         }
         val rotScale = minOf(containerW / origRendH, containerH / origRendW)
-        return Modifier.graphicsLayer {
+        return this.graphicsLayer {
             scaleX = rotScale; scaleY = rotScale
             rotationZ = degrees
         }
     }
-    return Modifier.graphicsLayer { rotationZ = degrees }
+    return this.graphicsLayer { rotationZ = degrees }
 }

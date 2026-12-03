@@ -760,6 +760,15 @@ interface ApiService {
         @Body request: SecureGallerySetCropRequest,
     ): Response<Unit>
 
+    // ── Secure Save Copy (V5) — lands in the Secure Gallery, never the library ──
+    @POST("api/galleries/secure/{id}/items/{item_id}/duplicate")
+    suspend fun duplicateSecureGalleryItem(
+        @Path("id") galleryId: String,
+        @Path("item_id") itemId: String,
+        @Body request: SecureGalleryDuplicateRequest,
+        @Header("X-Gallery-Token") galleryToken: String,
+    ): SecureGalleryDuplicateResponse
+
     // ── External diagnostics (Basic auth) ────────────────────────────────
     // Not declared here; called via separate ApiService instance with Basic
     // auth interceptor when admin enables external diagnostics access.

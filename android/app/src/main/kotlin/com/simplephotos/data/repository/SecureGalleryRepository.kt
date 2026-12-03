@@ -16,6 +16,8 @@ import com.simplephotos.data.remote.dto.SecureGalleryAddItemRequest
 import com.simplephotos.data.remote.dto.SecureGalleryAddItemResponse
 import com.simplephotos.data.remote.dto.SecureGalleryCreateRequest
 import com.simplephotos.data.remote.dto.SecureGalleryCreateResponse
+import com.simplephotos.data.remote.dto.SecureGalleryDuplicateRequest
+import com.simplephotos.data.remote.dto.SecureGalleryDuplicateResponse
 import com.simplephotos.data.remote.dto.SecureGalleryItemsResponse
 import com.simplephotos.data.remote.dto.SecureGalleryListResponse
 import com.simplephotos.data.remote.dto.SecureGallerySetCropRequest
@@ -201,4 +203,19 @@ class SecureGalleryRepository @Inject constructor(
             galleryId, itemId, SecureGallerySetCropRequest(cropMetadata)
         )
     }
+
+    /**
+     * Save Copy of a secure item (V5). The server renders [cropMetadata] in and
+     * files the copy in the Secure Gallery + every secure album holding the
+     * original — never the regular library.
+     */
+    suspend fun duplicateItem(
+        galleryId: String,
+        itemId: String,
+        cropMetadata: String?,
+        galleryToken: String,
+    ): SecureGalleryDuplicateResponse =
+        api.duplicateSecureGalleryItem(
+            galleryId, itemId, SecureGalleryDuplicateRequest(cropMetadata), galleryToken
+        )
 }

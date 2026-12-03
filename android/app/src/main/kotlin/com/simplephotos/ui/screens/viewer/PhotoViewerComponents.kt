@@ -335,9 +335,9 @@ internal fun PhotoPageContent(
 
         // Stored crop / rotation while viewing, live rotation while editing,
         // then zoom (shared with the secure viewer, V5).
-        val combinedModifier = editDisplayModifier(
-            cropInfo, editMode, editRotation, baseW, baseH, containerW, containerH
-        ).viewerZoomTransform(zoom)
+        val combinedModifier = Modifier
+            .editDisplay(cropInfo, editMode, editRotation, baseW, baseH, containerW, containerH)
+            .viewerZoomTransform(zoom)
 
         when {
             // Loading encrypted content

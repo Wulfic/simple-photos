@@ -3,6 +3,8 @@ package com.simplephotos.ui.screens.viewer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -148,12 +150,12 @@ internal class ViewerEditState {
     /** "crop" | "brightness" | "rotate" | "trim" */
     var editTab by mutableStateOf("crop")
     var cropCorners by mutableStateOf(CropCorners.Full)
-    var brightness by mutableStateOf(0f)
+    var brightness by mutableFloatStateOf(0f)
     /** 0, 90, 180, 270 */
-    var rotate by mutableStateOf(0)
-    var trimStart by mutableStateOf(0f)
-    var trimEnd by mutableStateOf(0f)
-    var mediaDuration by mutableStateOf(0f)
+    var rotate by mutableIntStateOf(0)
+    var trimStart by mutableFloatStateOf(0f)
+    var trimEnd by mutableFloatStateOf(0f)
+    var mediaDuration by mutableFloatStateOf(0f)
 
     /** Start editing an item whose stored edit is [cropMetadata]. */
     fun enter(cropMetadata: String?, mediaType: String?, durationSecs: Float?) {

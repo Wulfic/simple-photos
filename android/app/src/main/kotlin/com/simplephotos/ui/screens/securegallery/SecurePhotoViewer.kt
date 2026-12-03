@@ -33,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -54,6 +55,13 @@ import com.simplephotos.ui.screens.viewer.MAX_PANO_DECODE_PX
 import com.simplephotos.ui.screens.viewer.PanoramaOverlay
 import com.simplephotos.ui.screens.viewer.VideoControlsOverlay
 import com.simplephotos.ui.screens.viewer.VideoSurface
+import com.simplephotos.ui.screens.viewer.ViewerCropOverlay
+import com.simplephotos.ui.screens.viewer.ViewerEditPanel
+import com.simplephotos.ui.screens.viewer.ViewerEditState
+import com.simplephotos.ui.screens.viewer.editBrightnessFilter
+import com.simplephotos.ui.screens.viewer.editDisplay
+import com.simplephotos.ui.screens.viewer.isEditableMediaType
+import com.simplephotos.ui.screens.viewer.rememberViewerEditState
 import com.simplephotos.ui.screens.viewer.parseCropInfo
 import com.simplephotos.ui.screens.viewer.rememberViewerZoomState
 import com.simplephotos.ui.navigation.rememberCanOpenNewWindow
@@ -119,9 +127,30 @@ internal fun SecurePhotoViewer(
     var pageZoomed by remember { mutableStateOf(false) }
     // Single tap on a photo hides / shows the chrome, as in the regular viewer.
     var showChrome by remember { mutableStateOf(true) }
+    // The regular viewer's edit session (V5, shared ViewerEditState.kt).
+    val edit = rememberViewerEditState()
+    // Intrinsic size of the active page's image, for the crop overlay; -1 = unknown.
+    var activeMediaW by remember { mutableFloatStateOf(-1f) }
+    var activeMediaH by remember { mutableFloatStateOf(-1f) }
+    // The item on screen, by id. A save refreshes the live list, and a copy
+    // shares its original's date, so the list can shift under the pager: keep
+    // showing the same item rather than whatever now sits at this index.
+    var anchorId by remember { mutableStateOf(items.getOrNull(pagerState.currentPage)?.id) }
     LaunchedEffect(pagerState.currentPage) {
         panoLive = false
         panoLiveVertical = false
+        edit.editMode = false
+        // Per item, as the regular viewer resets it per photo: `enter` only fills
+        // an unknown duration, so a previous video's would otherwise carry over.
+        edit.mediaDuration = 0f
+        activeMediaW = -1f
+        activeMediaH = -1f
+        anchorId = items.getOrNull(pagerState.currentPage)?.id
+    }
+    LaunchedEffect(items) {
+        val id = anchorId ?: return@LaunchedEffect
+        val page = SecureDeepLink.pageFor(items, allItems, id) ?: return@LaunchedEffect
+        if (page != pagerState.currentPage) pagerState.scrollToPage(page)
     }
 
     // Immersive full-screen parity with the regular viewer
@@ -246,20 +275,32 @@ internal fun SecurePhotoViewer(
             // The regular viewer's swipe commands (V4, shared ViewerGestures.kt):
             // up → Info, down → back. Off while the page owns vertical drags.
             .viewerVerticalSwipe(
-                enabled = !(panoLiveVertical || pageZoomed || showInfo),
+                enabled = !(panoLiveVertical || pageZoomed || showInfo || edit.editMode),
                 onSwipeUp = { if (items.isNotEmpty()) showInfo = true },
                 onSwipeDown = onBack,
             )
     ) {
+        // Room around the media so the crop handles at its edges stay grabbable
+        // (the regular viewer's 32dp).
+        val cropPadding by animateDpAsState(
+            targetValue = if (edit.editMode && edit.editTab == "crop") 32.dp else 0.dp,
+            label = "secureCropPadding",
+        )
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = !panoLive,
-            modifier = Modifier.fillMaxSize()
+            userScrollEnabled = !panoLive && !edit.editMode,
+            modifier = Modifier.fillMaxSize().padding(cropPadding)
         ) { page ->
+            val isActive = pagerState.currentPage == page
             SecureMediaPage(
                 item = effectiveItem(items[page]),
                 viewModel = viewModel,
-                isActivePage = pagerState.currentPage == page,
+                isActivePage = isActive,
+                // Only the active page previews the live edit.
+                edit = edit.takeIf { isActive && it.editMode },
+                onMediaSizeLoaded = { w, h ->
+                    if (isActive) { activeMediaW = w; activeMediaH = h }
+                },
                 onPanoLiveModeChange = { live, usesVertical ->
                     if (pagerState.currentPage == page) {
                         panoLive = live
@@ -273,8 +314,21 @@ internal fun SecurePhotoViewer(
             )
         }
 
-        // Chrome (back, ⋮) — hidden / shown by a single tap on a photo.
-        if (showChrome) {
+        val editTarget = items.getOrNull(pagerState.currentPage)?.let { effectiveItem(it) }
+        if (edit.editMode && edit.editTab == "crop" && editTarget != null) {
+            ViewerCropOverlay(
+                corners = edit.cropCorners,
+                onCornersChange = { edit.cropCorners = it },
+                mediaWidth = if (activeMediaW > 0f) activeMediaW else (editTarget.width ?: 0).toFloat(),
+                mediaHeight = if (activeMediaH > 0f) activeMediaH else (editTarget.height ?: 0).toFloat(),
+                rotate = edit.rotate,
+                modifier = Modifier.fillMaxSize().padding(cropPadding),
+            )
+        }
+
+        // Chrome (back, Edit, ⋮) — hidden / shown by a single tap on a photo;
+        // always shown while editing, so Done stays reachable.
+        if (showChrome || edit.editMode) {
             // Back button overlay
             IconButton(
                 onClick = onBack,
@@ -299,12 +353,29 @@ internal fun SecurePhotoViewer(
                         .padding(8.dp)
                         .align(Alignment.TopEnd)
                 ) {
-                    IconButton(onClick = { overflowOpen = true }) {
-                        Icon(
-                            Icons.Default.MoreVert,
-                            contentDescription = "More options",
-                            tint = Color.White
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (editTarget != null && isEditableMediaType(editTarget.mediaType)) {
+                            TextButton(onClick = {
+                                if (edit.editMode) {
+                                    edit.editMode = false
+                                } else {
+                                    edit.enter(editTarget.cropMetadata, editTarget.mediaType, editTarget.durationSecs)
+                                }
+                            }) {
+                                Text(
+                                    if (edit.editMode) "Done" else "Edit",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                        IconButton(onClick = { overflowOpen = true }) {
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = "More options",
+                                tint = Color.White
+                            )
+                        }
                     }
                     MaterialTheme(
                         shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp))
@@ -386,7 +457,7 @@ internal fun SecurePhotoViewer(
 
         // Burst filmstrip — step through the frames of the current burst.
         val curCover = items.getOrNull(pagerState.currentPage)
-        if (curCover != null && !panoLive && showChrome) {
+        if (curCover != null && !panoLive && showChrome && !edit.editMode) {
             val frames = framesFor(curCover)
             if (frames.size > 1) {
                 SecureBurstStrip(
@@ -397,6 +468,76 @@ internal fun SecurePhotoViewer(
                 )
             }
         }
+
+        // Edit panel (V5) — the regular viewer's, saving through the secure
+        // paths: Save → the item's crop_metadata; Save Copy → a rendered copy
+        // filed in the Secure Gallery + the original's secure albums.
+        ViewerEditPanel(
+            visible = edit.editMode && editTarget != null,
+            editTab = edit.editTab,
+            onEditTabChange = { edit.editTab = it },
+            brightnessValue = edit.brightness,
+            onBrightnessChange = { edit.brightness = it },
+            rotateValue = edit.rotate,
+            onRotateLeft = { edit.rotateLeft() },
+            onRotateRight = { edit.rotateRight() },
+            trimStart = edit.trimStart,
+            onTrimStartChange = { edit.trimStart = it },
+            trimEnd = edit.trimEnd,
+            onTrimEndChange = { edit.trimEnd = it },
+            mediaDuration = edit.mediaDuration,
+            mediaType = editTarget?.mediaType ?: "photo",
+            hasSavedEdit = editTarget?.cropMetadata != null,
+            onSave = { editTarget?.let { saveSecureEdit(it, edit, viewModel, context) } },
+            onSaveCopy = { editTarget?.let { saveSecureCopy(it, edit, viewModel, context) } },
+            onReset = {
+                editTarget?.let { viewModel.setItemCrop(it, null) }
+                edit.resetToDefaults()
+            },
+            onCancel = { edit.editMode = false },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+}
+
+/**
+ * Save the edit onto the secure item (its `crop_metadata`; applied at display
+ * time). A GIF edit becomes a Save Copy instead, exactly as in the regular
+ * viewer: a metadata-only edit never re-bakes the animated tile (#18). A reset
+ * (no edit) clears the stored one.
+ */
+private fun saveSecureEdit(
+    item: SecureGalleryItem,
+    edit: ViewerEditState,
+    viewModel: SecureGalleryViewModel,
+    context: android.content.Context,
+) {
+    val meta = edit.metadataJson()
+    if (item.mediaType == "gif" && meta != null) {
+        saveSecureCopy(item, edit, viewModel, context)
+        return
+    }
+    viewModel.setItemCrop(item, meta) { edit.editMode = false }
+}
+
+/**
+ * Save Copy (V5): the server renders the edit into a new photo filed in the
+ * Secure Gallery + every secure album holding this one. Edit mode stays open
+ * on failure so the edit is not lost; the error is also in the album's banner.
+ */
+private fun saveSecureCopy(
+    item: SecureGalleryItem,
+    edit: ViewerEditState,
+    viewModel: SecureGalleryViewModel,
+    context: android.content.Context,
+) {
+    viewModel.saveSecureCopy(item, edit.metadataJson()) { ok ->
+        if (ok) edit.editMode = false
+        android.widget.Toast.makeText(
+            context,
+            if (ok) "Copy saved to Secure Gallery" else "Save Copy failed",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
     }
 }
 
@@ -521,6 +662,10 @@ private fun SecureMediaPage(
     item: SecureGalleryItem,
     viewModel: SecureGalleryViewModel,
     isActivePage: Boolean,
+    // The live edit session when THIS page is being edited, else null (V5).
+    edit: ViewerEditState?,
+    // The media's intrinsic size once known — the crop overlay's frame.
+    onMediaSizeLoaded: (Float, Float) -> Unit,
     onPanoLiveModeChange: (live: Boolean, usesVerticalDrag: Boolean) -> Unit,
     onZoomChange: (Boolean) -> Unit,
     onTap: () -> Unit,
@@ -531,7 +676,7 @@ private fun SecureMediaPage(
     val isMotion = sub == "motion" && !isVideo
 
     if (isVideo) {
-        SecureVideoPage(item, viewModel)
+        SecureVideoPage(item, viewModel, edit, onMediaSizeLoaded)
         return
     }
 
@@ -569,13 +714,31 @@ private fun SecureMediaPage(
     // regular viewer, which doesn't zoom video either.
     val zoom = rememberViewerZoomState(isActivePage, onZoomChange)
 
-    Box(
+    // The stored edit, drawn as the regular viewer draws it (V5 — this page used
+    // to ignore it, so a cropped secure photo opened uncropped); while editing,
+    // the live rotation / brightness instead.
+    val saved = remember(item.cropMetadata) { parseCropInfo(item.cropMetadata) }
+    var intrinsicW by remember(item.blobId) { mutableFloatStateOf(-1f) }
+    var intrinsicH by remember(item.blobId) { mutableFloatStateOf(-1f) }
+    val editing = edit != null
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .clipToBounds()
             .viewerZoomGestures(zoom, onTap = onTap),
         contentAlignment = Alignment.Center,
     ) {
+        val display = Modifier.editDisplay(
+            saved,
+            editing,
+            edit?.rotate ?: 0,
+            if (intrinsicW > 0f) intrinsicW else (item.width ?: 0).toFloat(),
+            if (intrinsicH > 0f) intrinsicH else (item.height ?: 0).toFloat(),
+            constraints.maxWidth.toFloat(),
+            constraints.maxHeight.toFloat(),
+        )
+        val brightnessFilter = editBrightnessFilter(saved, editing, edit?.brightness ?: 0f)
         when {
             loading -> CircularProgressIndicator(color = Color.White)
             failed || decrypted == null -> Text("Failed to decrypt", color = Color.White)
@@ -589,8 +752,9 @@ private fun SecureMediaPage(
                         allowHardware = !isPano,
                     ),
                     contentDescription = "Secure photo",
-                    modifier = Modifier.fillMaxSize().viewerZoomTransform(zoom),
+                    modifier = Modifier.fillMaxSize().then(display).viewerZoomTransform(zoom),
                     contentScale = ContentScale.Fit,
+                    colorFilter = brightnessFilter,
                     onState = { state ->
                         if (state is AsyncImagePainter.State.Error) {
                             val t = state.result.throwable
@@ -602,6 +766,12 @@ private fun SecureMediaPage(
                             imageError = "Unable to display this image"
                         } else if (state is AsyncImagePainter.State.Success) {
                             imageError = null
+                            val size = state.painter.intrinsicSize
+                            if (size.width > 0f && size.height > 0f) {
+                                intrinsicW = size.width
+                                intrinsicH = size.height
+                                onMediaSizeLoaded(size.width, size.height)
+                            }
                         }
                     }
                 )
@@ -658,6 +828,8 @@ private fun SecureMediaPage(
 private fun SecureVideoPage(
     item: SecureGalleryItem,
     viewModel: SecureGalleryViewModel,
+    edit: ViewerEditState?,
+    onMediaSizeLoaded: (Float, Float) -> Unit,
 ) {
     val context = LocalContext.current
     var videoFile by remember(item.blobId) { mutableStateOf<File?>(null) }
@@ -706,6 +878,21 @@ private fun SecureVideoPage(
         }
     }
     DisposableEffect(player) { onDispose { player?.release() } }
+
+    // Frame size for the crop overlay — the raw size, as the regular player reports it.
+    val sizeCallback by rememberUpdatedState(onMediaSizeLoaded)
+    DisposableEffect(player) {
+        val p = player ?: return@DisposableEffect onDispose {}
+        fun report(w: Int, h: Int) { if (w > 0 && h > 0) sizeCallback(w.toFloat(), h.toFloat()) }
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                report(videoSize.width, videoSize.height)
+            }
+        }
+        p.addListener(listener)
+        report(p.videoSize.width, p.videoSize.height)
+        onDispose { p.removeListener(listener) }
+    }
 
     // Restore the playhead once the swapped-in file is ready. Keyed on the file
     // rather than the player so it also covers the initial load being replaced.
@@ -758,14 +945,15 @@ private fun SecureVideoPage(
                 // portrait phone video (landscape frames + rotate=90) played
                 // sideways and squashed (V3). Saved crop/rotate/brightness on
                 // the secure item apply here exactly as on a regular video.
+                // While editing: the live rotation / brightness on the full frame.
                 VideoSurface(
                     player = activePlayer,
-                    rotation = crop?.rotate ?: 0,
-                    brightness = crop?.brightness ?: 0f,
+                    rotation = edit?.rotate ?: crop?.rotate ?: 0,
+                    brightness = edit?.brightness ?: crop?.brightness ?: 0f,
                     crop = crop,
                     photoWidth = item.width ?: 0,
                     photoHeight = item.height ?: 0,
-                    editMode = false,
+                    editMode = edit != null,
                 )
 
                 // Tap catcher toggles the controls (sits above the video,
