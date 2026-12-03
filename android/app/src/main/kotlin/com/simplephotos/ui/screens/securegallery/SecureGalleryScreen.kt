@@ -5,9 +5,12 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.simplephotos.security.SecureGalleryCredential
 import com.simplephotos.security.secureBiometricOffered
 
@@ -21,6 +24,26 @@ fun SecureGalleryScreen(
     viewModel: SecureGalleryViewModel = hiltViewModel()
 ) {
     LaunchedEffect(Unit) { viewModel.setDeepLink(openAlbumId, openItemId) }
+
+    // O7: the unlock token is renewed only while this screen (gallery, album or
+    // viewer — all drawn here) is STARTED. Stopped, it ages out: ~1 h unused
+    // locks. Compose UI's LocalLifecycleOwner + an observer, not lifecycle's
+    // compose effects: those crash on this BOM (N12).
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setInUse(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setInUse(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.setInUse(false)
+        }
+    }
     val context = LocalContext.current
     val activity = context as? FragmentActivity
 

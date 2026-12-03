@@ -342,6 +342,12 @@ interface ApiService {
     @POST("api/galleries/secure/unlock")
     suspend fun unlockSecureGalleries(@Body request: SecureGalleryUnlockRequest): SecureGalleryUnlockResponse
 
+    /** O7: trade a still-valid unlock token for a fresh one (no password). */
+    @POST("api/galleries/secure/renew")
+    suspend fun renewSecureGalleryToken(
+        @Header("X-Gallery-Token") galleryToken: String
+    ): SecureGalleryUnlockResponse
+
     @GET("api/galleries/secure/{id}/items")
     suspend fun listSecureGalleryItems(
         @Path("id") galleryId: String,

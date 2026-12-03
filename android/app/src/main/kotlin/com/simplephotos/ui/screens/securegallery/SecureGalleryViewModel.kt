@@ -6,6 +6,7 @@ package com.simplephotos.ui.screens.securegallery
 
 import com.simplephotos.data.decodeThumbEnvelope
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +27,8 @@ import com.simplephotos.data.album.serialize
 import com.simplephotos.data.SecureSmartAlbum
 import com.simplephotos.data.SecureSmartAlbums
 import com.simplephotos.data.local.entities.PhotoEntity
+import com.simplephotos.data.remote.GalleryTokenHolder
+import com.simplephotos.data.remote.GalleryTokenRenewal
 import com.simplephotos.data.remote.isConflict
 import com.simplephotos.data.remote.dto.SecureGallery
 import com.simplephotos.data.remote.dto.SecureGalleryItem
@@ -35,6 +38,9 @@ import com.simplephotos.data.repository.SecureGalleryRepository
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_BIOMETRIC_ENABLED
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -88,6 +94,15 @@ class SecureGalleryViewModel @Inject constructor(
             } catch (e: Exception) {
                 Log.e(TAG, "could not read the Biometric Lock preference; not offering biometrics", e)
                 false
+            }
+        }
+        // O7: the server refused a gallery token (marked 401). Ours ⇒ the
+        // session is over: back to the gate. Someone else's (another window's,
+        // an old pre-renewal one, or none) ⇒ ours is still good: republish it.
+        viewModelScope.launch {
+            GalleryTokenHolder.rejected.collect { sent ->
+                if (!isAuthenticated) return@collect
+                if (sent == galleryToken) lockExpired() else GalleryTokenHolder.token = galleryToken
             }
         }
     }
@@ -269,6 +284,9 @@ class SecureGalleryViewModel @Inject constructor(
     )
 
     override fun onCleared() {
+        // Leaving the Secure Gallery locks it (owner, 12-03): stop attaching
+        // our token to every request — unless another window has published its own.
+        GalleryTokenHolder.clearIfCurrent(galleryToken.ifEmpty { null })
         thumbCache.close()
         fullGifCache.close()
         super.onCleared()
@@ -283,11 +301,11 @@ class SecureGalleryViewModel @Inject constructor(
                 val res = withContext(Dispatchers.IO) {
                     secureGalleryRepository.unlock(password)
                 }
-                galleryToken = res.galleryToken
-                // Publish to the network holder so the auth interceptor attaches
-                // X-Gallery-Token to secure-album media requests (photos/blobs).
-                com.simplephotos.data.remote.GalleryTokenHolder.token = res.galleryToken
+                // Published to the network holder too, so the auth interceptor
+                // attaches X-Gallery-Token to secure-album media requests.
+                adoptToken(res.galleryToken)
                 isAuthenticated = true
+                if (inUse) startRenewal()
                 Log.i(TAG, "Unlock successful, token obtained")
                 // Galleries FIRST: which feed the smart albums read depends on
                 // whether the server lists a Secure Gallery.
@@ -301,6 +319,96 @@ class SecureGalleryViewModel @Inject constructor(
                 authLoading = false
             }
         }
+    }
+
+    // ── Unlock-token lifetime (O7) ─────────────────────────────────────────
+    // The token dies an hour after issue. Before O7 nothing renewed it: an hour
+    // into a session every secure tile 401'd until the user left and came back.
+
+    /** When this device received [galleryToken] (`SystemClock.elapsedRealtime`). */
+    private var tokenObtainedAt = 0L
+    private var renewJob: Job? = null
+    /** The screen is STARTED: on screen with the app in front. */
+    private var inUse = false
+
+    private fun adoptToken(token: String) {
+        galleryToken = token
+        tokenObtainedAt = SystemClock.elapsedRealtime()
+        GalleryTokenHolder.token = token
+    }
+
+    /**
+     * The screen's lifecycle drives renewal: while STARTED the token is renewed
+     * ([GalleryTokenRenewal]); stopped, it is left to expire, so an hour unused
+     * locks. Coming back renews at once if due — before any request uses it.
+     */
+    fun setInUse(active: Boolean) {
+        inUse = active
+        if (!active) {
+            renewJob?.cancel()
+            renewJob = null
+            return
+        }
+        if (!isAuthenticated) return
+        // Another window may have published its own token while we were away.
+        GalleryTokenHolder.token = galleryToken
+        startRenewal()
+    }
+
+    private fun startRenewal() {
+        if (renewJob?.isActive == true) return
+        renewJob = viewModelScope.launch {
+            while (isActive) {
+                if (isAuthenticated &&
+                    GalleryTokenRenewal.isDue(tokenObtainedAt, SystemClock.elapsedRealtime())
+                ) {
+                    renewToken()
+                }
+                delay(GalleryTokenRenewal.CHECK_INTERVAL_MS)
+            }
+        }
+    }
+
+    private suspend fun renewToken() {
+        val current = galleryToken
+        try {
+            val res = withContext(Dispatchers.IO) { secureGalleryRepository.renew(current) }
+            // A lock or a fresh unlock while the call was out wins over this answer.
+            if (isAuthenticated && galleryToken == current) {
+                adoptToken(res.galleryToken)
+                Log.i(TAG, "Secure gallery token renewed")
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: retrofit2.HttpException) {
+            if (e.code() == 401 && e.response()?.headers()?.get(GalleryTokenHolder.LOCKED_HEADER) != null) {
+                Log.i(TAG, "Token renewal refused (expired) — locking the Secure Gallery")
+                lockExpired()
+            } else {
+                Log.w(TAG, "Token renewal failed: HTTP ${e.code()}; retrying at the next check", e)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Token renewal failed; the token stays valid until its expiry, retrying at the next check", e)
+        }
+    }
+
+    /**
+     * The server no longer accepts our token: drop back to the unlock gate with
+     * a reason, forgetting decrypted thumbnails (N3) and the open album — the
+     * same reset the web's `lock()` does.
+     */
+    private fun lockExpired() {
+        if (!isAuthenticated) return
+        Log.i(TAG, "Secure session expired — back to the unlock gate")
+        renewJob?.cancel()
+        renewJob = null
+        GalleryTokenHolder.clearIfCurrent(galleryToken)
+        galleryToken = ""
+        isAuthenticated = false
+        thumbCache.clear()
+        fullGifCache.clear()
+        deselectGallery()
+        authError = "Your secure session expired. Unlock to continue."
     }
 
     fun loadGalleries() {

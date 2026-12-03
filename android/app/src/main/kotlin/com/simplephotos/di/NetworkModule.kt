@@ -11,6 +11,7 @@ import com.simplephotos.data.remote.ApiService
 import com.simplephotos.data.remote.GalleryTokenHolder
 import com.simplephotos.data.remote.SessionEvents
 import com.simplephotos.data.remote.SessionRefresher
+import com.simplephotos.data.remote.UnauthorizedPolicy
 import com.simplephotos.data.remote.dto.RefreshRequest
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_ACCESS_TOKEN
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_REFRESH_TOKEN
@@ -66,8 +67,12 @@ object NetworkModule {
             }
             // Secure-album gate: attach the unlock token (when a secure album is
             // unlocked) so requests for secure-album media pass the server's
-            // check. Ignored by the server for non-secure endpoints.
-            GalleryTokenHolder.token?.let { builder.addHeader("X-Gallery-Token", it) }
+            // check. Ignored by the server for non-secure endpoints. A call that
+            // names its own token keeps it alone: two values of one header made
+            // "which token did the server judge" unanswerable (O7).
+            if (originalRequest.header(GalleryTokenHolder.TOKEN_HEADER) == null) {
+                GalleryTokenHolder.token?.let { builder.addHeader(GalleryTokenHolder.TOKEN_HEADER, it) }
+            }
 
             // Rewrite scheme + host + port to the configured server, keep the path.
             "$serverUrl/".toHttpUrlOrNull()?.let { base ->
@@ -121,17 +126,14 @@ object NetworkModule {
             onSessionDead = sessionEvents::report,
         )
 
-        // Authenticator: 401 → (maybe) refresh → retry once
+        // Authenticator: 401 → (maybe) refresh → retry once; a gallery-token
+        // 401 (O7) is reported to the Secure Gallery instead. Policy is JVM-tested.
         val tokenAuthenticator = Authenticator { _, response ->
-            if (response.request.header("X-Retry-After-Refresh") != null) return@Authenticator null
-            val requestAccess = response.request.header("Authorization")
-                ?.removePrefix("Bearer ")?.trim()
-            refresher.authenticate(requestAccess)?.let { access ->
-                response.request.newBuilder()
-                    .header("Authorization", "Bearer $access")
-                    .header("X-Retry-After-Refresh", "true")
-                    .build()
-            }
+            UnauthorizedPolicy.retryRequest(
+                response,
+                refresh = refresher::authenticate,
+                onGalleryLocked = GalleryTokenHolder::reportRejected,
+            )
         }
 
         return OkHttpClient.Builder()

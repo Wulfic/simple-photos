@@ -68,6 +68,10 @@ class SecureGalleryRepository @Inject constructor(
     suspend fun unlock(password: String): SecureGalleryUnlockResponse =
         api.unlockSecureGalleries(SecureGalleryUnlockRequest(password))
 
+    /** Trade a still-valid unlock token for a fresh one (O7); a refused one is a marked 401. */
+    suspend fun renew(galleryToken: String): SecureGalleryUnlockResponse =
+        api.renewSecureGalleryToken(galleryToken)
+
     /** List all secure galleries for the current user. */
     suspend fun listGalleries(): SecureGalleryListResponse =
         api.listSecureGalleries()
