@@ -77,6 +77,24 @@ export function supportsInPlaceEditSave(mediaType: string): boolean {
 }
 
 /**
+ * Which save actions the edit panel offers (V5).
+ *
+ * Save Copy is always offered — for a secure item too, where the server files
+ * the copy in the Secure Gallery and the original's secure albums. Save is
+ * offered wherever an in-place save works, plus every secure item: a secure GIF
+ * keeps its metadata Save because the secure tile applies the crop at draw time
+ * (no re-baked thumbnail to go stale). Save Copy is the primary button only
+ * when Save is absent.
+ */
+export function editPanelSaveActions(
+  mediaType: string,
+  secureEdit: boolean,
+): { showSave: boolean; saveCopyPrimary: boolean } {
+  const showSave = supportsInPlaceEditSave(mediaType) || secureEdit;
+  return { showSave, saveCopyPrimary: !showSave };
+}
+
+/**
  * Derive the gallery `mediaType` field from a raw MIME string.
  * Returns `"gif"` for GIFs, `"video"` for video/*, `"audio"` for audio/*,
  * and `"photo"` for everything else.

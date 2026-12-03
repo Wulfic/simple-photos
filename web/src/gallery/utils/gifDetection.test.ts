@@ -10,6 +10,7 @@ import {
   needsFullGifLoad,
   mediaTypeFromMime,
   supportsInPlaceEditSave,
+  editPanelSaveActions,
 } from "./gifDetection";
 
 describe("gifDetection", () => {
@@ -91,6 +92,22 @@ describe("gifDetection", () => {
       expect(supportsInPlaceEditSave("photo")).toBe(true);
       expect(supportsInPlaceEditSave("video")).toBe(true);
       expect(supportsInPlaceEditSave("audio")).toBe(true);
+    });
+  });
+
+  describe("editPanelSaveActions (V5)", () => {
+    it("regular photo: Save primary, Save Copy secondary", () => {
+      expect(editPanelSaveActions("photo", false)).toEqual({ showSave: true, saveCopyPrimary: false });
+    });
+
+    it("regular GIF: Save Copy only, as the primary", () => {
+      expect(editPanelSaveActions("gif", false)).toEqual({ showSave: false, saveCopyPrimary: true });
+    });
+
+    it("secure photo and secure GIF: both Save and Save Copy", () => {
+      for (const t of ["photo", "gif", "video"]) {
+        expect(editPanelSaveActions(t, true)).toEqual({ showSave: true, saveCopyPrimary: false });
+      }
     });
   });
 });

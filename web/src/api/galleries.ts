@@ -165,6 +165,26 @@ export const secureGalleriesApi = {
       }
     ),
 
+  /**
+   * Save Copy of a secure item (V5): the server renders the edits in and files
+   * the copy in the Secure Gallery + every secure album holding the original —
+   * never the main library. See server/src/editing/save_copy.rs.
+   */
+  duplicateItem: (galleryId: string, itemId: string, cropMetadata: string | null) =>
+    request<{
+      photo_id: string;
+      item_id: string;
+      blob_id: string;
+      filename: string;
+      galleries: { gallery_id: string; item_id: string }[];
+    }>(
+      `/galleries/secure/${galleryId}/items/${itemId}/duplicate`,
+      {
+        method: "POST",
+        body: JSON.stringify({ crop_metadata: cropMetadata }),
+      }
+    ),
+
   /** Get all blob IDs across all secure galleries (for filtering from main gallery) */
   secureBlobIds: () =>
     request<{ blob_ids: string[] }>("/galleries/secure/blob-ids"),

@@ -208,7 +208,33 @@ export default function useViewerActions({
       metaJson,
       mediaType,
       mimeType,
+      secure: !!secure,
     });
+    // ── Secure item (V5): the server files the copy in the Secure Gallery +
+    // the original's secure albums. No local fallback on failure — the regular
+    // path's fallback writes a regular IDB row, which for a secure item would
+    // be a copy of hidden content in the main library.
+    if (secure) {
+      setEditMode(false);
+      const { startTask, endTask } = useProcessingStore.getState();
+      startTask("saveCopy");
+      try {
+        const res = await api.secureGalleries.duplicateItem(secure.galleryId, secure.itemId, metaJson);
+        console.log("[EDIT:saveCopy] Secure copy stored:", {
+          photoId: res.photo_id,
+          blobId: res.blob_id,
+          galleries: res.galleries.map((g) => g.gallery_id),
+        });
+        setSaveCopySuccess(true);
+        setTimeout(() => setSaveCopySuccess(false), 2000);
+      } catch (err) {
+        console.error("[EDIT:saveCopy] Secure Save Copy failed:", err);
+        setError(err instanceof Error ? `Save Copy failed — ${err.message}` : "Save Copy failed — please try again.");
+      } finally {
+        endTask("saveCopy");
+      }
+      return;
+    }
     try {
       // Read original data before leaving edit mode
       const original = await db.photos.get(id);
@@ -341,7 +367,7 @@ export default function useViewerActions({
       console.error("[Viewer] Save Copy failed:", err);
       setError("Save Copy failed — please try again.");
     }
-  }, [id, buildEditMetadata, setEditMode, setError]);
+  }, [id, secure, buildEditMetadata, setEditMode, setError]);
 
   const handleClearCrop = useCallback(async () => {
     if (!id) return;
@@ -369,9 +395,9 @@ export default function useViewerActions({
     // re-encodes the GIF via ffmpeg AND regenerates a correctly cropped
     // thumbnail. All-default (a reset) still falls through to the metadata clear.
     //
-    // Secure items are the exception: there is no secure duplicate endpoint, so
-    // even a secure GIF saves as pure crop metadata (the tile applies it via CSS
-    // — animation is preserved), routed through the secure path in handleSaveEdit.
+    // Secure items are the exception: a secure GIF's in-place save works (the
+    // secure tile applies the crop via CSS — animation is preserved), so
+    // leave-and-save keeps the edit on the item rather than minting a copy.
     if (!secure && !supportsInPlaceEditSave(mediaType) && buildEditMetadata()) {
       await handleSaveCopy();
     } else {
