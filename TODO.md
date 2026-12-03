@@ -2226,6 +2226,35 @@ Box `fa7dabe`, migr 49, image 12-02 08:03Z, 0 restarts, health 200. Phone APK = 
 - **NOT doing:** deleting the 1970 row; v1-blob streaming decrypt; cluster `photo_count` excluding
   secured photos (count semantics change — separate question).
 - Rollback: `git revert` each; nothing destructive, no migration planned.
+- **DONE:** d1 `ee56152` · d2 `16e77d1` · d3 `90719f4` · d4 `2ac4d8d`. Server 770/770, JVM 589/589,
+  web 454/454 + tsc; fmt + clippy `-D warnings` clean. Each fix mutation-checked (revert ⇒ its test red).
+
+### (e) Deploy V1–V6 + (a) + (d) — owner said yes (session 12)
+**Plan:** box `fa7dabe` → `dev` HEAD via `deploy-fresh.ps1 -NoWipe -SkipAssets` (server + web + APK).
+No migration since `fa7dabe` (schema stays 49) ⇒ code rollback is complete on its own.
+**Backup first** `/root/sp-deploy-backups/s12-<ts>/` = keyed `sqlcipher_export` DB (quick_check, migr
+49, photo count = live) + live APK + `web-dist.tgz` + SHA256SUMS; image tag `rollback-fa7dabe`.
+**Blast radius:** new endpoints (secure duplicate, `/photos/held`) are additive; d3 writes ≤ 3 attempt
+rows per unprobeable video; d4 hides fully-secured clusters (read-only). Writes after the backup
+timestamp are lost only by a DATA rollback, which nothing here should need.
+**Rollback — code:** `docker tag simple-photos-server:rollback-fa7dabe simple-photos-server:latest` ·
+`git reset --hard fa7dabe` · restore `web/dist` from the tgz + the APK · `docker compose up -d
+--force-recreate`. **Data:** `docker compose down` · move `data/db/simple-photos.db*` into the backup
+dir · copy the backup DB in · code rollback.
+**Verify:** HEAD + clean, image Created ≈ now, health 200, restarts 0, migr 49, `/photos/held` unauth
+401, served APK sha = local, ERROR/WARN census (0 "no thumbnail-resolvable representative").
+**DEPLOYED 2026-12-03 08:27Z** box `2ac4d8d`. Backup `/root/sp-deploy-backups/s12-20261203-082244/`
+(quick_check ok, migr 49, 17,569 photos / 11,610 faces = live) + image `rollback-fa7dabe`
+(`10a1b70b1ab8`); the script's own raw copy is in `…/20261203-082428/`. Verified: HEAD clean, image
+`e7dd0b474566` started 08:27:28Z, restarts 0, health 200, `/photos/held` + `/ai/faces` unauth 401,
+migr 49, counts unchanged, served APK `2013d310…` = local build. Census since boot: **2 ERROR, 0 WARN**
+(was ~8.5k WARN/h) — the 2 ERRORs are the dead videos' attempt 1/3, and `video_renditions` now holds
+an `attempt_count=1, last_error='probe source: …'` row for each (d3 live). They retire on the 3rd sweep
+(~2 h) with one "retiring video rendition" WARN each.
+⚠ `deploy-fresh.ps1 -DryRun` still runs the real `git push` (it pushed `fa7dabe..2ac4d8d`; covered by the
+owner's go-ahead). Gotcha logged.
+**Owed:** install the new APK on the S21+ → People pages open without crashing; device checks for
+V1–V6 + (a); browser V1/V2/V5. Box re-check in ~2 h: both dead videos at attempt 3, then silent.
 
 ## 5. Verification debt carried from the old todo.md (still open)
 **Owed on the S21+ (shipped + deployed; only the device check is left):** N1 (verified 11-26),
