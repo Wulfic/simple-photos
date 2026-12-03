@@ -351,7 +351,13 @@ fn representatives_cte(cluster_alias: &str, clusters: &str, detections: &str) ->
 
 /// SQL selecting a cluster's representative photo id, resolved to one the client
 /// can actually render: the stored `representative` if it is still eligible,
-/// else the highest-confidence detection whose photo is eligible.
+/// else the highest-confidence eligible detection on a **still photo**, else
+/// the highest-confidence eligible detection of any kind.
+///
+/// O4: still photos rank first because the bbox describes ONE frame (a GIF's
+/// first frame, a video's chosen face frame) while the tile shows an animated
+/// GIF or a different poster frame — so a GIF/video cover crops off the face.
+/// Live 12-03: 19 of the 119 listed People covers were videos (2 after this).
 ///
 /// `?1` is the user id — bound once and reused by every occurrence, per SQLite
 /// numbered-parameter semantics. `cluster_alias` is the clusters table's alias in
@@ -375,7 +381,7 @@ fn eligible_representative_sql(cluster_alias: &str, detections: &str) -> String 
             (SELECT d.photo_id FROM {detections} d \
              JOIN photos p ON p.id = d.photo_id \
              WHERE d.cluster_id = {cluster_alias}.id AND p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
-             ORDER BY d.confidence DESC LIMIT 1))"
+             ORDER BY (p.media_type = 'photo') DESC, d.confidence DESC LIMIT 1))"
     )
 }
 
@@ -1145,6 +1151,64 @@ mod tests {
         assert_eq!(c.rep_bbox_y, Some(0.2));
         assert_eq!(c.rep_bbox_w, Some(0.3));
         assert_eq!(c.rep_bbox_h, Some(0.4));
+    }
+
+    /// Set a photo's media type — the representative ranks still photos first.
+    async fn set_media_type(pool: &sqlx::SqlitePool, id: &str, media_type: &str) {
+        sqlx::query("UPDATE photos SET media_type = ? WHERE id = ?")
+            .bind(media_type)
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// O4: the box comes from ONE frame (a GIF's first frame, a video's chosen
+    /// frame) but the tile shows an animated GIF or a different poster frame,
+    /// so a GIF/video cover crops off the face. Live: 19 of 119 listed covers.
+    /// A still photo must win over a higher-confidence GIF or video detection.
+    #[tokio::test]
+    async fn representative_prefers_a_still_photo_over_gif_and_video() {
+        let pool = memory_pool().await;
+        let u = "user-1";
+        insert_cluster(&pool, 1, u, 3).await;
+        insert_photo(&pool, "gif", u).await;
+        insert_photo(&pool, "vid", u).await;
+        insert_photo(&pool, "still", u).await;
+        set_media_type(&pool, "gif", "gif").await;
+        set_media_type(&pool, "vid", "video").await;
+        set_media_type(&pool, "still", "photo").await;
+        insert_detection(&pool, u, "gif", 1, (0.1, 0.1, 0.2, 0.2), 0.99).await;
+        insert_detection(&pool, u, "vid", 1, (0.2, 0.2, 0.2, 0.2), 0.95).await;
+        insert_detection(&pool, u, "still", 1, (0.5, 0.6, 0.1, 0.1), 0.6).await;
+
+        let clusters = fetch_face_clusters(&pool, u).await.unwrap();
+        assert_eq!(clusters.len(), 1);
+        let c = &clusters[0];
+        assert_eq!(c.representative.as_deref(), Some("still"));
+        assert_eq!(
+            c.rep_bbox_x,
+            Some(0.5),
+            "bbox must be the still photo's face"
+        );
+    }
+
+    /// A cluster seen only in GIFs/videos still gets a cover — its best one.
+    #[tokio::test]
+    async fn gif_only_cluster_keeps_its_best_gif_cover() {
+        let pool = memory_pool().await;
+        let u = "user-1";
+        insert_cluster(&pool, 1, u, 2).await;
+        insert_photo(&pool, "g1", u).await;
+        insert_photo(&pool, "g2", u).await;
+        set_media_type(&pool, "g1", "gif").await;
+        set_media_type(&pool, "g2", "gif").await;
+        insert_detection(&pool, u, "g1", 1, (0.1, 0.1, 0.2, 0.2), 0.5).await;
+        insert_detection(&pool, u, "g2", 1, (0.3, 0.3, 0.2, 0.2), 0.9).await;
+
+        let clusters = fetch_face_clusters(&pool, u).await.unwrap();
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].representative.as_deref(), Some("g2"));
     }
 
     #[tokio::test]
