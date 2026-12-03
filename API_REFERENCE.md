@@ -293,8 +293,12 @@ is the photo's name, for a client-side Name sort (N9).
 > `/api/photos/{id}/thumb`.
 >
 > On both cluster lists, `representative` is resolved to a photo the caller may
-> actually render — a detection sitting on a secure-album photo is skipped — and
-> is `null` when the whole cluster is ineligible. The four `rep_bbox_*` are that
+> actually render — a detection sitting on a secure-album photo is skipped. A
+> cluster with no eligible photo at all is **not listed** (it used to list with a
+> `null` representative). The three `…/photos` drill-downs likewise omit
+> detections on secure-album photos, and stay one row per **detection** — a
+> photo with two faces of one person appears twice, so de-duplicate `photo_id`
+> before keying a grid on it. The four `rep_bbox_*` are that
 > photo's detection box, normalised 0–1 against the whole image, for framing the
 > tile; all four are `null` together whenever no box resolved, so treat a missing
 > width/height as "draw a plain crop" rather than substituting a default.

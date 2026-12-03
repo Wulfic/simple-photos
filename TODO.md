@@ -2214,8 +2214,15 @@ Box `fa7dabe`, migr 49, image 12-02 08:03Z, 0 restarts, health 200. Phone APK = 
 - **d3 Server** — codec-backfill failure is charged like a rung failure (read `rung_queue`'s
   backfill candidate query first; reuse the existing attempt/verdict columns, no new migration if
   avoidable). Test: 3 failures ⇒ no longer a candidate.
-- **d4 Server** — the representative WARN becomes one summary line per request (count + first ids),
-  per-cluster detail at `debug`.
+- **d4 Server** — ~~the representative WARN becomes one summary line per request~~ **Revised
+  before coding:** a cluster with no eligible representative has NO eligible photo at all, so after
+  d2 its card opens onto an empty list, and the blank tile itself reveals a secured person exists.
+  The WARN was faithfully reporting a list row that should not exist. ⇒ People + Pets lists drop
+  such clusters in SQL (`r.rep_photo IS NOT NULL`, free — the CTE already computes it); the per-
+  cluster WARN is dead code and goes (no replacement count: it would cost a second query on a hot
+  endpoint to report a state that is now normal). Test: all-secured cluster absent from
+  both lists (the old `all_secured_yields_null_representative` asserted it listed — replaced).
+  Cost accepted: "Assign to person" can't target a fully-secured person (its card was blank anyway).
 - **NOT doing:** deleting the 1970 row; v1-blob streaming decrypt; cluster `photo_count` excluding
   secured photos (count semantics change — separate question).
 - Rollback: `git revert` each; nothing destructive, no migration planned.

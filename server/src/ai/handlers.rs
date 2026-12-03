@@ -271,25 +271,12 @@ pub async fn list_face_clusters(
     // person card. This prevents random faces in group photos / crowds from
     // creating noisy single-photo "People" entries.
     // Read pool: a discover list must not queue behind writers (N7).
-    let clusters = fetch_face_clusters(&state.read_pool, &auth.user_id).await?;
-
-    // #48(b): a cluster whose representative could not resolve to an eligible
-    // photo hands the client a placeholder tile. That used to be silent — the
-    // whole complaint in the issue was "many People albums have no thumbnail"
-    // with nothing saying why. Surface it instead of hiding it.
-    for c in &clusters {
-        if c.representative.is_none() {
-            tracing::warn!(
-                cluster_id = c.id,
-                label = c.label.as_deref().unwrap_or("(unnamed)"),
-                photo_count = c.photo_count,
-                "face cluster has no thumbnail-resolvable representative — every \
-                 detection is on a secured or ineligible photo; tile will placeholder"
-            );
-        }
-    }
-
-    Ok(Json(clusters))
+    // A cluster with no eligible representative is not listed at all (§4i d4,
+    // see `representatives_cte`), so no tile can placeholder for that reason —
+    // the #48(b) per-cluster WARN that used to explain one is gone with it.
+    Ok(Json(
+        fetch_face_clusters(&state.read_pool, &auth.user_id).await?,
+    ))
 }
 
 /// Query the face-cluster summaries for a user, including the representative
@@ -330,7 +317,7 @@ fn face_clusters_sql() -> String {
                 rep.bbox_w AS rep_bbox_w, rep.bbox_h AS rep_bbox_h, \
                 fc.created_at, fc.updated_at \
          FROM face_clusters fc \
-         JOIN reps r ON r.cluster_id = fc.id \
+         JOIN reps r ON r.cluster_id = fc.id AND r.rep_photo IS NOT NULL \
          {bbox_join} \
          ORDER BY fc.photo_count DESC"
     )
@@ -338,6 +325,12 @@ fn face_clusters_sql() -> String {
 
 /// `WITH reps AS MATERIALIZED (...)`: one row per listed cluster (the user's,
 /// `photo_count >= 2`) with its eligible representative photo as `rep_photo`.
+///
+/// §4i d4: both list queries join it with `r.rep_photo IS NOT NULL`. A NULL
+/// representative means the cluster has no eligible photo at all — every
+/// detection is in the Secure Gallery — so its drill-down is empty (d2) and its
+/// card was a blank tile announcing that a secured person exists. Listing it
+/// also logged one WARN per such cluster per request: 8,480 an hour live.
 ///
 /// D1 (TODO §4f): the representative used to be inlined twice — once in the
 /// SELECT list and once inside the bbox join's correlated subquery, where
@@ -852,25 +845,10 @@ pub async fn list_pet_clusters(
     auth: AuthUser,
 ) -> Result<Json<Vec<PetClusterSummary>>, AppError> {
     // Read pool: a discover list must not queue behind writers (N7).
-    let clusters = fetch_pet_clusters(&state.read_pool, &auth.user_id).await?;
-
-    // Same reporting as the face path: a cluster with no renderable
-    // representative gives the client a placeholder tile, and silence about that
-    // is what made #48's "albums with no thumbnail" take so long to explain.
-    for c in &clusters {
-        if c.representative.is_none() {
-            tracing::warn!(
-                cluster_id = c.id,
-                label = c.label.as_deref().unwrap_or("(unnamed)"),
-                species = %c.species,
-                photo_count = c.photo_count,
-                "pet cluster has no thumbnail-resolvable representative — every \
-                 detection is on a secured or ineligible photo; tile will placeholder"
-            );
-        }
-    }
-
-    Ok(Json(clusters))
+    // Fully-secured clusters are dropped in SQL, as on the face path (§4i d4).
+    Ok(Json(
+        fetch_pet_clusters(&state.read_pool, &auth.user_id).await?,
+    ))
 }
 
 /// Query the pet-cluster summaries for a user, including the representative
@@ -908,7 +886,7 @@ fn pet_clusters_sql() -> String {
                 rep.bbox_w AS rep_bbox_w, rep.bbox_h AS rep_bbox_h, \
                 pc.created_at, pc.updated_at \
          FROM pet_clusters pc \
-         JOIN reps r ON r.cluster_id = pc.id \
+         JOIN reps r ON r.cluster_id = pc.id AND r.rep_photo IS NOT NULL \
          {bbox_join} \
          ORDER BY pc.photo_count DESC, pc.species ASC"
     )
@@ -1170,20 +1148,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cluster_below_two_photos_hidden_and_missing_bbox_is_null() {
+    async fn cluster_below_two_photos_and_detectionless_cluster_are_hidden() {
         let pool = memory_pool().await;
         let u = "user-1";
+        insert_photo(&pool, "p1", u).await;
+        insert_photo(&pool, "p2", u).await;
         // Single-photo cluster is filtered out (photo_count < 2).
         insert_cluster(&pool, 1, u, 1).await;
-        insert_photo(&pool, "p1", u).await;
         insert_detection(&pool, u, "p1", 1, (0.1, 0.1, 0.2, 0.2), 0.8).await;
-        // Eligible cluster with no linked detections → representative + bbox NULL.
+        // A stale photo_count with no linked detections: nothing to show, so —
+        // since §4i d4 — not listed (it used to list with a NULL representative).
         insert_cluster(&pool, 2, u, 2).await;
+        // The control that must surface.
+        insert_cluster(&pool, 3, u, 2).await;
+        insert_detection(&pool, u, "p1", 3, (0.1, 0.1, 0.2, 0.2), 0.8).await;
+        insert_detection(&pool, u, "p2", 3, (0.3, 0.3, 0.2, 0.2), 0.7).await;
 
         let clusters = fetch_face_clusters(&pool, u).await.unwrap();
-        assert_eq!(clusters.len(), 1, "only the >=2-photo cluster surfaces");
-        assert_eq!(clusters[0].id, 2);
-        assert_eq!(clusters[0].rep_bbox_x, None);
+        assert_eq!(
+            clusters.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![3],
+            "only the >=2-photo cluster with an eligible photo surfaces"
+        );
     }
 
     /// #48(b): the highest-confidence detection sits on a SECURED photo, so it
@@ -1480,25 +1466,52 @@ mod tests {
         assert_eq!(c.rep_bbox_h, Some(0.5));
     }
 
-    /// When every detection is on an ineligible photo, representative and bbox
-    /// come back NULL — the state the handler logs rather than silently
-    /// placeholdering.
+    /// §4i d4: a cluster whose every detection is secured has no eligible
+    /// photo, so its card would be a blank tile over an empty drill-down (d2)
+    /// that announces a secured person exists. It is not listed — on either
+    /// path. Replaces `all_secured_yields_null_representative`, which asserted
+    /// it still listed with a NULL representative (and the handler then logged
+    /// a WARN per such cluster per request: 8,480/hour live).
+    ///
+    /// The partly-secured control must still list, through its eligible photo.
     #[tokio::test]
-    async fn all_secured_yields_null_representative() {
+    async fn fully_secured_clusters_are_not_listed() {
         let pool = memory_pool().await;
         let u = "user-1";
-        insert_cluster(&pool, 1, u, 2).await;
-        insert_photo(&pool, "p1", u).await;
-        insert_photo(&pool, "p2", u).await;
-        insert_detection(&pool, u, "p1", 1, (0.1, 0.2, 0.3, 0.4), 0.9).await;
-        insert_detection(&pool, u, "p2", 1, (0.5, 0.6, 0.1, 0.1), 0.5).await;
-        secure_photo(&pool, "p1").await;
-        secure_photo(&pool, "p2").await;
+        insert_photo(&pool, "s1", u).await;
+        insert_photo(&pool, "s2", u).await;
+        insert_photo(&pool, "open", u).await;
+        secure_photo(&pool, "s1").await;
+        secure_photo(&pool, "s2").await;
 
-        let clusters = fetch_face_clusters(&pool, u).await.unwrap();
-        assert_eq!(clusters.len(), 1, "the cluster still lists");
-        assert_eq!(clusters[0].representative, None);
-        assert_eq!(clusters[0].rep_bbox_x, None);
+        insert_cluster(&pool, 1, u, 2).await; // fully secured
+        insert_detection(&pool, u, "s1", 1, (0.1, 0.2, 0.3, 0.4), 0.9).await;
+        insert_detection(&pool, u, "s2", 1, (0.5, 0.6, 0.1, 0.1), 0.5).await;
+        insert_cluster(&pool, 2, u, 2).await; // partly secured
+        insert_detection(&pool, u, "s1", 2, (0.1, 0.1, 0.1, 0.1), 0.9).await;
+        insert_detection(&pool, u, "open", 2, (0.2, 0.2, 0.1, 0.1), 0.5).await;
+
+        let faces = fetch_face_clusters(&pool, u).await.unwrap();
+        assert_eq!(
+            faces.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![2],
+            "faces: the fully-secured cluster must not list; the partly-secured one must"
+        );
+        assert_eq!(faces[0].representative.as_deref(), Some("open"));
+
+        insert_pet_cluster(&pool, 7, u, "dog", 2).await; // fully secured
+        insert_pet_detection(&pool, u, "s1", 7, "dog", None, 0.9).await;
+        insert_pet_detection(&pool, u, "s2", 7, "dog", None, 0.5).await;
+        insert_pet_cluster(&pool, 8, u, "cat", 2).await; // partly secured
+        insert_pet_detection(&pool, u, "s1", 8, "cat", None, 0.9).await;
+        insert_pet_detection(&pool, u, "open", 8, "cat", None, 0.5).await;
+
+        let pets = fetch_pet_clusters(&pool, u).await.unwrap();
+        assert_eq!(
+            pets.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![8],
+            "pets: the fully-secured cluster must not list; the partly-secured one must"
+        );
     }
 
     /// §4i d2: a detection on a Secure Gallery photo must not appear in the
