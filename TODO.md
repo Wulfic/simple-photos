@@ -94,7 +94,7 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O6 Settings: photo-size toggle → dropdown** (Android + web). Options: Small, **Normal
       (default)**, Large, Huge. Built so more options can be added later. Existing saved toggle values
       must map onto the new setting.
-- [ ] **O7 Adding ~900 items to an album → temporary 401 in the Secure Gallery** until the owner
+- [x] **O7 Adding ~900 items to an album → temporary 401 in the Secure Gallery** until the owner
       backed out and came back in. Large-batch add; likely secure-token expiry/refresh during a long
       operation. Find the exact failing request.
   - **Measured 12-03 (audit_log, live snapshot):** Android uploaded a 316 KB album manifest at
@@ -149,6 +149,16 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     (in `docker-instances/simple-photos`). Old APKs keep working against the new server (the
     marker is a header; renew is additive) and the new APK against the old one (no marker ⇒ old
     behaviour; renew 404 ⇒ logged, token simply expires as before).
+  - **DEPLOYED 2026-12-03 12:41Z** box `6bfe2d6` (server + web + APK) via `deploy-fresh.ps1 -NoWipe
+    -SkipAssets` (script's raw copy `…/20261203-123736/`). Verified: HEAD clean, image
+    `4e753cbded38` started 12:41:10Z, restarts 0, health 200, migr 49, 17,570 photos / 25,634
+    secure items unchanged, `/galleries/secure/renew` routed (unauth 401; bogus path 405), an
+    account 401 carries no marker, served APK `8110089e…` = local build, **0 ERROR / 0 WARN** since
+    boot. No authenticated live probe (no test account on the box) — E2E test_113 covers it.
+  - **Owed (owner):** install the APK; open the Secure Gallery and stay > 1 h (e.g. a big add): tiles
+    keep loading, no 401. Leave it > 1 h in the background ⇒ it asks to unlock again ("session
+    expired"). Browser: same on the Secure Gallery page. **Box proof after that:** no
+    `[DIAG:SECURE_TOKEN]` WARN while in use, and no `token_refresh` burst in `audit_log`.
 - [ ] **O8 Scroll position lost after adding items to an album** (and similar actions). The grid
       should return to where the user was, not the top — users have to scroll through thousands of
       items to get back.
