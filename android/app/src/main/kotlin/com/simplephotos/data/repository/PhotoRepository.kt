@@ -15,6 +15,7 @@ import com.simplephotos.data.collapseBursts
 import com.simplephotos.data.local.AppDatabase
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.local.entities.SyncStatus
+import com.simplephotos.data.media.ServerClassification
 import com.simplephotos.data.media.ServerDate
 import com.simplephotos.data.media.renditionsEqual
 import com.simplephotos.data.remote.ApiService
@@ -1302,6 +1303,13 @@ class PhotoRepository @Inject constructor(
                         android.util.Log.d("PhotoRepository", "syncFromServerEncrypted: '${photo.filename}' (${photo.id}) takenAt ${existing.takenAt} → $ms (server)")
                         db.photoDao().updateTakenAt(existing.localId, ms)
                     }
+                    // Same rule for the classification (O1): the server re-tags
+                    // a `photo` that is really an animated image.
+                    ServerClassification.adopt(existing.mediaType, existing.mimeType, photo.mediaType, photo.mimeType)
+                        ?.let { (media, mime) ->
+                            android.util.Log.i("PhotoRepository", "syncFromServerEncrypted: '${photo.filename}' (${photo.id}) ${existing.mediaType}/${existing.mimeType} → $media/$mime (server)")
+                            db.photoDao().updateMediaType(existing.localId, media, mime)
+                        }
                     continue
                 }
 

@@ -188,6 +188,10 @@ interface PhotoDao {
     @Query("UPDATE photos SET cropMetadata = :metadata WHERE localId = :id")
     suspend fun updateCropMetadata(id: String, metadata: String?)
 
+    /** Server-wins classification on sync (O1): an animated image re-tagged `gif`. */
+    @Query("UPDATE photos SET mediaType = :mediaType, mimeType = :mimeType WHERE localId = :id")
+    suspend fun updateMediaType(id: String, mediaType: String, mimeType: String)
+
     /** Server-wins date adoption on sync (TODO §4b P1c). */
     @Query("UPDATE photos SET takenAt = :takenAt WHERE localId = :id")
     suspend fun updateTakenAt(id: String, takenAt: Long)

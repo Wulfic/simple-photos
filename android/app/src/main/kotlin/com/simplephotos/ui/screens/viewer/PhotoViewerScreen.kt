@@ -589,7 +589,7 @@ fun PhotoViewerScreen(
         // thumbnail. Defensive: the GIF Save button is already hidden — this
         // guards any other in-place-save entry point. A reset (meta == null)
         // still clears the metadata below.
-        if (photo.mediaType == "gif" && meta != null) {
+        if (editMediaType(photo.mediaType, photo.mimeType) == "gif" && meta != null) {
             viewModel.duplicatePhoto(photo, meta) { editMode = false }
             return
         }
@@ -1091,7 +1091,7 @@ fun PhotoViewerScreen(
             trimEnd = trimEnd,
             onTrimEndChange = { trimEnd = it },
             mediaDuration = mediaDuration,
-            mediaType = currentPhoto?.mediaType ?: "photo",
+            mediaType = editMediaType(currentPhoto?.mediaType, currentPhoto?.mimeType),
             hasSavedEdit = currentPhoto?.cropMetadata != null,
             onSave = { saveEdit() },
             onSaveCopy = { saveCopy() },

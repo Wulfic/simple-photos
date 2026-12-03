@@ -136,6 +136,15 @@ internal fun dragCropCorner(c: CropCorners, handle: CropHandle, dx: Float, dy: F
     }
 }
 
+/**
+ * The media type the EDIT rules use (O1). `gif` means "animated image" and an
+ * animated WebP is one (its MIME stays `image/webp`) — but the GIF edit rules
+ * (Save Copy only, server ffmpeg render) are about GIF *bytes*, so WebP edits
+ * take the still-image path exactly as before it was tagged `gif`.
+ */
+internal fun editMediaType(mediaType: String?, mimeType: String?): String =
+    if (mediaType == "gif" && mimeType == "image/webp") "photo" else mediaType ?: "photo"
+
 /** Media types the viewer's Edit button applies to. */
 internal fun isEditableMediaType(mediaType: String?): Boolean =
     mediaType == "photo" || mediaType == "gif" || mediaType == "video" || mediaType == "audio"

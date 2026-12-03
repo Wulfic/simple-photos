@@ -131,4 +131,13 @@ class ViewerEditStateTest {
         assertFalse(isEditableMediaType(null))
         assertFalse(isEditableMediaType("document"))
     }
+
+    @Test
+    fun `O1 - an animated WebP edits like a still, GIF bytes keep the GIF rules`() {
+        assertEquals("photo", editMediaType("gif", "image/webp"))
+        assertEquals("gif", editMediaType("gif", "image/gif"))
+        assertEquals("gif", editMediaType("gif", "image/jpeg")) // a GIF under a .jpeg name
+        assertEquals("video", editMediaType("video", "video/mp4"))
+        assertEquals("photo", editMediaType(null, null))
+    }
 }
