@@ -101,20 +101,29 @@ data class GridPhotoIds(
  * whole defect, and it is invisible in a debugger because both id spaces are
  * strings that look alike.
  *
+ * De-duplicates [serverIds] (first occurrence wins, order kept). The grids key
+ * their tiles on the server id, and a repeated key crashes `LazyVerticalGrid`
+ * ("Key … was already used"). The server legitimately repeats ids: the People
+ * drill-down returns one row per face DETECTION, so a photo with two faces of
+ * the same person arrives twice (§4i d1 — 365 such pairs on the live box).
+ * The client must survive any list the server sends, so this is not left to
+ * the endpoints.
+ *
  * @param serverIds the grid's order, straight from the server endpoint.
  * @param mirror the rows `PhotoRepository.getPhotosByServerPhotoIds(serverIds)`
  *   returned — a subset, in arbitrary order.
  */
 fun gridPhotoIds(serverIds: List<String>, mirror: List<PhotoEntity>): GridPhotoIds {
+    val unique = serverIds.distinct()
     val serverToLocal = mirror.asSequence()
         .mapNotNull { photo -> photo.serverPhotoId?.let { it to photo.localId } }
         .toMap()
     return GridPhotoIds(
-        serverIds = serverIds,
+        serverIds = unique,
         // mapNotNull, not map: an unmirrored id has nothing for the pager to
         // render, so carrying it would only make the handoff claim a page that
         // cannot exist. The grid still shows the tile.
-        viewerIds = serverIds.mapNotNull { serverToLocal[it] },
+        viewerIds = unique.mapNotNull { serverToLocal[it] },
         serverToLocal = serverToLocal,
         gifs = mirror.asSequence()
             .filter { it.mediaType == "gif" }

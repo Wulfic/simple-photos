@@ -121,6 +121,25 @@ class ViewerHandoffTest {
         assertEquals(listOf("local-a", "local-b"), grid.viewerIds)
     }
 
+    // ── §4i d1: the server repeats ids; the grid keys on them ───────────────
+
+    @Test
+    fun `a photo listed once per face detection becomes one tile and one page`() {
+        // Live shape (People drill-down, 12-02 crash): one row per detection, so
+        // a photo with two faces of the same person arrives twice. The grid keys
+        // `items(serverIds, key = { it })` — a repeat crashed LazyVerticalGrid.
+        val mirror = listOf(
+            photo(localId = "local-a", serverPhotoId = "srv-a"),
+            photo(localId = "local-b", serverPhotoId = "srv-b"),
+        )
+        val grid = gridPhotoIds(listOf("srv-a", "srv-b", "srv-a", "srv-c", "srv-a"), mirror)
+
+        // First occurrence wins and the grid's order is kept.
+        assertEquals(listOf("srv-a", "srv-b", "srv-c"), grid.serverIds)
+        assertEquals(listOf("local-a", "local-b"), grid.viewerIds)
+        assertEquals(grid.serverIds.size, grid.serverIds.toSet().size)
+    }
+
     // ── The two lists are legitimately different lengths ────────────────────
 
     @Test
