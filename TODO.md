@@ -28,6 +28,9 @@ backup `/root/sp-deploy-backups/s15-o4-20261203-130537/` — procedure in §1 O4
   O10 (secure leak) → O7 (secure 401) → O4 → O1 → O9 → O8 → O5 → O6 → O2 → O3.
   **O11** (slow video loading, added 12-03 mid-O1) — owner: **right after O1**; slow on Android AND
   web, Secure Gallery AND regular library. New order: O1 → O11 → O9 → O8 → O5 → O6 → O2 → O3.
+- **Owner decisions (asked up front, 12-07 session 18):** deploy O1 + O11 now; GIF backfill authed by
+  a short admin JWT minted on the box; **O8 happens on BOTH Android and web**; **O9 same rule in the
+  Secure Gallery** — a copy made inside a secure album lands in that secure album, next to the original.
 
 ## 1. Owner report (2026-12-03) — not yet investigated or triaged
 Recorded as reported. Root causes unknown; each needs a measurement before a plan. Check prior notes
@@ -299,6 +302,28 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
        first byte. Now streamed frame by frame. **Done `92a3fd5`.**
   - **Status 12-07:** all O11 code committed (`51bd299`, `4aad170`, `2de93cd`, `92a3fd5`, `6c6eaa1`);
     server unit 793, E2E stream set 60/60, web 526, Android 624. **NOT deployed** — deploys with O1.
+  - **Deploy O1 + O11 — owner said yes 12-07 (session 18).** Box `04e7a7a` → `dev` HEAD via
+    `deploy-fresh.ps1 -NoWipe -SkipAssets` (server + web + APK). **Migration 050** (`media_retag_log`,
+    additive); prod migrator has `set_ignore_missing(true)` ⇒ the `04e7a7a` binary still starts on
+    schema 50 ⇒ code rollback is complete on its own (the table is just ignored).
+    **On boot:** `rung_blob_repair` rewrites `blob_format`/`size_bytes` of ≤ 132 rung blob rows to
+    match the file on disk (logs each before/after). Undo = the backup DB (data rollback).
+    **Backup first** `/root/sp-deploy-backups/s18-o1o11-<ts>/`: keyed `sqlcipher_export` DB
+    (quick_check, migr 49, photo + secure counts = live) + live APK + `web-dist.tgz` + GIT_HEAD +
+    SHA256SUMS; image tag `rollback-04e7a7a`.
+    **Rollback — code:** `docker tag simple-photos-server:rollback-04e7a7a simple-photos-server:latest`
+    · `git reset --hard 04e7a7a` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk
+    downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. **Data:** `docker compose
+    down` · move `data/db/simple-photos.db*` into the backup dir · copy the backup DB in · code rollback.
+    **Blast radius:** stream route + retag endpoints are additive; rung repair touches ≤ 132 rows'
+    two columns; retag (separate, gated step) touches ≈ 812 rows' `media_type`/`mime_type`, undoable
+    by run id.
+    **Verify:** HEAD + clean, image Created ≈ now, health 200, restarts 0, migr 50, `/blobs/x/stream` +
+    `/admin/maintenance/animated-retag` unauth 401, rung repair log line + 0 rung rows still `format 1`,
+    served APK sha = local, ERROR/WARN census.
+    **Then GIF backfill (owner: mint a short admin token on the box):** HS256 JWT, 10 min, for the admin
+    user, signed with config.toml `jwt_secret`, never written to disk outside `/tmp` (deleted after) ·
+    dry run → read counts → apply with `confirm_count` → record run id + undo command here.
   - **After deploy, measure:** `client_logs` "Video playback summary" (Android, ms_to_ready,
     rebuffers) and "Video ready" (web, ms_to_metadata). If 4K rebuffers: the regular viewer's
     LoadControl caps the buffer at 2.5 MB (sized for local files) — raise it only with that data.
