@@ -26,15 +26,18 @@ interface PhotoDao {
      * ids) or clears it as new (hash). A row with any server id is drawn here and
      * left to `excludeSecure`.
      *
-     * Secondary sort by filename ensures deterministic order when takenAt ties
-     * (matches server's COALESCE(taken_at, created_at) DESC, filename ASC).
+     * A takenAt tie breaks on the base name, then filename, then id — the
+     * server's order (O9: a Save Copy shares its original's date and must sit
+     * beside it). The CASE is [com.simplephotos.data.album.COPY_BASE_NAME_SQL].
      */
     @Query(
         "SELECT * FROM photos WHERE serverPhotoId IS NOT NULL OR serverBlobId IS NOT NULL " +
             "OR localPath IS NULL " +
             "OR (photoHash IS NOT NULL AND photoHash NOT IN " +
             "(SELECT photoHash FROM photos WHERE syncStatus = 'SYNCED' AND photoHash IS NOT NULL)) " +
-            "ORDER BY takenAt DESC, filename ASC"
+            "ORDER BY takenAt DESC, " +
+            "CASE WHEN substr(filename, 1, 8) = 'Copy of ' THEN substr(filename, 9) ELSE filename END ASC, " +
+            "filename ASC, localId ASC"
     )
     fun getLibraryPhotos(): Flow<List<PhotoEntity>>
 

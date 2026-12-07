@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.simplephotos.data.album.PHOTO_FEED_ORDER
 import com.simplephotos.data.SecureBlobIds
 import com.simplephotos.ui.components.SelectionState
 import androidx.datastore.core.DataStore
@@ -45,10 +46,9 @@ private const val TAG = "GalleryViewModel"
 internal fun groupPhotosByDay(photos: List<PhotoEntity>): List<Pair<String, List<PhotoEntity>>> {
     val fmt = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault())
     return photos
-        // Primary: newest first. Secondary: filename ASC for deterministic
-        // ordering when multiple photos share the exact same takenAt.
-        // This matches the server's ORDER BY COALESCE(taken_at, created_at) DESC, filename ASC
-        .sortedWith(compareByDescending<PhotoEntity> { it.takenAt }.thenBy { it.filename })
+        // Newest first; a takenAt tie breaks on the base name (O9) — the
+        // server's and the library query's order.
+        .sortedWith(PHOTO_FEED_ORDER)
         .groupBy { fmt.format(Date(it.takenAt)) }
         .toList()
 }

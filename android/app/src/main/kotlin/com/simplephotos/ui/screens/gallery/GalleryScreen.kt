@@ -49,6 +49,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
+import com.simplephotos.data.album.PHOTO_FEED_ORDER
 import com.simplephotos.ui.components.CloudBackupBadge
 import com.simplephotos.ui.components.TileSelectionCircle
 import com.simplephotos.ui.components.rememberGalleryRowHeight
@@ -357,7 +358,7 @@ fun GalleryScreen(
                     // tile with a "BURST N" badge instead of N separate tiles.
                     val photoItems = remember(collapsedPhotos) {
                         collapsedPhotos
-                            .sortedWith(compareByDescending<PhotoEntity> { it.takenAt }.thenBy { it.filename })
+                            .sortedWith(PHOTO_FEED_ORDER)
                     }
 
                     // Compute which photo indices start a new day group
