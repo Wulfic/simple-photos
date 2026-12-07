@@ -281,9 +281,15 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
   - **Plan (4 commits):**
     1. Server: rung rows record `blob_format = 2` and the ENCRYPTED size; a gated one-time repair
        sets both for existing rung blobs from the file on disk (logs each before/after).
-    2. Web: video/audio play by **streaming** `/api/photos/:id/file?token=` (+ gallery token,
-       `&rendition=<short_edge>` for a rung) — the server decrypts only the requested ranges.
-       Whole-blob path stays for local-only rows. A 401 mid-play refreshes the token and resumes.
+    2. Server: `GET /api/blobs/{id}/stream` — plaintext + Range by BLOB id (the id every web
+       client holds for regular, secure and rung videos alike). **Done `4aad170`** (E2E test_115).
+    3. Web: video/audio play by **streaming** `/api/blobs/{id}/stream?token=&gallery_token=` — for
+       the photo's own blob AND a #49 rung. Type comes from a hint (`db.photos` row, or the secure
+       item, which never enters `db.photos`); no hint ⇒ old download path. IDB-cached small videos
+       still open from IDB. A player error on a stream URL refreshes the token ONCE and resumes at
+       the same playhead (1 h access TTL). Adjacent preload skips secure videos too (it only knew
+       `db.photos`, so the Secure Gallery pre-downloaded up to 7 whole neighbouring videos).
+       Logs `video ready` with ms-to-metadata (client log). Pure logic in `api/mediaStream.ts`.
     3. Android: Secure Gallery videos stream through `MediaBlobDataSource` like the regular viewer;
        `ChunkedRandomReader` keeps 3 frames and prefetches the next one; time-to-ready logged
        (client log) for every video open.

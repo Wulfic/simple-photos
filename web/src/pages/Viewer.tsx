@@ -26,6 +26,7 @@ import MotionVideoOverlay from "../components/viewer/MotionVideoOverlay";
 import PanoramaViewer from "../components/viewer/PanoramaViewer";
 import useZoomPan from "../hooks/useZoomPan";
 import usePhotoPreload from "../hooks/usePhotoPreload";
+import { resolveViewerHint, streamBlobIdOf } from "../api/mediaStream";
 import useViewerMedia from "../hooks/useViewerMedia";
 import useViewerActions from "../hooks/useViewerActions";
 import { editMediaType } from "../gallery/utils/gifDetection";
@@ -108,6 +109,8 @@ interface SecureGalleryItemMeta {
   width?: number | null;
   height?: number | null;
   media_type?: string | null;
+  /** Clone row's name, else the original's — the stream path's download name (O11). */
+  filename?: string | null;
   photo_subtype?: string | null;
   burst_id?: string | null;
   duration_secs?: number | null;
@@ -347,8 +350,14 @@ export default function Viewer() {
   } = useZoomPan(id, editMode, viewerContainerRef);
 
   // ── Preload cache for adjacent photos ──────────────────────────────────
+  // Secure items never enter `db.photos`, so the preloader can only learn that
+  // a neighbour is a video from the item list (O11).
+  const secureMediaTypeOf = useCallback(
+    (blobId: string) => secureItems?.find((i) => i.blob_id === blobId)?.media_type,
+    [secureItems],
+  );
   const { preloadCache, preloadAdjacentPhotos } = usePhotoPreload(
-    photoIds, currentIndex,
+    photoIds, currentIndex, secureMediaTypeOf,
   );
 
   // ── Slideshow ─────────────────────────────────────────────────────────
@@ -376,6 +385,8 @@ export default function Viewer() {
     error, setError,
     videoError, setVideoError,
     loadEncryptedMedia,
+    retryStream,
+    noteMediaReady,
   } = useViewerMedia(preloadCache);
 
   // ── Video resolution ladder (#49) ─────────────────────────────────────
@@ -404,6 +415,40 @@ export default function Viewer() {
     videoRef,
     enabled: !editMode,
   });
+
+  // ── Player errors (O11) ────────────────────────────────────────────────
+  // A stream URL freezes the access token into the src; when it expires the
+  // next Range request 401s and the element errors. Refresh once and resume
+  // at the same playhead. A rung that still fails falls back to the original;
+  // only the original failing shows the "not supported" screen.
+  const handlePlayerError = useCallback(async (el: HTMLMediaElement) => {
+    const src = el.currentSrc || el.src;
+    const code = el.error?.code;
+    const onRung =
+      !!rendition.renditionUrl && streamBlobIdOf(src) === streamBlobIdOf(rendition.renditionUrl);
+    if (!onRung) rendition.holdPlayhead();
+    const fresh = await retryStream(src, code);
+    if (fresh) {
+      if (onRung) rendition.swapUrl(fresh);
+      return;
+    }
+    if (onRung) {
+      rendition.fail(`media error ${code ?? "unknown"}`);
+      return;
+    }
+    rendition.releasePlayhead();
+    setVideoError(true);
+  }, [rendition, retryStream, setVideoError]);
+
+  // Audio streams too; it has no rendition hook, so it carries its own
+  // playhead across a token refresh. A failure was silent before and is now
+  // logged by `retryStream`.
+  const audioResumeRef = useRef<number | null>(null);
+  const handleAudioError = useCallback(async (el: HTMLAudioElement) => {
+    const at = el.currentTime;
+    const fresh = await retryStream(el.currentSrc || el.src, el.error?.code);
+    audioResumeRef.current = fresh ? at : null;
+  }, [retryStream]);
 
   // Track cast connectivity so the effect below re-sends the current photo the
   // moment a session connects — previously it only ran on photo change, so
@@ -644,8 +689,15 @@ export default function Viewer() {
         // Use storageBlobId for copies that reference the original's server blob
         const fetchId = dbCached?.storageBlobId || id;
         diagnosticLogger.debug("VIEWER", `Resolved fetchId=${fetchId}`, { storageBlobId: dbCached?.storageBlobId });
-        loadEncryptedMedia(fetchId);
-      }).catch(() => loadEncryptedMedia(id));
+        // The row's type, else what a secure item says about itself —
+        // `db.photos` never holds one, and untyped media cannot stream (O11).
+        loadEncryptedMedia(fetchId, resolveViewerHint(dbCached, currentSecureItem));
+      }).catch((err: unknown) => {
+        diagnosticLogger.warn("VIEWER", `db.photos lookup failed for ${id}; loading without the row`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        loadEncryptedMedia(id, resolveViewerHint(undefined, currentSecureItem));
+      });
     }
     const preloadTimer = setTimeout(() => preloadAdjacentPhotos(id), 50);
     return () => clearTimeout(preloadTimer);
@@ -1016,9 +1068,10 @@ export default function Viewer() {
                   if (cropData?.trimStart && cropData.trimStart > 0) v.currentTime = cropData.trimStart;
                   // Recompute crop zoom now that video dimensions are known
                   computeCropZoom();
-                  // Restore the playhead after a quality switch, so changing
-                  // resolution does not restart the video. No-op otherwise.
+                  // Restore the playhead after a quality switch or a token
+                  // refresh, so neither restarts the video. No-op otherwise.
                   rendition.handleLoadedMetadata();
+                  noteMediaReady(v.currentSrc || v.src);
                 }}
                 onTimeUpdate={(e) => {
                   // Loop back to the trim start (not natural end) when a trim is
@@ -1028,7 +1081,7 @@ export default function Viewer() {
                     e.currentTarget.currentTime = cropData?.trimStart ?? 0;
                   }
                 }}
-                onError={() => setVideoError(true)}
+                onError={(e) => { void handlePlayerError(e.currentTarget); }}
               />
             </div>
             {/* Custom controls — NOT rotated */}
@@ -1142,7 +1195,11 @@ export default function Viewer() {
                 const a = e.currentTarget;
                 const dur = a.duration;
                 if (dur && isFinite(dur) && dur > 0) setMediaDuration(dur);
-                if (cropData?.trimStart && cropData.trimStart > 0) a.currentTime = cropData.trimStart;
+                if (audioResumeRef.current !== null) {
+                  a.currentTime = audioResumeRef.current;
+                  audioResumeRef.current = null;
+                } else if (cropData?.trimStart && cropData.trimStart > 0) a.currentTime = cropData.trimStart;
+                noteMediaReady(a.currentSrc || a.src);
               }}
               onDurationChange={(e) => {
                 const dur = e.currentTarget.duration;
@@ -1154,6 +1211,7 @@ export default function Viewer() {
                   e.currentTarget.currentTime = cropData.trimEnd;
                 }
               }}
+              onError={(e) => { void handleAudioError(e.currentTarget); }}
             />
           </div>
         )}

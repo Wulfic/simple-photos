@@ -8,6 +8,7 @@ import { useRef, useCallback, useEffect } from "react";
 import { api } from "../api/client";
 import { db, type MediaType } from "../db";
 import { decryptPhotoBlob } from "../crypto/blobEnvelope";
+import { mayPreloadWhole } from "../api/mediaStream";
 import type { PreloadEntry } from "../types/media";
 export type { PreloadEntry };
 
@@ -23,6 +24,8 @@ export type { PreloadEntry };
 export default function usePhotoPreload(
   photoIds: string[] | undefined,
   currentIndex: number,
+  /** Media type of a Secure Gallery item, which `db.photos` never holds. */
+  secureMediaTypeOf?: (blobId: string) => string | null | undefined,
 ) {
   const preloadCache = useRef<Map<string, PreloadEntry>>(new Map());
   const lastDirection = useRef<"forward" | "backward">("forward");
@@ -46,8 +49,10 @@ export default function usePhotoPreload(
       const fetchId = dbEntry?.storageBlobId || blobId;
 
       // Skip preloading video/audio — they're too large to fetch speculatively
-      // and would monopolize bandwidth, blocking adjacent photo loads.
-      if (dbEntry?.mediaType === "video" || dbEntry?.mediaType === "audio") return;
+      // and would monopolize bandwidth, blocking adjacent photo loads. Secure
+      // items are typed by the caller: checking `db.photos` alone let every
+      // neighbouring secure video download whole (O11).
+      if (!mayPreloadWhole(dbEntry?.mediaType, secureMediaTypeOf?.(blobId))) return;
 
       // Check IndexedDB full-photo cache first (keyed by fetchId for dedup)
       const idbCached = await db.fullPhotos?.get(fetchId);
@@ -171,7 +176,7 @@ export default function usePhotoPreload(
         preloadEncryptedPhoto(preloadId);
       }
     },
-    [photoIds, currentIndex]
+    [photoIds, currentIndex, secureMediaTypeOf]
   );
 
   // Clean up all preload cache entries on unmount
