@@ -290,9 +290,20 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
        the same playhead (1 h access TTL). Adjacent preload skips secure videos too (it only knew
        `db.photos`, so the Secure Gallery pre-downloaded up to 7 whole neighbouring videos).
        Logs `video ready` with ms-to-metadata (client log). Pure logic in `api/mediaStream.ts`.
-    3. Android: Secure Gallery videos stream through `MediaBlobDataSource` like the regular viewer;
-       `ChunkedRandomReader` keeps 3 frames and prefetches the next one; time-to-ready logged
-       (client log) for every video open.
+    4. ~~Android: `ChunkedRandomReader` 3-frame cache + prefetch~~ — **changed (decisions.md
+       12-07):** `spblob://` now plays `/api/blobs/{id}/stream` via `OkHttpDataSource` on the app
+       client (auth + gallery token + refresh for free, ExoPlayer read-ahead); device-side frames
+       only on a 404 (old server). Secure page streams too (no temp file, prepared only when on
+       screen). Time-to-ready/rebuffers/errors logged per open. **Done `6c6eaa1`.**
+    5. Server fix found on the way: a 206 for `bytes=0-` collected the WHOLE range in RAM before the
+       first byte. Now streamed frame by frame. **Done `92a3fd5`.**
+  - **Status 12-07:** all O11 code committed (`51bd299`, `4aad170`, `2de93cd`, `92a3fd5`, `6c6eaa1`);
+    server unit 793, E2E stream set 60/60, web 526, Android 624. **NOT deployed** — deploys with O1.
+  - **After deploy, measure:** `client_logs` "Video playback summary" (Android, ms_to_ready,
+    rebuffers) and "Video ready" (web, ms_to_metadata). If 4K rebuffers: the regular viewer's
+    LoadControl caps the buffer at 2.5 MB (sized for local files) — raise it only with that data.
+  - **Known, not done:** stream MIME for a legacy secure `gi.encrypted_blob_id` blob is
+    octet-stream (players sniff; plays). Regular-viewer AUDIO still decrypts to a temp file.
   - **Tests:** server — rung writer records v2 + encrypted size; repair fixes a mislabelled row, is
     idempotent, leaves real v1 alone. Web — a server-backed video gets a streaming URL (token,
     gallery token, rendition), a local-only one keeps the blob path. Android — reader serves a
