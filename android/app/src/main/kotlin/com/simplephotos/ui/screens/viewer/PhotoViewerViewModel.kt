@@ -684,6 +684,19 @@ class PhotoViewerViewModel @Inject constructor(
                     "blobId=${copyEntity.serverBlobId}, thumbBlobId=${copyEntity.thumbnailBlobId}, " +
                     "syncStatus=${copyEntity.syncStatus}, cropMetadata=${copyEntity.cropMetadata}")
 
+                // File the copy into every album holding the original (O9).
+                // NonCancellable: the manifests must finish publishing even if
+                // the user leaves the viewer.
+                if (serverCopyId != null) {
+                    val filed = withContext(Dispatchers.IO + NonCancellable) {
+                        albumRepository.addCopyToOriginalsAlbums(photo, copyId)
+                    }
+                    if (filed.failed.isNotEmpty()) {
+                        error = "Copy saved, but it could not be added to: " +
+                            filed.failed.joinToString(", ") + ". Add it from the album menu."
+                    }
+                }
+
                 // For server copies, prefer the server-generated thumbnail
                 // (correct orientation, edits baked in). Fall back to
                 // generating one locally from the original's thumbnail

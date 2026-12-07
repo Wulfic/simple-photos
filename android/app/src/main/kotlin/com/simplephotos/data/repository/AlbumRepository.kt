@@ -7,6 +7,7 @@ package com.simplephotos.data.repository
 import androidx.room.withTransaction
 import com.simplephotos.crypto.CryptoManager
 import com.simplephotos.data.album.AlbumMemberIndex
+import com.simplephotos.data.album.albumsHolding
 import com.simplephotos.data.album.byManifestIds
 import com.simplephotos.data.album.membershipAfterAdd
 import com.simplephotos.data.album.membershipAfterRemove
@@ -171,6 +172,36 @@ class AlbumRepository @Inject constructor(
     suspend fun addPhotosAndPublish(photoLocalIds: List<String>, albumLocalId: String) {
         addPhotosToAlbum(photoLocalIds, albumLocalId)
         getAlbum(albumLocalId)?.let { syncAlbum(it) }
+    }
+
+    /** Album names a Save Copy was filed into, and those whose upload failed. */
+    data class CopyAlbumsResult(val added: List<String>, val failed: List<String>)
+
+    /**
+     * Save Copy (O9): file [copyLocalId] into every album holding [original]
+     * (owner 12-07; the Secure Gallery already does this server-side). Albums
+     * are E2E manifests, so this runs on the client after the server's
+     * duplicate returns: one [addPhotosAndPublish] per album. A failed album is
+     * logged and reported; the copy itself is never undone.
+     */
+    suspend fun addCopyToOriginalsAlbums(original: PhotoEntity, copyLocalId: String): CopyAlbumsResult {
+        require(copyLocalId.isNotEmpty()) { "addCopyToOriginalsAlbums: empty copy id" }
+        val holding = albumsHolding(db.albumDao().getAllAlbumsSnapshot(), original)
+        val added = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        for (album in holding) {
+            try {
+                addPhotosAndPublish(listOf(copyLocalId), album.localId)
+                added += album.name
+            } catch (e: Exception) {
+                android.util.Log.e("AlbumRepository", "[EDIT:saveCopy] Could not add copy $copyLocalId to album '${album.name}'", e)
+                failed += album.name
+            }
+        }
+        if (holding.isNotEmpty()) {
+            android.util.Log.i("AlbumRepository", "[EDIT:saveCopy] Copy $copyLocalId filed: added=${added.size} failed=${failed.size}")
+        }
+        return CopyAlbumsResult(added, failed)
     }
 
     /** Remove photos from an album — see [addPhotosToAlbum] for why it batches. */

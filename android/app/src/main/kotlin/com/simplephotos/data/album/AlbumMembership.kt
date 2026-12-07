@@ -1,6 +1,7 @@
 package com.simplephotos.data.album
 
 import com.simplephotos.data.local.dao.PhotoDao
+import com.simplephotos.data.local.entities.AlbumEntity
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.repository.SQLITE_VARIABLE_CHUNK
 
@@ -55,4 +56,16 @@ fun membershipAfterRemove(current: List<String>, photos: List<PhotoEntity>): Lis
     if (photos.isEmpty()) return current
     val drop = photos.flatMap { it.albumKeys() }.toHashSet()
     return current.filter { it !in drop }
+}
+
+/**
+ * The albums whose manifest names [photo] under either id — where a Save Copy
+ * of it must also go (O9; owner 12-07: "a copy joins every album holding the
+ * original", the rule the Secure Gallery already follows). Sorted by name so
+ * the order of uploads and of any error message is stable.
+ */
+fun albumsHolding(albums: List<AlbumEntity>, photo: PhotoEntity): List<AlbumEntity> {
+    val keys = photo.albumKeys().toHashSet()
+    if (keys.isEmpty()) return emptyList()
+    return albums.filter { a -> a.photoBlobIds.any { it in keys } }.sortedBy { it.name }
 }

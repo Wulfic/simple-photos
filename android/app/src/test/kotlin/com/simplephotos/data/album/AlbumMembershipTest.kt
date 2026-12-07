@@ -3,6 +3,7 @@ package com.simplephotos.data.album
 import android.app.Application
 import androidx.room.Room
 import com.simplephotos.data.local.AppDatabase
+import com.simplephotos.data.local.entities.AlbumEntity
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.local.entities.SyncStatus
 import kotlinx.coroutines.runBlocking
@@ -81,5 +82,14 @@ class AlbumMembershipTest {
         assertEquals(listOf("pid-a", "blob-b"), membershipAfterAdd(listOf("pid-a"), listOf(a, b)))
         // A never-uploaded photo has no id a manifest can carry.
         assertEquals(listOf("pid-a"), membershipAfterAdd(listOf("pid-a"), listOf(local)))
+    }
+
+    @Test
+    fun `a copy goes to every album naming the original by either id, and no other`() {
+        fun album(id: String, vararg members: String) =
+            AlbumEntity(localId = id, name = "Album $id", photoBlobIds = members.toList())
+        val albums = listOf(album("web", "x", "pid-a"), album("android", "blob-a"), album("other", "blob-b"))
+        assertEquals(listOf("android", "web"), albumsHolding(albums, a).map { it.localId })
+        assertEquals(emptyList<String>(), albumsHolding(albums, local).map { it.localId })
     }
 }
