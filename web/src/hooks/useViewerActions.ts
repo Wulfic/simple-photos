@@ -16,6 +16,7 @@ import { applyEditsToImageDownload } from "../utils/media";
 import { editMediaType, supportsInPlaceEditSave } from "../gallery/utils/gifDetection";
 import type { CropMetadata, PreloadEntry } from "./useViewerMedia";
 import { withoutPhotos } from "../gallery/albumMembership";
+import { addCopyToOriginalsAlbums } from "../gallery/copyAlbums";
 
 interface ViewerLocationState {
   photoIds?: string[];
@@ -297,9 +298,12 @@ export default function useViewerActions({
             const copyBlobId = res.encrypted_blob_id ?? undefined;
             const copyThumbBlobId = res.encrypted_thumb_blob_id ?? undefined;
 
+            // Key the row by the server's id for the copy — the key the sync
+            // would give it, and the id the album manifests below carry (O9).
+            const copyKey = serverCopyId ?? copyId;
             await db.photos.put({
               ...original,
-              blobId: copyId,
+              blobId: copyKey,
               serverSide: copyShouldBeServerSide || undefined,
               contentHash: undefined,
               storageBlobId: copyBlobId ?? (original.storageBlobId || original.blobId),
@@ -313,10 +317,19 @@ export default function useViewerActions({
               height: res.height ?? original.height,
             });
             console.log("[Viewer:saveCopy] Copy saved to IDB:", {
-              copyId, serverCopyId, copyShouldBeServerSide, filename: copyFilename,
+              copyKey, serverCopyId, copyShouldBeServerSide, filename: copyFilename,
               originalBlobId: id, originalServerSide: original.serverSide,
               width: res.width, height: res.height,
             });
+
+            // File the copy into every album holding the original (O9).
+            const filed = await addCopyToOriginalsAlbums(original, copyKey);
+            if (filed.failed.length > 0) {
+              setError(
+                `Copy saved, but it could not be added to: ${filed.failed.join(", ")}. ` +
+                  "Add it from the album's menu.",
+              );
+            }
 
             // Trigger backup sync for the new copy
             const servers = useBackupStore.getState().backupServers;
