@@ -15,6 +15,7 @@ import { useProcessingStore } from "../store/processing";
 import { applyEditsToImageDownload } from "../utils/media";
 import { editMediaType, supportsInPlaceEditSave } from "../gallery/utils/gifDetection";
 import type { CropMetadata, PreloadEntry } from "./useViewerMedia";
+import { withoutPhotos } from "../gallery/albumMembership";
 
 interface ViewerLocationState {
   photoIds?: string[];
@@ -478,7 +479,9 @@ export default function useViewerActions({
     try {
       const album = await db.albums.get(albumId);
       if (!album) return;
-      const updated = album.photoBlobIds.filter((bid: string) => bid !== id);
+      // Drop it under every id it may be listed by (O9).
+      const photo = (await db.photos.get(id)) ?? { blobId: id };
+      const updated = withoutPhotos(album.photoBlobIds, [photo]);
 
       const { saveAlbumManifest } = await import("../utils/albumManifest");
       await saveAlbumManifest({ ...album, photoBlobIds: updated });

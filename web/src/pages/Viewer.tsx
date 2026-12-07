@@ -61,6 +61,7 @@ import {
   secureRemovalOutcome,
   type SecureRemovalPlan,
 } from "../gallery/secureRemoval";
+import { isAlbumMember } from "../gallery/albumMembership";
 
 // ── Navigation context passed via location.state ─────────────────────────────
 interface ViewerLocationState {
@@ -563,7 +564,9 @@ export default function Viewer() {
           setPanoImageDims({ width: cached.width, height: cached.height });
         }
         const allAlbums = await db.albums.toArray();
-        const albumNames = allAlbums.filter((a) => a.photoBlobIds.includes(id!)).map((a) => a.name);
+        const albumNames = allAlbums
+          .filter((a) => isAlbumMember(new Set(a.photoBlobIds), cached))
+          .map((a) => a.name);
         setPhotoInfo({
           filename: cached.filename, mimeType: cached.mimeType,
           width: cached.width, height: cached.height,

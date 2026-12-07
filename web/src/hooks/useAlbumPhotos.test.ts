@@ -303,3 +303,32 @@ describe("resolveAlbumPhotos — count invariant", () => {
     ).toEqual([]);
   });
 });
+
+// O9: the two clients name a member differently — web writes its IDB key
+// (`photos.id` for a server-synced row), Android the photo's
+// `encrypted_blob_id` (stored here as `storageBlobId`). On the live box the two
+// never coincide (17,604 / 17,604), so a photo added on one client was missing
+// on the other. Either id now resolves.
+describe("regular albums — a member named by any of the photo's ids", () => {
+  const synced = photo("photo-id-1", { serverPhotoId: "photo-id-1", storageBlobId: "enc-blob-1" });
+  const uploaded = photo("enc-blob-2", { serverPhotoId: "photo-id-2" });
+  const mirror = [synced, uploaded, photo("other")];
+
+  it("resolves an Android-written blob id and a web-written photo id", () => {
+    const out = resolveAlbumPhotos({
+      kind: "regular",
+      allPhotos: mirror,
+      secureBlobIds: new Set(),
+      album: album(["enc-blob-1", "photo-id-2"]),
+    });
+    expect(out.map((p) => p.blobId)).toEqual(["photo-id-1", "enc-blob-2"]);
+    // The album-list badge agrees with the grid.
+    expect(countRegularAlbum(album(["enc-blob-1", "photo-id-2"]), mirror, new Set())).toBe(2);
+  });
+
+  it("counts a photo named under both ids once", () => {
+    const a = album(["photo-id-1", "enc-blob-1", "gone"]);
+    expect(countRegularAlbum(a, mirror, new Set())).toBe(1);
+    expect(resolveAlbumPhotos({ kind: "regular", allPhotos: mirror, secureBlobIds: new Set(), album: a })).toHaveLength(1);
+  });
+});

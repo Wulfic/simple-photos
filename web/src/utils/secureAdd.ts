@@ -11,6 +11,7 @@ import { db } from "../db";
 import type { CachedPhoto } from "../db";
 import { saveAlbumManifest } from "./albumManifest";
 import { expandBurstSelection } from "./burstExpand";
+import { photoAlbumKeys } from "../gallery/albumMembership";
 
 /** Outcome of a secure-add batch. `failed` photos stayed in the regular gallery. */
 export interface SecureAddResult {
@@ -181,15 +182,19 @@ export async function addPhotosToSecureGallery(
  */
 export async function removePhotosFromRegularAlbums(blobIds: Set<string>): Promise<void> {
   const allAlbums = await db.albums.toArray();
+  // A manifest may name a photo by any of its ids (O9) — drop them all.
+  const rows = await db.photos.bulkGet([...blobIds]);
+  const drop = new Set<string>(blobIds);
+  for (const row of rows) if (row) for (const k of photoAlbumKeys(row)) drop.add(k);
 
   for (const album of allAlbums) {
     const before = album.photoBlobIds.length;
-    const updated = album.photoBlobIds.filter((id) => !blobIds.has(id));
+    const updated = album.photoBlobIds.filter((id) => !drop.has(id));
     if (updated.length === before) continue; // nothing to change
 
     // Determine cover: clear it if the cover photo was removed
     const cover =
-      album.coverPhotoBlobId && blobIds.has(album.coverPhotoBlobId)
+      album.coverPhotoBlobId && drop.has(album.coverPhotoBlobId)
         ? updated[0] || undefined
         : album.coverPhotoBlobId;
 

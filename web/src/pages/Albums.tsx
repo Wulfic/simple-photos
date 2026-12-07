@@ -1018,8 +1018,12 @@ function AlbumCard({ album, count, onClick }: { album: CachedAlbum; count: numbe
     if (!firstBlobId) return;
 
     (async () => {
-      // Use the first photo in the album as the cover.
-      const localPhoto = await db.photos.get(firstBlobId);
+      // Use the first photo in the album as the cover. The manifest may name it
+      // by IDB key, server photo id or (Android) encrypted blob id — O9.
+      const localPhoto =
+        (await db.photos.get(firstBlobId)) ??
+        (await db.photos.where("serverPhotoId").equals(firstBlobId).first()) ??
+        (await db.photos.filter((p) => p.storageBlobId === firstBlobId).first());
       if (cancelled) return;
       const thumb = await resolveThumb(localPhoto);
       if (cancelled || !thumb) return;

@@ -34,6 +34,7 @@ import { useSecureAdd } from "../../store/secureAdd";
 import { addPhotosToSecureGallery, secureAddResultMessage } from "../../utils/secureAdd";
 import type { ShareUser } from "../../types/sharing";
 import SharePickerModal from "../../components/SharePickerModal";
+import { isAlbumMember, withoutPhotos } from "../../gallery/albumMembership";
 
 export default function RegularAlbumView({ albumId }: { albumId: string | undefined }) {
   const navigate = useAppNavigate();
@@ -107,7 +108,7 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
   const availablePhotos = useMemo(() => {
     if (!album) return [];
     const idSet = new Set(album.photoBlobIds);
-    return allPhotos.filter((p) => !idSet.has(p.blobId) && !secureBlobIds.has(p.blobId));
+    return allPhotos.filter((p) => !isAlbumMember(idSet, p) && !secureBlobIds.has(p.blobId));
   }, [album, allPhotos, secureBlobIds]);
 
   const slideshow = usePhotoSlideshow(albumPhotos);
@@ -139,7 +140,9 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
   async function removePhoto(blobId: string) {
     if (!album) return;
     try {
-      const updated = album.photoBlobIds.filter((id) => id !== blobId);
+      // Drop it under every id it may be listed by (O9).
+      const photo = allPhotos.find((p) => p.blobId === blobId) ?? { blobId };
+      const updated = withoutPhotos(album.photoBlobIds, [photo]);
       await updateAlbumManifest({ ...album, photoBlobIds: updated });
     } catch (err: unknown) {
       setError(getErrorMessage(err));
@@ -193,7 +196,8 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
   async function removeSelected() {
     if (!album || selectedIds.size === 0) return;
     try {
-      const updated = album.photoBlobIds.filter((id) => !selectedIds.has(id));
+      const selected = albumPhotos.filter((p) => selectedIds.has(p.blobId));
+      const updated = withoutPhotos(album.photoBlobIds, selected);
       await updateAlbumManifest({ ...album, photoBlobIds: updated });
       clearSelection();
     } catch (err: unknown) {

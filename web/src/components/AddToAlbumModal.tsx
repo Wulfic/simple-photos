@@ -8,6 +8,7 @@ import { db, type CachedAlbum } from "../db";
 import { saveAlbumManifest } from "../utils/albumManifest";
 import { randomUuid } from "../utils/uuid";
 import { expandBurstSelection } from "../utils/burstExpand";
+import { isAlbumMember } from "../gallery/albumMembership";
 import { Modal } from "./ui";
 
 interface AddToAlbumModalProps {
@@ -45,7 +46,15 @@ export default function AddToAlbumModal({ blobIds, onClose, onAdded }: AddToAlbu
       // Expand any collapsed burst representative to its full set of frames so
       // the whole stack lands in the album, not just the cover frame.
       const expanded = await expandBurstSelection(blobIds);
-      const merged = [...new Set([...album.photoBlobIds, ...expanded])];
+      // Skip photos already listed under another of their ids (the clients
+      // name members differently, O9) — else one photo is listed twice.
+      const members = new Set(album.photoBlobIds);
+      const rows = await db.photos.bulkGet(expanded);
+      const fresh = expanded.filter((id, i) => {
+        const row = rows[i];
+        return row ? !isAlbumMember(members, row) : !members.has(id);
+      });
+      const merged = [...new Set([...album.photoBlobIds, ...fresh])];
       const addedCount = merged.length - album.photoBlobIds.length;
       const cover = album.coverPhotoBlobId || merged[0] || undefined;
       const updated: CachedAlbum = {
