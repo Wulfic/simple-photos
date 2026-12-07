@@ -25,6 +25,7 @@ import { useSecureBlobFilter } from "../gallery/hooks/useSecureBlobFilter";
 import { SMART_ALBUM_DEFS, type SmartAlbumDef } from "../gallery/smartAlbums";
 import { collapseBursts, type PhotoWithBurstCount } from "../utils/burstCollapse";
 import { sortAlbumPhotos, type AlbumSort } from "../gallery/albumSort";
+import { sortFeedNewestFirst } from "../gallery/feedOrder";
 
 export type AlbumKind = "smart" | "regular" | "unknown";
 
@@ -185,7 +186,9 @@ export function useAlbumPhotos(
   const kind: AlbumKind = smartDef ? "smart" : albumId ? "regular" : "unknown";
 
   const allPhotos = useLiveQuery(
-    () => db.photos.orderBy("takenAt").reverse().toArray(),
+    // Feed order, not Dexie's key order inside a date tie (O9): an album
+    // with no explicit sort keeps this order.
+    () => db.photos.orderBy("takenAt").reverse().toArray().then(sortFeedNewestFirst),
     []
   );
 

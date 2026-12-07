@@ -12,6 +12,7 @@
  * add-order). Only an explicit selection triggers a post-sort.
  */
 import type { PhotoWithBurstCount } from "../utils/burstCollapse";
+import { compareDateTie } from "./feedOrder";
 
 export type SortField = "date" | "name";
 export type SortDir = "asc" | "desc";
@@ -68,6 +69,9 @@ export function compareAlbumPhotos(
     // A missing capture time (0) sorts as the oldest — last under desc, first
     // under asc — rather than throwing the row to a random position.
     cmp = (a.takenAt ?? 0) - (b.takenAt ?? 0);
+    // A date tie breaks on the base name first (O9): a Save Copy shares its
+    // original's date and must sort right beside it.
+    if (cmp === 0) cmp = compareDateTie(a, b);
   }
   if (cmp === 0) {
     cmp = a.blobId < b.blobId ? -1 : a.blobId > b.blobId ? 1 : 0;

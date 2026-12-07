@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { db, type CachedPhoto } from "../../db";
 import { startThumbBackfill } from "../../db/thumbs";
 import { runSyncPass } from "./syncPass";
+import { sortFeedNewestFirst } from "../feedOrder";
 import { useLiveQuery } from "dexie-react-hooks";
 
 export interface PhotoSyncResult {
@@ -51,8 +52,10 @@ export function usePhotoSync(): PhotoSyncResult {
   const syncInFlightRef = useRef<Promise<void> | null>(null);
 
   // Live query — auto-updates when IDB changes
+  // Dexie breaks a takenAt tie on the IDB key; feed order settles ties on the
+  // base name so a Save Copy sits beside its original (O9).
   const rawEncryptedPhotos = useLiveQuery(() =>
-    db.photos.orderBy("takenAt").reverse().toArray(),
+    db.photos.orderBy("takenAt").reverse().toArray().then(sortFeedNewestFirst),
   );
 
   // Show whatever IndexedDB already holds **immediately**, and treat the network
