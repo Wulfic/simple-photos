@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.simplephotos.data.SecureBlobIds
+import com.simplephotos.data.album.AlbumMemberIndex
 import com.simplephotos.data.collapseBursts
 import com.simplephotos.data.excludeSecure
 import com.simplephotos.data.loadWithRetry
@@ -436,21 +437,22 @@ class AlbumViewModel @Inject constructor(
         // `cachedCount` until the mirror arrives.
         if (mirror.isEmpty()) return
 
-        val photoByBlobId = HashMap<String, PhotoEntity>(mirror.size)
-        for (p in mirror) p.serverBlobId?.let { photoByBlobId[it] = p }
-        val mirrorBlobIds = photoByBlobId.keys
+        // Indexed by blob id AND photo id: a manifest written on web names its
+        // members by photo id (O9).
+        val index = AlbumMemberIndex(mirror)
 
         val covers = mutableMapOf<String, PhotoEntity>()
         val counts = mutableMapOf<String, Int>()
         for (album in albums) {
             counts[album.localId] = AlbumRepository.visibleMemberCount(
                 album.photoBlobIds,
-                mirrorBlobIds,
+                index,
                 secureBlobIds,
             )
-            album.photoBlobIds
-                .firstOrNull { it !in secureBlobIds && it in mirrorBlobIds }
-                ?.let { blobId -> photoByBlobId[blobId]?.let { covers[album.localId] = it } }
+            index.members(album.photoBlobIds)
+                .excludeSecure(secureBlobIds)
+                .firstOrNull()
+                ?.let { covers[album.localId] = it }
         }
         // `mutableStateOf` compares structurally, so re-publishing an identical
         // map is already a no-op for Compose — no recomposition, no flicker.

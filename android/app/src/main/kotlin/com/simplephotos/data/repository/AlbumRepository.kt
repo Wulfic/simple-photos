@@ -6,6 +6,11 @@ package com.simplephotos.data.repository
 
 import androidx.room.withTransaction
 import com.simplephotos.crypto.CryptoManager
+import com.simplephotos.data.album.AlbumMemberIndex
+import com.simplephotos.data.album.byManifestIds
+import com.simplephotos.data.album.membershipAfterAdd
+import com.simplephotos.data.album.membershipAfterRemove
+import com.simplephotos.data.excludeSecure
 import com.simplephotos.data.local.AppDatabase
 import com.simplephotos.data.local.entities.AlbumEntity
 import com.simplephotos.data.local.entities.PhotoAlbumXRef
@@ -143,8 +148,9 @@ class AlbumRepository @Inject constructor(
         // A photo with no serverBlobId hasn't been uploaded yet, so it cannot be
         // named in a manifest. It still gets an xref (it's in the album locally);
         // a later sync, once it has a blob id, puts it in the manifest.
-        val blobIds = photosByLocalIds(photoLocalIds).mapNotNull { it.serverBlobId }
-        val merged = (album.photoBlobIds + blobIds).distinct()
+        // A photo already listed under its other id (web names members by photo
+        // id) is not listed again (O9).
+        val merged = membershipAfterAdd(album.photoBlobIds, photosByLocalIds(photoLocalIds))
         db.withTransaction {
             db.albumDao().insertXRefs(photoLocalIds.map { PhotoAlbumXRef(it, albumLocalId) })
             if (merged.size != album.photoBlobIds.size) {
@@ -175,8 +181,8 @@ class AlbumRepository @Inject constructor(
             android.util.Log.w("AlbumRepository", "removePhotosFromAlbum: no album '$albumLocalId'")
             return
         }
-        val dropped = photosByLocalIds(photoLocalIds).mapNotNull { it.serverBlobId }.toSet()
-        val remaining = album.photoBlobIds.filter { it !in dropped }
+        // Drop each photo under every id a manifest may name it by (O9).
+        val remaining = membershipAfterRemove(album.photoBlobIds, photosByLocalIds(photoLocalIds))
         db.withTransaction {
             for (id in photoLocalIds) db.albumDao().deleteXRef(id, albumLocalId)
             if (remaining.size != album.photoBlobIds.size) {
@@ -196,8 +202,9 @@ class AlbumRepository @Inject constructor(
     private suspend fun photosByLocalIds(ids: List<String>): List<PhotoEntity> =
         ids.chunked(SQLITE_VARIABLE_CHUNK).flatMap { db.photoDao().getByIds(it) }
 
-    private suspend fun photosByServerBlobIds(blobIds: List<String>): List<PhotoEntity> =
-        blobIds.chunked(SQLITE_VARIABLE_CHUNK).flatMap { db.photoDao().getByServerBlobIds(it) }
+    /** Local photos a manifest names, by blob id (this app) or photo id (web) — O9. */
+    private suspend fun photosByManifestIds(ids: List<String>): List<PhotoEntity> =
+        db.photoDao().byManifestIds(ids)
 
     /**
      * Project an album's stored membership onto the local photo mirror, so the
@@ -216,7 +223,7 @@ class AlbumRepository @Inject constructor(
      * sync in — not on the manifest.
      */
     private suspend fun reconcileXRefs(album: AlbumEntity) {
-        val desired = photosByServerBlobIds(album.photoBlobIds).map { it.localId }.toSet()
+        val desired = photosByManifestIds(album.photoBlobIds).map { it.localId }.toSet()
         val current = db.albumDao().getPhotoIdsForAlbum(album.localId).toSet()
         if (desired == current) return
         db.withTransaction {
@@ -308,7 +315,7 @@ class AlbumRepository @Inject constructor(
                 serverAlbumIds.add(manifest.albumId)
 
                 val coverLocalId = manifest.coverPhotoBlobId?.let { bId ->
-                    db.photoDao().getByServerBlobId(bId)?.localId
+                    (db.photoDao().getByServerBlobId(bId) ?: db.photoDao().getByServerPhotoId(bId))?.localId
                 }
 
                 // Only write when something actually changed: Room's
@@ -597,8 +604,8 @@ class AlbumRepository @Inject constructor(
          */
         fun visibleMemberCount(
             photoBlobIds: List<String>,
-            mirrorBlobIds: Set<String>,
+            mirror: AlbumMemberIndex,
             secureBlobIds: Set<String>,
-        ): Int = photoBlobIds.count { it in mirrorBlobIds && it !in secureBlobIds }
+        ): Int = mirror.members(photoBlobIds).excludeSecure(secureBlobIds).size
     }
 }

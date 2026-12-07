@@ -1,0 +1,58 @@
+package com.simplephotos.data.album
+
+import com.simplephotos.data.local.dao.PhotoDao
+import com.simplephotos.data.local.entities.PhotoEntity
+import com.simplephotos.data.repository.SQLITE_VARIABLE_CHUNK
+
+/**
+ * Regular-album membership across clients (O9).
+ *
+ * A manifest names its members by id, and the clients disagree on which: this
+ * app writes the photo's encrypted blob id ([PhotoEntity.serverBlobId]), web
+ * writes its IDB key — the server photo id ([PhotoEntity.serverPhotoId]) for a
+ * synced row. On the live server the two never coincide, so a photo added on
+ * one client was missing from the album on the other.
+ *
+ * Readers accept either id, removal drops both, and adding never lists a photo
+ * a second time under its other id. What this app WRITES is unchanged (the blob
+ * id), so no manifest has to be rewritten. Web mirrors this rule in
+ * `gallery/albumMembership.ts`.
+ */
+
+/** Every id a manifest may name this photo by. Empty for a never-uploaded row. */
+fun PhotoEntity.albumKeys(): List<String> = listOfNotNull(serverBlobId, serverPhotoId).distinct()
+
+/** Mirror photos by every id a manifest may use for them; one lookup per album. */
+class AlbumMemberIndex(mirror: List<PhotoEntity>) {
+    private val byKey = HashMap<String, PhotoEntity>(mirror.size * 2)
+
+    init {
+        for (p in mirror) for (k in p.albumKeys()) byKey.putIfAbsent(k, p)
+    }
+
+    /** The photos [manifestIds] name, in manifest order, each once. */
+    fun members(manifestIds: List<String>): List<PhotoEntity> =
+        manifestIds.mapNotNull { byKey[it] }.distinctBy { it.localId }
+}
+
+/** Every local photo a manifest names, by either id. Chunked for SQLite's variable cap. */
+suspend fun PhotoDao.byManifestIds(ids: List<String>): List<PhotoEntity> =
+    ids.chunked(SQLITE_VARIABLE_CHUNK)
+        .flatMap { getByServerBlobIds(it) + getByServerPhotoIds(it) }
+        .distinctBy { it.localId }
+
+/** [current] after adding [photos]: new members by blob id, none listed twice. */
+fun membershipAfterAdd(current: List<String>, photos: List<PhotoEntity>): List<String> {
+    val present = current.toHashSet()
+    val added = photos
+        .filter { p -> p.albumKeys().none { it in present } }
+        .mapNotNull { it.serverBlobId }
+    return (current + added).distinct()
+}
+
+/** [current] without any id of [photos]. */
+fun membershipAfterRemove(current: List<String>, photos: List<PhotoEntity>): List<String> {
+    if (photos.isEmpty()) return current
+    val drop = photos.flatMap { it.albumKeys() }.toHashSet()
+    return current.filter { it !in drop }
+}
