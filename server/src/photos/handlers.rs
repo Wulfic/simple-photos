@@ -16,7 +16,7 @@ use crate::sanitize;
 use crate::state::AppState;
 
 use super::models::*;
-use super::utils::{normalize_iso_timestamp, utc_now_iso};
+use super::utils::{copy_base_name, copy_base_name_sql, normalize_iso_timestamp, utc_now_iso};
 
 // ── Photo Endpoints ───────────────────────────────────────────────────────────
 
@@ -76,7 +76,8 @@ fn parse_photo_cursor(after: &str) -> (String, String, String) {
 ///
 /// Split out of the handler so the pagination contract is unit-testable without
 /// an HTTP stack. The cursor is composite — `"<ts>|<filename>|<id>"`. The list
-/// orders by `COALESCE(taken_at, created_at) DESC, filename ASC`, but neither
+/// orders by `COALESCE(taken_at, created_at) DESC`, then base name (O9, see
+/// `copy_base_name`), filename and id ASC, but neither
 /// timestamp nor filename is unique (a batch import shares a `taken_at`, and two
 /// sources can carry the same filename), and the boundary predicate used only
 /// the timestamp — so a page cut inside a same-timestamp run dropped every row
@@ -139,30 +140,35 @@ pub async fn list_photos_page(
         sql.push_str(" AND is_favorite = 1");
     }
 
+    // Within a date tie: base name (O9 — a copy next to its original), then
+    // filename, then id. The cursor still carries the filename; its base name
+    // is derived from it, so the cursor format is unchanged.
+    let base = copy_base_name_sql("filename");
     if let Some(ref after) = params.after {
-        // Composite (ts, filename, id) keyset boundary for DESC ts / ASC
-        // filename / ASC id. A bare `ts < ?` dropped every same-timestamp row
-        // after the first at a page boundary.
-        sql.push_str(
+        // Composite (ts, base, filename, id) keyset boundary for DESC ts / ASC
+        // base / ASC filename / ASC id. A bare `ts < ?` dropped every
+        // same-timestamp row after the first at a page boundary.
+        sql.push_str(&format!(
             " AND (COALESCE(taken_at, created_at) < ? \
-             OR (COALESCE(taken_at, created_at) = ? AND filename > ?) \
-             OR (COALESCE(taken_at, created_at) = ? AND filename = ? AND id > ?))",
-        );
+             OR (COALESCE(taken_at, created_at) = ? AND {base} > ?) \
+             OR (COALESCE(taken_at, created_at) = ? AND {base} = ? AND filename > ?) \
+             OR (COALESCE(taken_at, created_at) = ? AND {base} = ? AND filename = ? AND id > ?))"
+        ));
         let (ts, fname, id) = parse_photo_cursor(after);
-        binds.push(ts.clone());
-        binds.push(ts.clone());
-        binds.push(fname.clone());
-        binds.push(ts);
-        binds.push(fname);
-        binds.push(id);
+        let fbase = copy_base_name(&fname).to_string();
+        binds.extend([ts.clone(), ts.clone(), fbase.clone()]);
+        binds.extend([ts.clone(), fbase.clone(), fname.clone()]);
+        binds.extend([ts, fbase, fname, id]);
     }
 
+    let order = format!(
+        "ORDER BY COALESCE(taken_at, created_at) DESC, {base} ASC, filename ASC, id ASC LIMIT ?"
+    );
     if collapse {
-        sql.push_str(
-            ") WHERE rn = 1 ORDER BY COALESCE(taken_at, created_at) DESC, filename ASC, id ASC LIMIT ?",
-        );
+        sql.push_str(&format!(") WHERE rn = 1 {order}"));
     } else {
-        sql.push_str(" ORDER BY COALESCE(taken_at, created_at) DESC, filename ASC, id ASC LIMIT ?");
+        sql.push(' ');
+        sql.push_str(&order);
     }
     binds.push((limit + 1).to_string());
 
@@ -1345,5 +1351,74 @@ mod tests {
             .unwrap();
         let got = insert_reg(&pool, "u1", "p1", &register_req("b2", Some("bbbbbbbbbbbb"))).await;
         assert!(matches!(got, Err(AppError::Sqlx(_))), "got {got:?}");
+    }
+
+    /// O9: a Save Copy keeps its original's date, so it ties with it — and a
+    /// third photo taken in the same second used to land between them
+    /// (`Copy of …` sorts under C). The tie-break is the base name, so the pair
+    /// are neighbours on one page AND across page boundaries.
+    #[tokio::test]
+    async fn a_copy_sorts_next_to_its_original_within_a_date_tie() {
+        let pool = test_pool().await;
+        let t = "2019-02-04T23:58:06.000Z";
+        insert(&pool, "orig", "u1", "m_shot.jpg", t).await;
+        insert(&pool, "between", "u1", "f_other.jpg", t).await;
+        insert(&pool, "copy", "u1", "Copy of m_shot.jpg", t).await;
+        insert(&pool, "later", "u1", "a.jpg", "2020-01-01T00:00:00.000Z").await;
+
+        let want = vec!["later", "between", "copy", "orig"];
+        let one_page: Vec<String> = list_photos_page(&pool, "u1", &query(None, 50))
+            .await
+            .unwrap()
+            .photos
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(one_page, want);
+        for limit in [1, 2, 3] {
+            assert_eq!(
+                paginate_all(&pool, "u1", limit).await,
+                want,
+                "limit {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn copy_base_name_strips_exactly_one_prefix() {
+        use crate::photos::utils::copy_base_name;
+        assert_eq!(copy_base_name("Copy of IMG_1.jpg"), "IMG_1.jpg");
+        assert_eq!(copy_base_name("IMG_1.jpg"), "IMG_1.jpg");
+        assert_eq!(
+            copy_base_name("copy of IMG_1.jpg"),
+            "copy of IMG_1.jpg",
+            "case-sensitive"
+        );
+        assert_eq!(copy_base_name("Copy of Copy of x"), "Copy of x");
+        assert_eq!(copy_base_name(""), "");
+    }
+
+    /// The SQL twin agrees with [`copy_base_name`] — the keyset cursor binds the
+    /// Rust value against the SQL expression, so a disagreement skips rows.
+    #[tokio::test]
+    async fn copy_base_name_sql_matches_the_rust_rule() {
+        use crate::photos::utils::{copy_base_name, copy_base_name_sql};
+        let pool = test_pool().await;
+        for name in [
+            "Copy of IMG_1.jpg",
+            "IMG_1.jpg",
+            "copy of x",
+            "Copy of ",
+            "Copy o",
+            "",
+            "Copy of Ünï.jpg",
+        ] {
+            let got: String = sqlx::query_scalar(&format!("SELECT {}", copy_base_name_sql("?1")))
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(got, copy_base_name(name), "for {name:?}");
+        }
     }
 }

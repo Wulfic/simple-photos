@@ -83,11 +83,20 @@ pub const SECURE_ITEM_PUBLISHED_BLOB_ID: &str =
 pub const SECURE_ITEM_DATE: &str =
     "COALESCE(p.taken_at, op.taken_at, p.created_at, op.created_at, gi.added_at)";
 
-/// Feed order: [`SECURE_ITEM_DATE`] newest first. Memberships of one photo share
-/// its date, so the `added_at DESC` tie-break keeps them newest-membership-first
-/// — the order [`collapse_by_clone`] depends on. `gi.id` makes it total.
+/// Feed order: [`SECURE_ITEM_DATE`] newest first; a date tie breaks on the base
+/// name, then the filename ([`crate::photos::utils::copy_base_name`], O9 — a
+/// Save Copy shares its original's date and lands next to it, not after every
+/// photo secured in between). Memberships of one photo share its date AND its
+/// name, so the `added_at DESC` tie-break still keeps them
+/// newest-membership-first — the order [`collapse_by_clone`] depends on.
+/// `gi.id` makes it total. The name expressions are pinned against the Rust
+/// rule by `secure_name_order_terms_match_copy_base_name`.
 pub const SECURE_ITEM_ORDER: &str =
     "COALESCE(p.taken_at, op.taken_at, p.created_at, op.created_at, gi.added_at) DESC, \
+     CASE WHEN substr(COALESCE(p.filename, op.filename, ''), 1, 8) = 'Copy of ' \
+       THEN substr(COALESCE(p.filename, op.filename, ''), 9) \
+       ELSE COALESCE(p.filename, op.filename, '') END ASC, \
+     COALESCE(p.filename, op.filename, '') ASC, \
      gi.added_at DESC, gi.id ASC";
 
 /// [`SECURE_ITEM_ORDER`] for the aggregate feed, with a photo's Secure Gallery
@@ -100,6 +109,10 @@ pub const SECURE_ITEM_ORDER: &str =
 /// Requires `g` = `encrypted_galleries`.
 pub const SECURE_AGGREGATE_ORDER: &str =
     "COALESCE(p.taken_at, op.taken_at, p.created_at, op.created_at, gi.added_at) DESC, \
+     CASE WHEN substr(COALESCE(p.filename, op.filename, ''), 1, 8) = 'Copy of ' \
+       THEN substr(COALESCE(p.filename, op.filename, ''), 9) \
+       ELSE COALESCE(p.filename, op.filename, '') END ASC, \
+     COALESCE(p.filename, op.filename, '') ASC, \
      (g.kind = 'library') DESC, gi.added_at DESC, gi.id ASC";
 
 /// The join that makes `p` — the **clone's own** `photos` row — available to
@@ -1837,6 +1850,67 @@ mod tests {
             .await;
         }
         assert_eq!(feed_order(&pool, "g").await, vec!["new", "mid", "old"]);
+    }
+
+    /// O9 in the Secure Gallery: a secure Save Copy keeps its original's date
+    /// and is filed last, so under `added_at DESC` a photo secured in between
+    /// with the same date sat between them. The base-name tie-break groups the
+    /// pair, in both the per-gallery and the aggregate order.
+    #[tokio::test]
+    async fn a_secure_copy_sorts_next_to_its_original_within_a_date_tie() {
+        let pool = mem_pool().await;
+        insert_gallery(&pool, "g", "u").await;
+        let t = "2019-02-04T23:58:06.000Z";
+        for (id, filename, added) in [
+            ("orig", "m_shot.jpg", "2026-12-01T00:00:01.000Z"),
+            ("between", "f_other.jpg", "2026-12-01T00:00:02.000Z"),
+            ("copy", "Copy of m_shot.jpg", "2026-12-01T00:00:03.000Z"),
+        ] {
+            insert_photo(&pool, id, "u", Some(&format!("enc-{id}"))).await;
+            sqlx::query("UPDATE photos SET taken_at = ?, filename = ? WHERE id = ?")
+                .bind(t)
+                .bind(filename)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            // 'moved' shape: the membership points at the photo's own row.
+            insert_shared_item(&pool, &format!("i-{id}"), "g", id, id, added).await;
+        }
+        assert_eq!(
+            feed_order(&pool, "g").await,
+            vec!["i-between", "i-copy", "i-orig"]
+        );
+        let aggregate: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT gi.id FROM encrypted_gallery_items gi \
+             JOIN encrypted_galleries g ON g.id = gi.gallery_id \
+             {SECURE_ITEM_CLONE_JOIN} \
+             LEFT JOIN photos op ON op.id = gi.original_blob_id \
+             WHERE g.user_id = 'u' ORDER BY {SECURE_AGGREGATE_ORDER}"
+        ))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(aggregate, vec!["i-between", "i-copy", "i-orig"]);
+    }
+
+    /// The order constants spell the base-name term out (they must be `const`
+    /// strings for `format!`); this pins them to the one SQL twin of the rule.
+    #[test]
+    fn secure_name_order_terms_match_copy_base_name() {
+        let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let term = squash(&crate::photos::utils::copy_base_name_sql(
+            "COALESCE(p.filename, op.filename, '')",
+        ));
+        for (name, order) in [
+            ("SECURE_ITEM_ORDER", SECURE_ITEM_ORDER),
+            ("SECURE_AGGREGATE_ORDER", SECURE_AGGREGATE_ORDER),
+        ] {
+            assert!(
+                squash(order).contains(&format!("{term} ASC")),
+                "{name} lost the base-name term: {order}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -31,6 +31,7 @@ use crate::gallery::secure_library;
 use crate::photos::metadata::extract_media_metadata_async;
 use crate::photos::models::Photo;
 use crate::photos::thumbnail::{generate_thumbnail_file, probe_duration};
+use crate::photos::utils::COPY_PREFIX;
 use crate::state::AppState;
 
 use super::models::{validate_crop_json, CropMeta};
@@ -406,10 +407,10 @@ async fn render_copy(
     files.track(copy_abs.clone());
 
     // â”€â”€ Build "Copy of <filename>" display name â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-    let copy_filename = if original.filename.starts_with("Copy of ") {
+    let copy_filename = if original.filename.starts_with(COPY_PREFIX) {
         original.filename.clone()
     } else {
-        format!("Copy of {}", original.filename)
+        format!("{COPY_PREFIX}{}", original.filename)
     };
 
     // For blob-only photos (uploaded from mobile, no file on disk), decrypt

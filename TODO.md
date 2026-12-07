@@ -259,6 +259,48 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O9 Save Copy lands in the wrong place.** The copy must appear wherever it was made: saved
       from inside an album ⇒ also in that album. And it must sort directly next to the original in
       scroll order, so the two appear side by side.
+  - **Measured 12-07 (live snapshot, session 19):** only **2** Save Copy rows exist (both 08-05), and
+    zero Save Copy lines in `client_logs` (11-24 → now) or trash ⇒ no incident to replay; O9 is a
+    design gap, read from code:
+    (1) **regular copies join NO album** on either client (`/photos/:id/duplicate` has no album
+        input; albums are E2E manifests only clients can write). Secure copies already join the
+        Secure Gallery + every secure album holding the original (V5).
+    (2) **ordering is a tie, not adjacency:** the copy keeps the original's `taken_at`, so it sits
+        next to it only when nothing else shares that timestamp. Server breaks ties by filename
+        (`Copy of …` sorts under C), web Dexie by random IDB key, Android by filename; same-second
+        runs are common (Android `AppDiagnostic` logs thousands of "Duplicate takenAt").
+    (3) **cross-client album ids disagree:** web manifests hold its IDB key (= `photos.id` for
+        server-synced rows), Android holds `encrypted_blob_id`; on the box `photos.id ≠
+        encrypted_blob_id` for **17,604 / 17,604** rows ⇒ a member added on one client is
+        invisible on the other. A copy added to an album must show on both, so this is in scope.
+    (4) web Save Copy keys its IDB row by a random UUID, not the server's photo id.
+  - **Owner decision 12-07:** a copy joins **every album holding the original** (regular and secure
+    alike — secure already does), wherever it was saved from.
+  - **Tie census 12-07 (live):** **5,902 / 17,604 photos (34%) share their exact sort key** with
+    another photo (2,090 groups, largest 12); 17,475 keys are whole seconds. So a date offset
+    (first idea: copy = original + 1 ms) is wrong — it lifts the copy above the WHOLE tie group, up
+    to 11 photos from the original. Abandoned before commit.
+  - **Rule:** the copy keeps the original's dates; **every sorter breaks a date tie by the base name**
+    (filename minus one leading `Copy of `), then filename, then id. Same date + same base ⇒ the copy
+    and its original are neighbours in every date-ordered view, ascending or descending.
+  - **Plan (one commit per unit):**
+    1. Server: `/api/photos` list `ORDER BY` + `SECURE_ITEM_ORDER`/`SECURE_AGGREGATE_ORDER` (the
+       secure default order both clients show) get the base-name term. Shared SQL const.
+    2. Web: `compareAlbumPhotos` tie-break (albums + secure sort) and the main grid re-sort
+       (`Gallery.tsx`) through one `compareFeedTie` helper.
+    3. Android: `PhotoDao` library `ORDER BY`, the gallery comparators, `sortAlbumItems` tie-break —
+       one `copyBaseName()` helper.
+    4. Both clients: album membership matches a manifest id against **either** id of a photo (web
+       `blobId | serverPhotoId | storageBlobId`; Android `serverBlobId | serverPhotoId`).
+    5. Web Save Copy: IDB row keyed by the server copy id; add the copy to every regular album
+       holding the original (one `saveAlbumManifest` per album; a failure is logged + shown, copy
+       kept).
+    6. Android Save Copy: same, via `addPhotosToAlbumAndPublish` (device/source albums excluded).
+  - **NOT doing:** no server album table; no manifest rewrite to one id form; no change to the secure
+    album rule (V5 already files into every album of the original); no backfill of the 2 old
+    copies; Name sort stays a pure name sort (`Copy of …` under C is what Name means).
+  - **Rollback:** server — previous image (`rollback-<head>`); clients — previous APK / web build.
+    No migration, no data rewrite.
 - [x] **O11 Video loading is extremely slow** (owner 12-03). LAN and disks are fast, so serving
       media over the LAN should be quick. Measure before planning: time-to-first-frame per client
       (web/Android) and per path (regular vs Secure Gallery, original vs #49 ladder rung), server

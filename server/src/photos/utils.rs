@@ -15,6 +15,26 @@ pub fn utc_now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// The prefix Save Copy gives a copy's filename (`editing::save_copy`).
+pub const COPY_PREFIX: &str = "Copy of ";
+
+/// The name a photo sorts by inside a date tie (O9): its filename minus ONE
+/// leading [`COPY_PREFIX`]. A copy keeps its original's date, so the two tie;
+/// breaking the tie on this name first (then the full filename, then the id)
+/// makes them neighbours in every date-ordered view — a third photo with the
+/// same date can no longer fall between them. Case-sensitive, like the prefix.
+///
+/// Clients carry the same rule (web `copyBaseName`, Android `copyBaseName`).
+pub fn copy_base_name(filename: &str) -> &str {
+    filename.strip_prefix(COPY_PREFIX).unwrap_or(filename)
+}
+
+/// SQL twin of [`copy_base_name`] over the column or expression `col`.
+/// `substr` counts characters; the prefix is ASCII, so 8 characters = 8 bytes.
+pub fn copy_base_name_sql(col: &str) -> String {
+    format!("CASE WHEN substr({col}, 1, 8) = 'Copy of ' THEN substr({col}, 9) ELSE {col} END")
+}
+
 /// Normalize a timestamp string to consistent ISO-8601 Z-suffix format.
 ///
 /// All timestamps in the system must use the canonical format
