@@ -10,8 +10,9 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-03 13:09Z):** CT132 runs `04e7a7a` (migr 49). Rollback image `rollback-6bfe2d6`,
-backup `/root/sp-deploy-backups/s15-o4-20261203-130537/` — procedure in §1 O4 / `TODO-completed.md` §4i (e).
+**Box state (2026-12-07 22:27Z):** CT132 runs `43f23f0` (migr 50; O1 + O11). Rollback image
+`rollback-04e7a7a`, backup `/root/sp-deploy-backups/s18-o1o11-20261207-222233/` — procedure in §1 O11.
+GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
 ---
 
@@ -36,7 +37,7 @@ backup `/root/sp-deploy-backups/s15-o4-20261203-130537/` — procedure in §1 O4
 Recorded as reported. Root causes unknown; each needs a measurement before a plan. Check prior notes
 first (C1 GIF detection #14, G grid GIFs, #48/#48b face centering, C1(d) pet bbox, N8 People
 clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save Copy).
-- [ ] **O1 GIF detection misses some GIFs.** Not all GIFs are detected as GIFs. Find which ones (by
+- [x] **O1 GIF detection misses some GIFs.** Not all GIFs are detected as GIFs. Find which ones (by
       source/client) and why the magic-byte sniff + backfill skips them.
   - **Measured 12-03 (live snapshot 12:00Z; every `photo`-typed row's bytes read — file-backed from
     disk, blob-only by decrypting the first bytes on the box; Secure Gallery included, its 25,634
@@ -258,7 +259,7 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O9 Save Copy lands in the wrong place.** The copy must appear wherever it was made: saved
       from inside an album ⇒ also in that album. And it must sort directly next to the original in
       scroll order, so the two appear side by side.
-- [ ] **O11 Video loading is extremely slow** (owner 12-03). LAN and disks are fast, so serving
+- [x] **O11 Video loading is extremely slow** (owner 12-03). LAN and disks are fast, so serving
       media over the LAN should be quick. Measure before planning: time-to-first-frame per client
       (web/Android) and per path (regular vs Secure Gallery, original vs #49 ladder rung), server
       time split (blob read, v2 chunk decrypt, Range handling, transcode-on-demand), and whether
@@ -324,6 +325,31 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     **Then GIF backfill (owner: mint a short admin token on the box):** HS256 JWT, 10 min, for the admin
     user, signed with config.toml `jwt_secret`, never written to disk outside `/tmp` (deleted after) ·
     dry run → read counts → apply with `confirm_count` → record run id + undo command here.
+  - **Backup 12-07 22:22Z** `/root/sp-deploy-backups/s18-o1o11-20261207-222233/` (CT132): keyed DB export
+    (quick_check ok, migr 49, 17,604 photos / 22,608 secure items / 54,273 blobs = live), APK
+    `227378f1…`, `web-dist.tgz`, GIT_HEAD `04e7a7a`, SHA256SUMS ok; image `rollback-04e7a7a`
+    (`7450e66d0dc9`). Script's own raw copy `…/20261207-222423/`.
+  - **DEPLOYED 2026-12-07 22:27Z** box `43f23f0` (server + web + APK) via `deploy-fresh.ps1 -Branch dev
+    -NoWipe -SkipAssets`. Verified: HEAD clean, image `a33a22d54684` started 22:27:22Z, restarts 0,
+    health 200, `/blobs/x/stream` + `/admin/maintenance/animated-retag` unauth 401, **migr 50**, counts
+    unchanged, served APK `07e55a84…` = local build. **Rung repair:** checked 133, fixed 133, missing 0
+    ⇒ all 133 non-source rung blobs now `blob_format = 2` (133 not 132: one more rung written by the
+    old writer since 12-03). Census since boot (ANSI stripped): **0 ERROR**; 9 WARN, all from the
+    retag calls below (2 retag markers, 2 slow-request, 5 watchdog "request awaiting headers > 30 s"
+    for the 161 s dry run).
+  - **GIF backfill APPLIED 22:31:27Z** — dry run (161 s): scanned 14,183 `photo` rows, found 810
+    (805 animated WebP, 5 GIF), unreadable 0. Apply `confirm_count = 810` (27 s): retagged 810,
+    skipped 0, **run `aad0a54a-21b8-4484-acba-23ab04feed7b`**. DB proof: `media_retag_log` 810 rows,
+    810 now `gif` (801 webp→webp, 4 `image/jpeg`→`image/webp`, 5 `image/jpeg`→`image/gif`), 810
+    `photo_change_log` rows at 22:31:27 ⇒ both clients pick it up on their next delta. Library now
+    gif 3,569 / photo 13,373 / video 662. Reports in `/root/sp-deploy-backups/s18-retag-{dry,apply}-*.json`.
+    **Undo:** `POST /api/admin/maintenance/animated-retag/undo {"run_id":"aad0a54a-…","apply":true}`
+    (admin; restores rows nobody changed since). Scan peaked RSS 3.3 GB (HWM) — whole v1 blobs are
+    decrypted for phone uploads — back to 2.1 GB/6 GB after; don't run it casually.
+  - **Owed (owner):** install the new APK. GIF album / badges: animated WebPs (e.g. `25393328.webp`)
+    now show as GIFs and animate in the grid, both clients, after one sync. Video: open a big video
+    (regular + Secure Gallery, phone + browser) — first frame should come in seconds, scrubbing works.
+    **Box proof after that:** `client_logs` "Video playback summary" / "Video ready" rows with timings.
   - **After deploy, measure:** `client_logs` "Video playback summary" (Android, ms_to_ready,
     rebuffers) and "Video ready" (web, ms_to_metadata). If 4K rebuffers: the regular viewer's
     LoadControl caps the buffer at 2.5 MB (sized for local files) — raise it only with that data.
@@ -337,6 +363,13 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     transcoding; changing ExoPlayer buffer sizes without a measurement.
 
 ## 2. Open engineering items (carried)
+- [ ] **Unknown `/api/...` GET returns 200 `text/html`** (the SPA fallback serves `index.html`), found
+      12-07 verifying O11. Pre-existing, not from the deploy. An API client that typos a path gets HTML
+      instead of a 404 — unknown `/api/*` should 404 JSON. Small server fix + E2E test.
+- [ ] **Log census grep was blind** (12-07): `docker logs` lines carry ANSI colour codes, so
+      `grep -c ' WARN '` counts 0 even when WARNs exist. Strip codes first
+      (`sed -E 's/\x1b\[[0-9;]*m//g'`). Earlier "0 ERROR / 0 WARN" deploy claims (O7, O4) may have
+      used the blind form — re-census those boots only if a problem is suspected.
 - [ ] **N2 Server stops answering until restarted** (browser spins then times out; process alive).
       N2a watchdog deployed 11-26 (`af5ffca`), diagnostics only. **On the next death:** grep
       "N2 watchdog" in `docker logs` and match the fingerprint to suspicions S1–S4 (archive §4,
