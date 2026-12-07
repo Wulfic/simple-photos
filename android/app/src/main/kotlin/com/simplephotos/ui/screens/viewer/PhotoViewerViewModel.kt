@@ -56,6 +56,8 @@ class PhotoViewerViewModel @Inject constructor(
     private val aiRepository: AiRepository,
     private val resolver: AlbumPhotoResolver,
     val okHttpClient: OkHttpClient,
+    /** Video time-to-ready lines for client_logs (O11). */
+    val playbackTelemetry: PlaybackTelemetry,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 

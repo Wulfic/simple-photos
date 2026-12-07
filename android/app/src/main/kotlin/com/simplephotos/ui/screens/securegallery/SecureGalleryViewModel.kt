@@ -77,6 +77,10 @@ class SecureGalleryViewModel @Inject constructor(
     private val photoRepository: PhotoRepository,
     private val albumRepository: AlbumRepository,
     private val dataStore: DataStore<Preferences>,
+    /** The app's authenticated client — secure videos stream on it (O11). */
+    val okHttpClient: okhttp3.OkHttpClient,
+    /** Video time-to-ready lines for client_logs (O11). */
+    val playbackTelemetry: com.simplephotos.ui.screens.viewer.PlaybackTelemetry,
 ) : ViewModel() {
 
     /**
@@ -929,27 +933,12 @@ class SecureGalleryViewModel @Inject constructor(
     }
 
     /**
-     * Decrypt a secure blob to a fresh temp file and return it (kept on disk).
-     *
-     * Videos and motion-photo trailers can't be handed to ExoPlayer as a
-     * ByteArray — it needs a file/URI — and streaming the decrypt to disk
-     * avoids holding a whole video in heap (OOM). The caller MUST delete the
-     * returned file when done (e.g. in a DisposableEffect) so the decrypted
-     * plaintext doesn't linger in the cache dir (confidentiality).
+     * Streaming source for secure videos (O11): `spblob://` URIs resolve to the
+     * server's decrypting Range route on [okHttpClient] — no whole-file decrypt
+     * to a temp file, no plaintext on disk. See `MediaBlobDataSource`.
      */
-    suspend fun downloadAndDecryptToFile(blobId: String, suffix: String): File = withContext(Dispatchers.IO) {
-        Log.d(TAG, "downloadAndDecryptToFile: blobId=$blobId suffix=$suffix")
-        val out = File.createTempFile("secure_play_", ".$suffix", photoRepository.getCacheDir())
-        try {
-            photoRepository.downloadAndDecryptBlobToFile(blobId, out)
-            Log.d(TAG, "downloadAndDecryptToFile: blobId=$blobId → ${out.length()} bytes")
-            out
-        } catch (e: Exception) {
-            Log.e(TAG, "downloadAndDecryptToFile failed: blobId=$blobId", e)
-            out.delete()
-            throw e
-        }
-    }
+    val encryptedBlobStream: com.simplephotos.data.repository.EncryptedBlobStream
+        get() = photoRepository
 
     /** Cache dir for ephemeral decrypted media (motion-video trailers, etc.). */
     fun cacheDir(): File = photoRepository.getCacheDir()

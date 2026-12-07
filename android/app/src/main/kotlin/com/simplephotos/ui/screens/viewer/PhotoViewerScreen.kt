@@ -152,21 +152,18 @@ fun PhotoViewerScreen(
     val context = LocalContext.current
 
     // ── Single shared ExoPlayer ──────────────────────────────────────
-    // One ExoPlayer for the entire viewer. All videos are downloaded to
-    // temp files BEFORE playback starts (see PhotoPageContent), so the
-    // player only ever reads local file:// URIs.  This means:
-    //   • No OkHttp / HTTP buffering in the Java heap during playback
-    //   • No CacheDataSource / SimpleCache complexity
-    //   • The heap is free for the MediaCodec output buffers
-    // This mirrors how the web browser works: download first, play local.
+    // One ExoPlayer for the entire viewer. Encrypted videos (spblob:// URIs)
+    // stream from the server's decrypting Range route (O11); local originals and
+    // motion trailers are file:// / content://. No CacheDataSource/SimpleCache.
     val sharedPlayer = remember {
         run {
-            // Data source that streams encrypted video blobs (spblob:// URIs) by
-            // fetching + decrypting only the frames ExoPlayer reads (issue #17),
-            // and delegates local file://, content:// (originals, motion trailers)
-            // to the default source. Replaces the old download-whole-file-first path.
+            // spblob:// → `/api/blobs/{id}/stream` on the app's authenticated
+            // client (device-side frame decrypt only if the server lacks the
+            // route); everything else → the default source. See MediaBlobDataSource.
             val mediaSourceFactory = DefaultMediaSourceFactory(
-                MediaBlobDataSource.Factory(context, viewModel.encryptedBlobStream)
+                MediaBlobDataSource.Factory(
+                    context, viewModel.encryptedBlobStream, viewModel.okHttpClient,
+                )
             )
 
             // ── Minimal in-memory buffer ─────────────────────────────
@@ -213,7 +210,10 @@ fun PhotoViewerScreen(
     }
     // Release the shared player when the viewer leaves composition
     DisposableEffect(Unit) {
+        // One "Video ready in N ms" / playback summary per video (O11).
+        val detachTelemetry = viewModel.playbackTelemetry.attach(sharedPlayer, "viewer")
         onDispose {
+            detachTelemetry()
             sharedPlayer.stop()
             sharedPlayer.release()
         }

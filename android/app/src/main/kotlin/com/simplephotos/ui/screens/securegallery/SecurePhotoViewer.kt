@@ -52,6 +52,7 @@ import com.simplephotos.data.media.shouldOfferPicker
 import com.simplephotos.data.remote.dto.SecureGalleryItem
 import com.simplephotos.data.remote.dto.toDomain
 import com.simplephotos.ui.screens.viewer.MAX_PANO_DECODE_PX
+import com.simplephotos.ui.screens.viewer.MediaBlobDataSource
 import com.simplephotos.ui.screens.viewer.PanoramaOverlay
 import com.simplephotos.ui.screens.viewer.EnforceVideoTrim
 import com.simplephotos.ui.screens.viewer.VideoControlsOverlay
@@ -75,9 +76,11 @@ import com.simplephotos.ui.screens.viewer.describeImageBytes
 import android.net.Uri
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -806,25 +809,22 @@ private fun SecureMediaPage(
 }
 
 /**
- * Plays a decrypted secure video. The blob is streamed-decrypted to a temp file
- * (ExoPlayer needs a file/URI, not a ByteArray) and deleted on dispose.
+ * Plays a secure video by STREAMING it (`spblob://` → the server's decrypting
+ * Range route, see `MediaBlobDataSource`) — O11. It used to decrypt the whole
+ * blob to a temp file before the first frame (and a second whole file per
+ * quality switch); now playback starts after the first few MiB and no
+ * plaintext copy is ever written to the cache dir.
+ *
+ * The player is prepared only once its page is on screen: a neighbouring page
+ * would otherwise buffer up to ExoPlayer's default 50 s of a video nobody is
+ * watching (hundreds of MB at 4K) — the old path downloaded neighbours whole.
  *
  * ## The quality picker (#49 remainder)
  *
- * Unlike the main viewer, this page cannot stream a rung through
- * `MediaBlobDataSource` — the whole secure path is decrypt-to-a-temp-file — so a
- * quality switch is a **second download**, not a re-point. Three consequences,
- * each of which is a bug if skipped:
- *
- * 1. The playhead and play/pause state are captured before the swap and restored
- *    after, exactly as `VideoPlayer` does. A quality change that restarts the
- *    video reads as the player crashing.
- * 2. The *previous* file is deleted only once the new one exists, so a failed
- *    switch leaves the current quality playing rather than a blank page.
- * 3. Every decrypted file is wiped on dispose, including one produced by a
- *    switch. A rendition is as much plaintext as the original; leaving a 1080p
- *    copy in the cache dir would defeat the album as thoroughly as leaving the
- *    4K one.
+ * A quality switch re-points the same player at the rung's blob, starting at the
+ * current position and keeping play/pause — a change that restarts the video
+ * reads as the player crashing. A rung that fails to play falls back to the
+ * original at the same position instead of an error screen.
  *
  * Selecting "Original" (`isSource`) means *this item's own payload*, not the
  * source rung's `blobId` — that id names the hidden original's blob, which is a
@@ -841,15 +841,12 @@ private fun SecureVideoPage(
     onDurationKnown: (Float) -> Unit,
 ) {
     val context = LocalContext.current
-    var videoFile by remember(item.blobId) { mutableStateOf<File?>(null) }
-    var loading by remember(item.blobId) { mutableStateOf(true) }
+    var ready by remember(item.blobId) { mutableStateOf(false) }
     var failed by remember(item.blobId) { mutableStateOf(false) }
 
     // Which rung is on screen; null = this item's own payload ("Original").
     var selectedRendition by remember(item.blobId) { mutableStateOf<Rendition?>(null) }
     var switching by remember(item.blobId) { mutableStateOf(false) }
-    // Playback state carried across a source swap.
-    var pendingResume by remember(item.blobId) { mutableStateOf<Pair<Long, Boolean>?>(null) }
 
     val crop = remember(item.cropMetadata) { parseCropInfo(item.cropMetadata) }
     // The saved trim (seconds; 0 = unset). editStartFrom with no duration keeps
@@ -859,37 +856,70 @@ private fun SecureVideoPage(
     val offerable = remember(ladder) { offerableRenditions(ladder) }
     val hasPicker = remember(ladder) { shouldOfferPicker(ladder) }
 
-    LaunchedEffect(item.blobId) {
-        loading = true; failed = false
-        try {
-            videoFile = viewModel.downloadAndDecryptToFile(item.blobId, "mp4")
-        } catch (e: Exception) {
-            android.util.Log.e("SecureVideoPage", "decrypt video failed blobId=${item.blobId}", e)
-            failed = true
-        } finally {
-            loading = false
-        }
-    }
-
-    // Wipe the decrypted plaintext when leaving the page (confidentiality).
-    DisposableEffect(videoFile) {
-        val f = videoFile
-        onDispose { f?.delete() }
-    }
-
-    val player = remember(videoFile) {
-        videoFile?.let { f ->
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(Uri.fromFile(f)))
+    val player = remember(item.blobId) {
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(
+                    MediaBlobDataSource.Factory(
+                        context, viewModel.encryptedBlobStream, viewModel.okHttpClient,
+                    )
+                )
+            )
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(MediaBlobDataSource.uriFor(item.blobId)))
                 // Loop instead of stopping after one play (#22), matching the
                 // main gallery video viewer.
                 repeatMode = Player.REPEAT_MODE_ALL
-                prepare()
                 playWhenReady = false
             }
+    }
+    DisposableEffect(player) {
+        val detachTelemetry = viewModel.playbackTelemetry.attach(player, "secure")
+        onDispose {
+            detachTelemetry()
+            player.release()
         }
     }
-    DisposableEffect(player) { onDispose { player?.release() } }
+    // Start loading when the page is on screen (see the class note).
+    LaunchedEffect(player, isActivePage) {
+        if (isActivePage && player.playbackState == Player.STATE_IDLE && !failed) player.prepare()
+    }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    ready = true
+                    switching = false
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                val rung = selectedRendition
+                if (rung != null) {
+                    // A rung that cannot play must not strand the page: back to
+                    // the original where the rung stopped.
+                    android.util.Log.e(
+                        "SecureVideoPage",
+                        "${rung.shortEdge}p rung failed for ${item.blobId} — back to the original",
+                        error,
+                    )
+                    val position = player.currentPosition
+                    val playing = player.playWhenReady
+                    selectedRendition = null
+                    switching = false
+                    player.setMediaItem(MediaItem.fromUri(MediaBlobDataSource.uriFor(item.blobId)), position)
+                    player.prepare()
+                    player.playWhenReady = playing
+                } else {
+                    android.util.Log.e("SecureVideoPage", "secure video failed blobId=${item.blobId}", error)
+                    switching = false
+                    failed = true
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
 
     // Frame size for the crop overlay — the raw size, as the regular player reports it.
     // Also the length, for the Trim range. Re-keyed on isActivePage: the viewer
@@ -898,7 +928,7 @@ private fun SecureVideoPage(
     val sizeCallback by rememberUpdatedState(onMediaSizeLoaded)
     val durationCallback by rememberUpdatedState(onDurationKnown)
     DisposableEffect(player, isActivePage) {
-        val p = player ?: return@DisposableEffect onDispose {}
+        val p = player
         fun report(w: Int, h: Int) { if (w > 0 && h > 0) sizeCallback(w.toFloat(), h.toFloat()) }
         fun reportDuration() { if (p.duration > 0) durationCallback(p.duration / 1000f) }
         val listener = object : Player.Listener {
@@ -915,25 +945,9 @@ private fun SecureVideoPage(
         onDispose { p.removeListener(listener) }
     }
 
-    // Restore the playhead once the swapped-in file is ready. Keyed on the file
-    // rather than the player so it also covers the initial load being replaced.
-    LaunchedEffect(player, videoFile) {
-        val p = player ?: return@LaunchedEffect
-        val resume = pendingResume ?: return@LaunchedEffect
-        pendingResume = null
-        val (position, wasPlaying) = resume
-        // A rendition has the same duration as its source, so the playhead
-        // transfers directly. Clamped anyway: #46's salvage re-encode of a
-        // corrupt source is legitimately shorter than the original.
-        val duration = p.duration
-        p.seekTo(if (duration > 0) minOf(position, duration - 100L).coerceAtLeast(0L) else position)
-        p.playWhenReady = wasPlaying
-    }
-
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when {
-            loading -> CircularProgressIndicator(color = Color.White)
-            failed || player == null -> Text("Unable to play this video", color = Color.White)
+            failed -> Text("Unable to play this video", color = Color.White)
             else -> {
                 val activePlayer = player
                 // Custom controls parity with the regular viewer
@@ -1002,7 +1016,11 @@ private fun SecureVideoPage(
                         ) { showControls = !showControls }
                 )
 
-                val scope = rememberCoroutineScope()
+                // Until the first frames arrive (and during a quality switch).
+                if (isActivePage && (!ready || switching)) {
+                    CircularProgressIndicator(color = Color.White)
+                }
+
                 VideoControlsOverlay(
                     player = activePlayer,
                     visible = showControls,
@@ -1015,51 +1033,35 @@ private fun SecureVideoPage(
                         val alreadyOnSource = selectedRendition == null && target.isSource
                         val alreadyOnTarget = target.shortEdge == selectedRendition?.shortEdge
                         // Re-picking what is already playing must be a no-op, or
-                        // the user pays a full re-download to arrive where they
-                        // already were — and, worse, loses their place doing it.
+                        // the player re-buffers to arrive where it already was.
                         if (switching || alreadyOnSource || alreadyOnTarget) return@VideoControlsOverlay
 
-                        val resume = activePlayer.currentPosition to activePlayer.isPlaying
-                        val previous = videoFile
                         // "Original" is this item's own payload, NOT the source
                         // rung's blobId (which names the hidden original's blob).
                         val targetBlob = if (target.isSource) item.blobId else target.blobId
                         if (targetBlob == null) {
                             // A null blobId means an unencrypted install, where
-                            // the bytes live behind the file route. The secure
-                            // path has no plaintext branch, and offerable rungs
-                            // are filtered on exactly this — so reaching here is
-                            // a bug in the filter, not a user-visible state.
+                            // the bytes live behind the file route. Offerable
+                            // rungs are filtered on exactly this — so reaching
+                            // here is a bug in the filter, not a user state.
                             android.util.Log.w(
                                 "SecureVideoPage",
-                                "rung ${target.shortEdge} has no blob to fetch; ignoring"
+                                "rung ${target.shortEdge} has no blob to stream; ignoring"
                             )
                             return@VideoControlsOverlay
                         }
+                        // Re-point, starting where the user was; ExoPlayer seeks
+                        // as part of the new item, so nothing restarts.
+                        val position = activePlayer.currentPosition
+                        val playing = activePlayer.isPlaying
                         switching = true
-                        scope.launch {
-                            try {
-                                val next = viewModel.downloadAndDecryptToFile(targetBlob, "mp4")
-                                pendingResume = resume
-                                selectedRendition = target.takeIf { !it.isSource }
-                                videoFile = next
-                                // Only now: a failed switch must leave the
-                                // current quality playing, not a deleted file.
-                                if (previous != next) previous?.delete()
-                            } catch (e: Exception) {
-                                // Every failure path logs — a silent revert looks
-                                // exactly like the picker being ignored, which is
-                                // unreportable.
-                                android.util.Log.e(
-                                    "SecureVideoPage",
-                                    "quality switch to ${target.shortEdge}p failed " +
-                                        "(blobId=$targetBlob)",
-                                    e
-                                )
-                            } finally {
-                                switching = false
-                            }
-                        }
+                        selectedRendition = target.takeIf { !it.isSource }
+                        activePlayer.setMediaItem(
+                            MediaItem.fromUri(MediaBlobDataSource.uriFor(targetBlob)),
+                            position,
+                        )
+                        activePlayer.prepare()
+                        activePlayer.playWhenReady = playing
                     }
                 )
             }
