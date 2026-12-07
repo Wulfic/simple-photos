@@ -122,6 +122,11 @@ fn blob_routes() -> Router<AppState> {
         .route("/blobs", post(crate::blobs::handlers::upload))
         .route("/blobs", get(crate::blobs::handlers::list))
         .route("/blobs/{id}", get(crate::blobs::download::download))
+        // Decrypted, Range-capable media for <video>/<audio> (O11)
+        .route(
+            "/blobs/{id}/stream",
+            get(crate::photos::serve::serve_blob_stream),
+        )
         .route("/blobs/{id}", delete(crate::blobs::handlers::delete))
         .route(
             "/blobs/{id}/thumb",

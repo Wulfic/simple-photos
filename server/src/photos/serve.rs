@@ -242,6 +242,237 @@ pub struct ServePhotoQuery {
     pub rendition: Option<i64>,
 }
 
+/// Serve an encrypted media blob's PLAINTEXT with HTTP Range support — the
+/// body `serve_photo` (by photo id) and `serve_blob_stream` (by blob id) share.
+///
+/// v2 chunked blobs decrypt only the frames a Range touches, or stream frame by
+/// frame; v1 monolithic blobs (< 32 MiB by construction) decrypt whole. This is
+/// what lets a `<video>` start after its first few MiB instead of after the
+/// whole file (O11).
+async fn serve_encrypted_blob(
+    headers: &HeaderMap,
+    conf: Confidentiality,
+    key: [u8; 32],
+    blob_abs: std::path::PathBuf,
+    mime_type: &str,
+    etag_id: &str,
+) -> Result<Response, AppError> {
+    let content_type = HeaderValue::from_str(mime_type)
+        .unwrap_or(HeaderValue::from_static("application/octet-stream"));
+
+    // v2 chunked blobs support seeking + frame-by-frame streaming; v1
+    // monolithic blobs are below the 32 MiB chunk threshold (small).
+    if peek_is_chunked(&blob_abs).await {
+        // photos.size_bytes is 0 for encrypted media, so recover the true
+        // plaintext length from the blob frames (no decryption needed).
+        let path_for_len = blob_abs.clone();
+        let total_size = tokio::task::spawn_blocking(move || {
+            crate::blobs::chunked::plaintext_len_from_file(&path_for_len)
+        })
+        .await
+        .map_err(|e| AppError::Internal(format!("Length probe panicked: {e}")))?
+        .map_err(|e| AppError::Internal(format!("Length probe failed: {e}")))?;
+
+        let etag = format!("\"{etag_id}-enc-{total_size}\"");
+        if let Some(not_modified) = check_etag(headers, &etag, conf) {
+            return Ok(not_modified);
+        }
+
+        // Range request (video seek / download resume): decrypt only the
+        // overlapping chunk frames → 206 Partial Content.
+        if let Some(range_header) = headers.get("range").and_then(|v| v.to_str().ok()) {
+            if let Some((start, end)) =
+                crate::http_utils::parse_range_header(range_header, total_size)
+            {
+                let path2 = blob_abs.clone();
+                let bytes = tokio::task::spawn_blocking(move || {
+                    crate::blobs::chunked::decrypt_chunked_range_from_file(&key, &path2, start, end)
+                })
+                .await
+                .map_err(|e| AppError::Internal(format!("Range decrypt panicked: {e}")))?
+                .map_err(|e| AppError::Internal(format!("Range decrypt failed: {e}")))?;
+
+                return crate::http_utils::partial_content_builder(
+                    content_type,
+                    start,
+                    end,
+                    total_size,
+                )?
+                .header(
+                    "ETag",
+                    HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")),
+                )
+                .header("Cache-Control", media_cache_control(conf, MEDIA_CACHE_1D))
+                .body(Body::from(bytes))
+                .map_err(|e| AppError::Internal(e.to_string()));
+            } else {
+                return crate::http_utils::range_not_satisfiable(total_size);
+            }
+        }
+
+        // No Range: stream the whole file frame-by-frame → 200 OK.
+        let body = chunked_decrypt_body(key, blob_abs);
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", content_type)
+            .header("Content-Length", HeaderValue::from(total_size))
+            .header("Accept-Ranges", HeaderValue::from_static("bytes"))
+            .header("Cache-Control", media_cache_control(conf, MEDIA_CACHE_1D))
+            .header(
+                "ETag",
+                HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")),
+            )
+            .body(body)
+            .map_err(|e| AppError::Internal(e.to_string()));
+    }
+
+    // v1 monolithic (small): decrypt whole, slice for Range.
+    let enc_data = tokio::fs::read(&blob_abs)
+        .await
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => AppError::NotFound,
+            _ => AppError::Internal(format!("Failed to read blob: {e}")),
+        })?;
+    let raw_bytes = tokio::task::spawn_blocking(move || {
+        crate::blobs::chunked::decrypt_photo_blob(&key, &enc_data)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("Decrypt panicked: {e}")))?
+    .map_err(|e| AppError::Internal(format!("Decrypt failed: {e}")))?;
+    let total_size = raw_bytes.len() as u64;
+    let etag = format!("\"{etag_id}-enc-{total_size}\"");
+    if let Some(not_modified) = check_etag(headers, &etag, conf) {
+        return Ok(not_modified);
+    }
+    if let Some(range_header) = headers.get("range").and_then(|v| v.to_str().ok()) {
+        if let Some((start, end)) = crate::http_utils::parse_range_header(range_header, total_size)
+        {
+            let slice = raw_bytes[start as usize..=end as usize].to_vec();
+            return crate::http_utils::partial_content_builder(
+                content_type,
+                start,
+                end,
+                total_size,
+            )?
+            .header(
+                "ETag",
+                HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")),
+            )
+            // This 206 was the **only** exit in this handler that set no
+            // `Cache-Control` at all. It was invisible while the middleware
+            // stamped `no-store` over all of them; the moment media caching
+            // is real, a cacheable 200 beside an uncacheable 206 means
+            // seeking a small encrypted video re-decrypts it every time.
+            .header("Cache-Control", media_cache_control(conf, MEDIA_CACHE_1D))
+            .body(Body::from(slice))
+            .map_err(|e| AppError::Internal(e.to_string()));
+        }
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", content_type)
+        .header("Content-Length", HeaderValue::from(total_size))
+        .header("Accept-Ranges", HeaderValue::from_static("bytes"))
+        .header("Cache-Control", media_cache_control(conf, MEDIA_CACHE_1D))
+        .header(
+            "ETag",
+            HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")),
+        )
+        .body(Body::from(raw_bytes))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+/// GET /api/blobs/:id/stream — the PLAINTEXT of an encrypted media blob, with
+/// HTTP Range support, for `<video>`/`<audio>` elements (O11).
+///
+/// `/api/blobs/:id` serves ciphertext, so a client had to download and decrypt
+/// the WHOLE file before the first frame (web: every video, Secure Gallery and
+/// #49 rungs included). Here the server decrypts only the ranges the player
+/// asks for. Addressed by blob id because that is the id every client already
+/// holds for a regular video, a secure item and a rung alike. Same secure-album
+/// gate as `/api/blobs/:id` (`is_secure_item` resolves photo, clone and rung
+/// blobs); authentication via `?token=` like every media-element URL.
+pub async fn serve_blob_stream(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    gallery_token: crate::gallery::access::GalleryToken,
+    headers: HeaderMap,
+    Path(blob_id): Path<String>,
+) -> Result<Response, AppError> {
+    if !state.is_storage_available() {
+        return Err(AppError::StorageUnavailable);
+    }
+    if uuid::Uuid::parse_str(&blob_id).is_err() {
+        return Err(AppError::BadRequest("Invalid blob ID format".into()));
+    }
+    let (storage_path, blob_type): (String, String) =
+        sqlx::query_as("SELECT storage_path, blob_type FROM blobs WHERE id = ? AND user_id = ?")
+            .bind(&blob_id)
+            .bind(&auth.user_id)
+            .fetch_optional(&state.read_pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    if !matches!(
+        blob_type.as_str(),
+        "video" | "audio" | "photo" | "gif" | "motion_video"
+    ) {
+        tracing::warn!(blob_id = %blob_id, blob_type = %blob_type, "serve_blob_stream: not a media blob");
+        return Err(AppError::BadRequest("not a media blob".into()));
+    }
+    let conf = crate::gallery::access::require_secure_access(
+        &state,
+        &auth.user_id,
+        &blob_id,
+        &gallery_token,
+    )
+    .await?;
+    if storage_path.contains("..") || std::path::Path::new(&storage_path).is_absolute() {
+        tracing::error!(blob_id = %blob_id, storage_path = %storage_path,
+            "serve_blob_stream: suspicious storage path");
+        return Err(AppError::Internal("Invalid storage path".into()));
+    }
+
+    // The photo that owns the blob names its type; a rung is always MP4.
+    let mime: Option<String> = sqlx::query_scalar(
+        "SELECT mime_type FROM photos WHERE encrypted_blob_id = ? AND user_id = ? LIMIT 1",
+    )
+    .bind(&blob_id)
+    .bind(&auth.user_id)
+    .fetch_optional(&state.read_pool)
+    .await?;
+    let mime = match mime {
+        Some(m) => m,
+        None => {
+            let is_rung: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM video_renditions WHERE blob_id = ? LIMIT 1")
+                    .bind(&blob_id)
+                    .fetch_optional(&state.read_pool)
+                    .await?;
+            if is_rung.is_some() {
+                "video/mp4".to_string()
+            } else {
+                "application/octet-stream".to_string()
+            }
+        }
+    };
+
+    let key = crate::crypto::load_wrapped_key(&state.pool, &state.config.auth.jwt_secret)
+        .await
+        .map_err(|e| AppError::Internal(format!("Key load: {e}")))?
+        .ok_or_else(|| AppError::Internal("No encryption key configured".into()))?;
+    let storage_root = (**state.storage_root.load()).clone();
+    let blob_abs = storage_root.join(&storage_path);
+    serve_encrypted_blob(
+        &headers,
+        conf,
+        key,
+        blob_abs,
+        &mime,
+        &format!("blob-{blob_id}"),
+    )
+    .await
+}
+
 /// GET /api/photos/:id/file
 /// Serve the **original** photo/video/audio file from disk — or, with
 /// `?rendition=<short_edge>`, one rung of its quality ladder (#49).
@@ -379,127 +610,7 @@ pub async fn serve_photo(
                 .await?
                 .ok_or(AppError::NotFound)?;
         let blob_abs = storage_root.join(&blob_storage_path);
-        let content_type = HeaderValue::from_str(&mime_type)
-            .unwrap_or(HeaderValue::from_static("application/octet-stream"));
-
-        // v2 chunked blobs support seeking + frame-by-frame streaming; v1
-        // monolithic blobs are below the 32 MiB chunk threshold (small).
-        if peek_is_chunked(&blob_abs).await {
-            // photos.size_bytes is 0 for encrypted media, so recover the true
-            // plaintext length from the blob frames (no decryption needed).
-            let path_for_len = blob_abs.clone();
-            let total_size = tokio::task::spawn_blocking(move || {
-                crate::blobs::chunked::plaintext_len_from_file(&path_for_len)
-            })
-            .await
-            .map_err(|e| AppError::Internal(format!("Length probe panicked: {e}")))?
-            .map_err(|e| AppError::Internal(format!("Length probe failed: {e}")))?;
-
-            let etag = format!("\"{etag_id}-enc-{total_size}\"");
-            if let Some(not_modified) = check_etag(&headers, &etag, conf) {
-                return Ok(not_modified);
-            }
-
-            // Range request (video seek / download resume): decrypt only the
-            // overlapping chunk frames → 206 Partial Content.
-            if let Some(range_header) = headers.get("range").and_then(|v| v.to_str().ok()) {
-                if let Some((start, end)) =
-                    crate::http_utils::parse_range_header(range_header, total_size)
-                {
-                    let path2 = blob_abs.clone();
-                    let bytes = tokio::task::spawn_blocking(move || {
-                        crate::blobs::chunked::decrypt_chunked_range_from_file(
-                            &key, &path2, start, end,
-                        )
-                    })
-                    .await
-                    .map_err(|e| AppError::Internal(format!("Range decrypt panicked: {e}")))?
-                    .map_err(|e| AppError::Internal(format!("Range decrypt failed: {e}")))?;
-
-                    return crate::http_utils::partial_content_builder(
-                        content_type,
-                        start,
-                        end,
-                        total_size,
-                    )?
-                    .header(
-                        "ETag",
-                        HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")),
-                    )
-                    .header("Cache-Control", media_cache_control(conf, MEDIA_CACHE_1D))
-                    .body(Body::from(bytes))
-                    .map_err(|e| AppError::Internal(e.to_string()));
-                } else {
-                    return crate::http_utils::range_not_satisfiable(total_size);
-                }
-            }
-
-            // No Range: stream the whole file frame-by-frame → 200 OK.
-            let body = chunked_decrypt_body(key, blob_abs);
-            return Response::builder()
-                .status(StatusCode::OK)
-                .header("Content-Type", content_type)
-                .header("Content-Length", HeaderValue::from(total_size))
-                .header("Accept-Ranges", HeaderValue::from_static("bytes"))
-                .header("Cache-Control", media_cache_control(conf, MEDIA_CACHE_1D))
-                .header(
-                    "ETag",
-                    HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")),
-                )
-                .body(body)
-                .map_err(|e| AppError::Internal(e.to_string()));
-        }
-
-        // v1 monolithic (small): decrypt whole, slice for Range.
-        let enc_data = storage::read_blob(&storage_root, &blob_storage_path).await?;
-        let raw_bytes = tokio::task::spawn_blocking(move || {
-            crate::blobs::chunked::decrypt_photo_blob(&key, &enc_data)
-        })
-        .await
-        .map_err(|e| AppError::Internal(format!("Decrypt panicked: {e}")))?
-        .map_err(|e| AppError::Internal(format!("Decrypt failed: {e}")))?;
-        let total_size = raw_bytes.len() as u64;
-        let etag = format!("\"{etag_id}-enc-{total_size}\"");
-        if let Some(not_modified) = check_etag(&headers, &etag, conf) {
-            return Ok(not_modified);
-        }
-        if let Some(range_header) = headers.get("range").and_then(|v| v.to_str().ok()) {
-            if let Some((start, end)) =
-                crate::http_utils::parse_range_header(range_header, total_size)
-            {
-                let slice = raw_bytes[start as usize..=end as usize].to_vec();
-                return crate::http_utils::partial_content_builder(
-                    content_type,
-                    start,
-                    end,
-                    total_size,
-                )?
-                .header(
-                    "ETag",
-                    HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")),
-                )
-                // This 206 was the **only** exit in this handler that set no
-                // `Cache-Control` at all. It was invisible while the middleware
-                // stamped `no-store` over all of them; the moment media caching
-                // is real, a cacheable 200 beside an uncacheable 206 means
-                // seeking a small encrypted video re-decrypts it every time.
-                .header("Cache-Control", media_cache_control(conf, MEDIA_CACHE_1D))
-                .body(Body::from(slice))
-                .map_err(|e| AppError::Internal(e.to_string()));
-            }
-        }
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header("Content-Type", content_type)
-            .header("Content-Length", HeaderValue::from(total_size))
-            .header("Accept-Ranges", HeaderValue::from_static("bytes"))
-            .header("Cache-Control", media_cache_control(conf, MEDIA_CACHE_1D))
-            .header(
-                "ETag",
-                HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")),
-            )
-            .body(Body::from(raw_bytes))
-            .map_err(|e| AppError::Internal(e.to_string()));
+        return serve_encrypted_blob(&headers, conf, key, blob_abs, &mime_type, &etag_id).await;
     }
 
     // Lock-free read via ArcSwap.

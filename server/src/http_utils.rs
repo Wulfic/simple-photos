@@ -207,6 +207,9 @@ pub fn is_cacheable_media_route(method: &axum::http::Method, path: &str) -> bool
         // `/api/blobs/{id}` and `/api/blobs/{id}/thumb`.
         ["api", "blobs", _id] => true,
         ["api", "blobs", _id, "thumb"] => true,
+        // `/api/blobs/{id}/stream` — decrypted media for <video> (O11). The
+        // handler's own `Cache-Control` still says `no-store` for a secure blob.
+        ["api", "blobs", _id, "stream"] => true,
         _ => false,
     }
 }
@@ -271,6 +274,7 @@ mod cache_policy_tests {
             format!("/api/photos/{id}/motion-video"),
             format!("/api/blobs/{id}"),
             format!("/api/blobs/{id}/thumb"),
+            format!("/api/blobs/{id}/stream"),
         ] {
             assert!(
                 is_cacheable_media_route(&Method::GET, &path),
