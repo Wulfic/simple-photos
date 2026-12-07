@@ -363,9 +363,10 @@ pub fn plaintext_len_from_file(src: &Path) -> Result<u64, String> {
 /// Decrypt only the plaintext byte range `[start, end_inclusive]` of a v2
 /// chunked blob file, reading just the overlapping chunk frames from disk.
 ///
-/// Peak memory is bounded to roughly the requested range plus one chunk, so a
-/// multi-gigabyte video is never loaded or decrypted in full. This is what makes
-/// HTTP Range requests (video seeking, download resume) fast and memory-safe.
+/// Collects [`for_each_plaintext_in_range`] into one buffer, so memory is the
+/// size of the range: right for a bounded slice (thumbnail frame, client Range
+/// of a few MiB), WRONG for an HTTP Range a player leaves open-ended
+/// (`bytes=0-` is the whole file) — the serve layer streams those instead.
 /// **Blocking** — run inside `spawn_blocking`.
 pub fn decrypt_chunked_range_from_file(
     key: &[u8; 32],
@@ -373,8 +374,32 @@ pub fn decrypt_chunked_range_from_file(
     start: u64,
     end_inclusive: u64,
 ) -> Result<Vec<u8>, String> {
+    let want = end_inclusive.saturating_sub(start).saturating_add(1) as usize;
+    let mut out: Vec<u8> = Vec::with_capacity(want.min(CHUNK_SIZE * 2));
+    for_each_plaintext_in_range(key, src, start, end_inclusive, |piece| {
+        out.extend_from_slice(&piece);
+        true
+    })?;
+    Ok(out)
+}
+
+/// Stream-decrypt the plaintext byte range `[start, end_inclusive]` of a v2
+/// chunked blob file, handing `sink` one piece per overlapping frame, in order.
+/// Seeks straight to the first frame; peak memory is one frame whatever the
+/// range. Stops as soon as `sink` returns `false` (the client went away — a
+/// seeking player abandons most ranges it opens), so an abandoned request
+/// decrypts nothing further. Ends early, without error, if the file runs out of
+/// frames before the range does — the caller compares what it received.
+/// **Blocking** — run inside `spawn_blocking`.
+pub fn for_each_plaintext_in_range<F: FnMut(Vec<u8>) -> bool>(
+    key: &[u8; 32],
+    src: &Path,
+    start: u64,
+    end_inclusive: u64,
+    mut sink: F,
+) -> Result<(), String> {
     if end_inclusive < start {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let mut f = std::fs::File::open(src).map_err(|e| format!("open blob: {e}"))?;
     let chunks_start = read_header_chunks_start(&mut f)?;
@@ -385,8 +410,6 @@ pub fn decrypt_chunked_range_from_file(
     f.seek(SeekFrom::Start(frame_disk_off))
         .map_err(|e| format!("seek: {e}"))?;
 
-    let want = (end_inclusive - start + 1) as usize;
-    let mut out: Vec<u8> = Vec::with_capacity(want.min(CHUNK_SIZE * 2));
     let mut frame_idx = first_frame;
     let mut len_buf = [0u8; 4];
 
@@ -407,14 +430,22 @@ pub fn decrypt_chunked_range_from_file(
         if ov_start < ov_end {
             let lo = (ov_start - frame_plain_start) as usize;
             let hi = (ov_end - frame_plain_start) as usize;
-            out.extend_from_slice(&plain[lo..hi]);
+            // A whole frame moves without a copy; only the edges are sliced.
+            let piece = if lo == 0 && hi == plain.len() {
+                plain
+            } else {
+                plain[lo..hi].to_vec()
+            };
+            if !sink(piece) {
+                break;
+            }
         }
         if frame_plain_end > end_inclusive {
             break; // requested range fully covered
         }
         frame_idx += 1;
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Stream-decrypt a v2 chunked blob file, invoking `sink` with each plaintext
@@ -684,6 +715,68 @@ mod tests {
         for p in [&blob, &out] {
             let _ = std::fs::remove_file(p);
         }
+    }
+
+    fn multi_frame_fixture(name: &str) -> ([u8; 32], Vec<u8>, std::path::PathBuf) {
+        let key = [0x5au8; 32]; // codeql[rust/hard-coded-cryptographic-value] -- test fixture
+        let data: Vec<u8> = (0..(CHUNK_SIZE * 3 + 77))
+            .map(|i| (i as u8).wrapping_mul(13).wrapping_add(5))
+            .collect();
+        let src = tmp_path(&format!("{name}.bin"));
+        let dst = tmp_path(&format!("{name}.spb2"));
+        std::fs::write(&src, &data).unwrap();
+        encrypt_file_chunked(&key, &src, &dst, b"{}").unwrap();
+        let _ = std::fs::remove_file(&src);
+        (key, data, dst)
+    }
+
+    #[test]
+    fn range_stream_yields_one_piece_per_frame_and_matches_the_bytes() {
+        let (key, data, blob) = multi_frame_fixture("rs_pieces");
+        // Mid-frame-0 to mid-frame-2: three pieces, sliced at both edges.
+        let (start, end) = (CHUNK_SIZE as u64 - 10, 2 * CHUNK_SIZE as u64 + 9);
+        let mut pieces: Vec<Vec<u8>> = Vec::new();
+        for_each_plaintext_in_range(&key, &blob, start, end, |p| {
+            pieces.push(p);
+            true
+        })
+        .unwrap();
+        assert_eq!(pieces.len(), 3);
+        assert_eq!(pieces[0].len(), 10);
+        assert_eq!(pieces[1].len(), CHUNK_SIZE);
+        assert_eq!(pieces[2].len(), 10);
+        assert_eq!(pieces.concat(), data[start as usize..=end as usize]);
+        let _ = std::fs::remove_file(&blob);
+    }
+
+    #[test]
+    fn range_stream_stops_decrypting_when_the_receiver_goes_away() {
+        // `bytes=0-` on a long video, client reads the first piece then seeks
+        // away: nothing past the first frame may be decrypted. A collect-first
+        // implementation would decrypt every frame before the sink saw one.
+        let (key, data, blob) = multi_frame_fixture("rs_stop");
+        let mut calls = 0;
+        for_each_plaintext_in_range(&key, &blob, 0, data.len() as u64 - 1, |_| {
+            calls += 1;
+            false
+        })
+        .unwrap();
+        assert_eq!(calls, 1);
+        let _ = std::fs::remove_file(&blob);
+    }
+
+    #[test]
+    fn range_stream_open_ended_reaches_the_last_byte() {
+        let (key, data, blob) = multi_frame_fixture("rs_tail");
+        let start = 2 * CHUNK_SIZE as u64 + 3;
+        let mut got = Vec::new();
+        for_each_plaintext_in_range(&key, &blob, start, data.len() as u64 - 1, |p| {
+            got.extend_from_slice(&p);
+            true
+        })
+        .unwrap();
+        assert_eq!(got, data[start as usize..]);
+        let _ = std::fs::remove_file(&blob);
     }
 
     #[test]

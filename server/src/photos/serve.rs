@@ -79,7 +79,63 @@ fn chunked_decrypt_body(key: [u8; 32], path: std::path::PathBuf) -> Body {
             tx.blocking_send(Ok(axum::body::Bytes::from(chunk))).is_ok()
         });
         if let Err(e) = res {
+            tracing::error!(path = %path.display(), error = %e, "decrypt stream failed mid-body");
             let _ = tx.blocking_send(Err(std::io::Error::other(e)));
+        }
+    });
+    Body::from_stream(async_stream::stream! {
+        while let Some(item) = rx.recv().await {
+            yield item;
+        }
+    })
+}
+
+/// Stream the plaintext range `[start, end_inclusive]` of a v2 chunked blob as
+/// a response body, one frame at a time (O11).
+///
+/// A player opens a video with `Range: bytes=0-` — the whole file. Collecting
+/// that range first ([`decrypt_chunked_range_from_file`]) held a 4.6 GB video
+/// in RAM and sent nothing until the last frame was decrypted. Here the first
+/// bytes leave after one frame, memory stays at a few frames, and a client that
+/// seeks away (dropping the body) stops the decrypt.
+///
+/// [`decrypt_chunked_range_from_file`]: crate::blobs::chunked::decrypt_chunked_range_from_file
+fn chunked_decrypt_range_body(
+    key: [u8; 32],
+    path: std::path::PathBuf,
+    start: u64,
+    end_inclusive: u64,
+) -> Body {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(4);
+    tokio::task::spawn_blocking(move || {
+        let _live = crate::diagnostics::inflight::DecryptStreamGauge::enter();
+        let want = end_inclusive - start + 1;
+        let mut sent: u64 = 0;
+        let res = crate::blobs::chunked::for_each_plaintext_in_range(
+            &key,
+            &path,
+            start,
+            end_inclusive,
+            |piece| {
+                sent += piece.len() as u64;
+                tx.blocking_send(Ok(axum::body::Bytes::from(piece))).is_ok()
+            },
+        );
+        match res {
+            Err(e) => {
+                tracing::error!(path = %path.display(), start, end_inclusive, error = %e,
+                    "range decrypt stream failed mid-body");
+                let _ = tx.blocking_send(Err(std::io::Error::other(e)));
+            }
+            // The blob ran out of frames before the range did: the 206 already
+            // promised `want` bytes, so end the body with an error rather than
+            // let the client take a short read as the whole range.
+            Ok(()) if sent < want && !tx.is_closed() => {
+                tracing::error!(path = %path.display(), start, end_inclusive, sent, want,
+                    "blob ended before the requested range");
+                let _ = tx.blocking_send(Err(std::io::Error::other("blob shorter than its range")));
+            }
+            Ok(()) => {}
         }
     });
     Body::from_stream(async_stream::stream! {
@@ -278,20 +334,14 @@ async fn serve_encrypted_blob(
             return Ok(not_modified);
         }
 
-        // Range request (video seek / download resume): decrypt only the
-        // overlapping chunk frames → 206 Partial Content.
+        // Range request (video playback / seek / download resume): stream only
+        // the overlapping chunk frames → 206 Partial Content. Never collected:
+        // a player's first request is `bytes=0-`, i.e. the whole file.
         if let Some(range_header) = headers.get("range").and_then(|v| v.to_str().ok()) {
             if let Some((start, end)) =
                 crate::http_utils::parse_range_header(range_header, total_size)
             {
-                let path2 = blob_abs.clone();
-                let bytes = tokio::task::spawn_blocking(move || {
-                    crate::blobs::chunked::decrypt_chunked_range_from_file(&key, &path2, start, end)
-                })
-                .await
-                .map_err(|e| AppError::Internal(format!("Range decrypt panicked: {e}")))?
-                .map_err(|e| AppError::Internal(format!("Range decrypt failed: {e}")))?;
-
+                let body = chunked_decrypt_range_body(key, blob_abs, start, end);
                 return crate::http_utils::partial_content_builder(
                     content_type,
                     start,
@@ -303,7 +353,7 @@ async fn serve_encrypted_blob(
                     HeaderValue::from_str(&etag).unwrap_or(HeaderValue::from_static("")),
                 )
                 .header("Cache-Control", media_cache_control(conf, MEDIA_CACHE_1D))
-                .body(Body::from(bytes))
+                .body(body)
                 .map_err(|e| AppError::Internal(e.to_string()));
             } else {
                 return crate::http_utils::range_not_satisfiable(total_size);

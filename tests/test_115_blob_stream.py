@@ -90,6 +90,24 @@ class TestStreamServesPlaintext:
         assert whole.status_code == 200
         assert whole.content == media
 
+    def test_open_ended_range_streams_every_frame_to_the_end(self, user_client):
+        # A player's first request is `bytes=0-` (the whole file); the server
+        # streams that 206 frame by frame instead of collecting it in memory.
+        media = generate_random_bytes(2 * CHUNK + 123_456)
+        blob = user_client.upload_blob("video", _v2_blob(media), blob_format=2)["blob_id"]
+        _register_video(user_client, blob)
+
+        r = _stream(user_client, blob, rng="bytes=0-")
+        assert r.status_code == 206, r.text
+        assert r.headers["Content-Range"] == f"bytes 0-{len(media) - 1}/{len(media)}"
+        assert int(r.headers["Content-Length"]) == len(media)
+        assert r.content == media
+
+        start = CHUNK + 7  # mid-frame start, open end: a seek
+        tail = _stream(user_client, blob, rng=f"bytes={start}-")
+        assert tail.status_code == 206, tail.text
+        assert tail.content == media[start:]
+
     def test_v1_blob_is_served_decrypted(self, user_client):
         media = generate_random_bytes(50_000)
         enc = encrypt_blob_payload(media, TEST_ENCRYPTION_KEY, filename="a.mp4", mime_type="video/mp4")
