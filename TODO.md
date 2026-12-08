@@ -109,6 +109,24 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       404 JSON, served APK sha `5f3300a5…` = local build = downloaded, census 0 ERROR / 0 WARN.
 - [ ] **Q2 Android: per-day select is a "Select" label.** Should be a bubble (circle check) on the day header
       that selects every item of that day in one tap.
+      **Cause (session 27):** `GalleryScreen.DayHeader` (the only Android day header) renders a "Select <day>" text chip,
+      and only `if (isSelectionMode)` — so selecting a day needs a long-press first. The state machine is already right
+      (`SelectionState.toggleGroup` enters selection mode, deselects a fully-selected day, exits when empty; tested).
+      **Plan:** UI-only. `DayHeader` drops `isSelectionMode` and always shows a circle on the right (web parity:
+      empty ring / green fill + check when the whole day is selected), `toggleable(role = Checkbox)` with a 40 dp
+      touch target and content description "Select all on <day>" / "Deselect all on <day>" (web's aria-labels).
+      `DayHeader` becomes `internal` so a Robolectric Compose test can drive it: outside selection mode the circle
+      exists, is Off and a tap calls `onSelectDay`; all-selected ⇒ On + "Deselect…". Old chip ⇒ test RED (no node).
+      Not doing: day-header counts, partial-selection state, album/secure screens (no day headers there).
+      Rollback: revert the commit. Ships in the next APK.
+      **Done `ea7a115`** — DayHeaderComposeTest 2 tests, watched RED with the circle hidden outside selection
+      ("could not find any node"); full JVM suite 691/0 failed, lint 0 errors.
+      **Deploy (session 27):** box `8a8fe54` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets`
+      (APK built locally + staged; no server change, no migration). Before: `backup-db.sh` NAME=s27-q2
+      ROLLBACK_TAG=rollback-8a8fe54. **Undo:** `docker tag simple-photos-server:rollback-8a8fe54
+      simple-photos-server:latest` · `git reset --hard 8a8fe54` · `tar -C web -xzf <B>/web-dist.tgz` ·
+      `cp <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
+      restarts 0, served APK sha = local build, census.
 - [ ] **Q3 Justified grid makes portrait photos tiny.** Rows are built, columns aren't — a row with a pano or
       several landscapes shrinks portraits until they're hard to see. Grid needs reworking (both?).
       [justified-grid-pano-lookback 06-19, A3/#51 virtualization, N6 scroller]
