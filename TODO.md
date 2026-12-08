@@ -184,7 +184,42 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     in the grid while the pass runs; the banner shows at most once (or not at all — nothing new to
     encrypt). Box-side proof after that re-login: client_logs "Local DB photo status" + no flicker.
 - [ ] **O5 Videos don't autoplay when swiping in the photo viewer.** Swiping onto a video page
-      should start playback. Confirm which clients.
+      should start playback. Confirm which clients. **Owner 12-03: Android only.**
+  - **Session 21 (12-08) diagnosis, from the code** (O11 telemetry records ready/stall, not
+    play state, so client_logs cannot show it; no device on this PC ⇒ Robolectric is the measurement):
+    - (a) **Secure Gallery viewer:** `SecureVideoPage` builds each page's player with
+      `playWhenReady = false` and nothing ever sets it true ⇒ secure videos never autoplay (open or
+      swipe). Nothing pauses a page swiped away from either (audio runs until the page disposes).
+    - (b) **Main viewer:** `VideoPlayerPage`'s "pause when leaving" effect compares against the
+      `activeVideoUri` *parameter captured at composition* (still the old video). On video→video,
+      if it runs after the new page's load effect, it pauses the video that just started.
+      Effect-order dependent ⇒ "sometimes".
+  - **Plan:** W0 red Robolectric tests that compose the real pages in a `HorizontalPager` with a
+    real ExoPlayer (asserting `playWhenReady` — the app-side state, no decoding needed) for both
+    viewers: swipe video→video both directions, photo→video, video→photo pauses. Then:
+    (b) pause-on-leave checks the player's *actual* current item (`currentMediaItem` URI ==
+    this page's effective URI), so it is order-independent; (a) the active page prepares AND plays,
+    an inactive page pauses. Opening a secure video now plays, like the main viewer.
+    **Not doing:** settledPage-based start (mid-swipe start is existing behaviour), web, telemetry.
+    No destructive steps; deploy = APK only (server unchanged) with the usual APK backup.
+  - **DONE `77b90ac`.** Measured (Robolectric, real pager swiped by touch + real ExoPlayer): main
+    viewer red on "pause a, swipe to b, swipe back" — trace showed `VideoPlayer.kt:252` (b's leave
+    pause) firing after a loaded; plain b→a passed only because effects ran in the other order
+    there. Secure red on all three "should autoplay" cases. Fix: leave-pause checks the player's
+    real `currentMediaItem`; secure pages use `PlayWhileActive` (prepare+play active, pause left).
+    `loadSharedVideo` extracted from the screen so the test drives the real load. Android 660/660,
+    lint 0 errors (none in touched files).
+  - **Deploy O5 (session 21).** Box `f654f63` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe
+    -SkipAssets` (server image rebuilt from unchanged server code; the APK is the change). No
+    migration (50), no data write. **Blast radius:** video play/pause in the Android viewers only.
+    **Backup 12-08 01:45Z** `/root/sp-deploy-backups/s21-o5-20261208-014507/`: keyed DB export
+    (quick_check ok, migr 50, 17,604 / 22,608 / 54,273 = live), APK (`f197c190…`), web-dist.tgz,
+    GIT_HEAD `f654f63`, SHA256SUMS ok; image `rollback-f654f63` (`bab9bfc11c9d`).
+    **Rollback — code:** `docker tag simple-photos-server:rollback-f654f63 simple-photos-server:latest`
+    · `git reset --hard f654f63` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk
+    downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. No data rollback needed.
+    **Verify:** HEAD + clean, health 200, restarts 0, migr 50, counts = backup, served APK sha =
+    local build, ERROR/WARN census.
 - [ ] **O6 Settings: photo-size toggle → dropdown** (Android + web). Options: Small, **Normal
       (default)**, Large, Huge. Built so more options can be added later. Existing saved toggle values
       must map onto the new setting.
