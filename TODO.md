@@ -231,6 +231,32 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O6 Settings: photo-size toggle → dropdown** (Android + web). Options: Small, **Normal
       (default)**, Large, Huge. Built so more options can be added later. Existing saved toggle values
       must map onto the new setting.
+  - **Measured 12-08 (code read):** the setting is client-only (test_17 asserts the server ignores
+    it). Web: zustand store `web/src/store/thumbnailSize.ts`, localStorage `thumbnailSize` =
+    `"normal"|"large"` ⇒ row height 180/280 px (+ Tailwind fallback columns for SharedAlbumDetail).
+    Android: DataStore `thumbnail_size` = `"normal"|"large"` ⇒ `rememberGalleryRowHeight()` 180/240 dp,
+    used by all 9 grids. Both UIs are a Switch. `GalleryViewModel.thumbnailSize` is loaded, never read.
+    Every thumbnail is ≤512 px long edge (server `photos/thumbnail.rs`, web `thumbnailGenerate`,
+    Android `BackupWorker.fitThumbnail`).
+  - **Owner 12-08:** Huge keeps the 512 px thumbnails and may look softer; sharper tiles = a later item.
+  - **Decision:** one ordered size table per client is the single source of truth (id, label,
+    row height); adding a size = one table row. Stored ids stay the same strings under the same
+    keys ⇒ `"normal"`/`"large"` map 1:1 with no migration; anything unknown/missing ⇒ Normal.
+    Row heights — web px: Small 120 · Normal 180 · Large 280 · Huge 400; Android dp: 120 · 180 · 240 ·
+    320 (Normal/Large unchanged on both). UI: web `<Select>` (existing ui/Select); Android a
+    TextButton + DropdownMenu with a check on the active one (the AlbumSortMenu pattern).
+  - **Plan (2 commits):**
+    1. Web: `THUMBNAIL_SIZES` table + `parseThumbnailSize`; store `setThumbnailSize` (drop `toggle`);
+       Settings → Select; SharedAlbumDetail columns from the table.
+    2. Android: `ThumbnailSize` enum (`fromStored`) in ui/components; `rememberGalleryRowHeight` and
+       `SettingsViewModel.setThumbnailSize` use it; `ThumbnailSizeMenu` composable in Settings; drop
+       the dead GalleryViewModel field.
+  - **Tests:** web — stored `"large"`/`"normal"` read back as themselves, junk/missing ⇒ normal,
+    `"huge"` ⇒ 400; Settings select lists 4 options and choosing Huge persists `huge` (RED on HEAD).
+    Android — `fromStored` mapping incl. legacy + junk, heights strictly ascending; Robolectric
+    compose test: menu shows 4 sizes, picking Huge reports HUGE (RED on HEAD).
+  - **NOT doing:** bigger thumbnails/renditions; syncing the setting via the server; per-screen sizes.
+  - **Deploy:** web + APK (no server change, no migration). Same §1 O5 procedure; rollback = previous image.
 - [x] **O7 Adding ~900 items to an album → temporary 401 in the Secure Gallery** until the owner
       backed out and came back in. Large-batch add; likely secure-token expiry/refresh during a long
       operation. Find the exact failing request.
