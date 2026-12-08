@@ -3,7 +3,9 @@
  * views are thin configs over the shared SmartClusterList / SmartAlbumDetail
  * modules (the detail view enables rename).
  */
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { useClusterMerge } from "./useClusterMerge";
 import { api } from "../../api/client";
 import { aiApi, type FaceCluster } from "../../api/ai";
 import { useAppNavigate } from "../../hooks/useAppNavigate";
@@ -28,6 +30,24 @@ export function PeopleView() {
   const detectionId = Number(searchParams.get("detection"));
   const assignDetection = assigning && Number.isFinite(detectionId) ? detectionId : null;
 
+  // O2: Select → Merge, and the "Same person?" queue size for the banner.
+  const [reloadKey, setReloadKey] = useState(0);
+  const merge = useClusterMerge({ kind: "face", onChanged: () => setReloadKey((k) => k + 1) });
+  const [suggestions, setSuggestions] = useState(0);
+  useEffect(() => {
+    if (assignDetection != null) return;
+    let cancelled = false;
+    api.ai
+      .listFaceSuggestions()
+      .then((s) => {
+        if (!cancelled) setSuggestions(s.length);
+      })
+      .catch((e) => console.warn("People suggestions unavailable", e));
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey, assignDetection]);
+
   const handlePick = async (cluster: FaceCluster) => {
     if (assignDetection == null) return;
     try {
@@ -42,6 +62,7 @@ export function PeopleView() {
 
   return (
     <SmartClusterList
+      overlay={merge.dialog}
       title={assignDetection != null ? "Assign to person" : "People"}
       emptyTitle="No faces detected yet"
       emptyHint="Enable AI processing in Settings to detect faces"
@@ -49,11 +70,25 @@ export function PeopleView() {
       placeholder={PersonIcon}
       load={() => api.ai.listFaceClusters()}
       onCardClick={assignDetection != null ? handlePick : undefined}
+      selection={{ nounMany: "people", onMerge: merge.start }}
+      reloadKey={reloadKey}
       notice={
         assignDetection != null ? (
           <div className="mb-4 rounded-lg border border-accent-500/30 bg-accent-500/10 px-4 py-3 text-sm text-fg">
             Choose the correct person for this face.
           </div>
+        ) : suggestions > 0 ? (
+          <button
+            onClick={() => navigate("/albums/smart-people/suggestions")}
+            className="mb-4 w-full flex items-center justify-between gap-3 rounded-lg border border-accent-500/30 bg-accent-500/10 px-4 py-3 text-sm text-fg hover:bg-accent-500/20 transition-colors"
+            data-testid="people-suggestions-banner"
+          >
+            <span>
+              {suggestions} possible {suggestions === 1 ? "match" : "matches"} — the same person
+              may be listed more than once.
+            </span>
+            <span className="font-semibold text-accent-500 shrink-0">Review</span>
+          </button>
         ) : undefined
       }
       toCard={(cluster) => ({

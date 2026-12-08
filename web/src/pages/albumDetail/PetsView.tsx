@@ -3,7 +3,8 @@
  * views are thin configs over the shared SmartClusterList / SmartAlbumDetail
  * modules (the detail view enables rename).
  */
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import { useClusterMerge } from "./useClusterMerge";
 import { api } from "../../api/client";
 import { useAuthStore } from "../../store/auth";
 import SmartClusterList from "./SmartClusterList";
@@ -19,8 +20,14 @@ const PetIcon = (
 
 export function PetsView() {
   const { accessToken } = useAuthStore();
+  // O2: Select → Merge (pet suggestions wait for O3's embedding).
+  const [reloadKey, setReloadKey] = useState(0);
+  const merge = useClusterMerge({ kind: "pet", onChanged: () => setReloadKey((k) => k + 1) });
   return (
     <SmartClusterList
+      overlay={merge.dialog}
+      selection={{ nounMany: "pets", onMerge: merge.start }}
+      reloadKey={reloadKey}
       title="Pets"
       emptyTitle="No pets detected yet"
       emptyHint="Enable AI processing in Settings to detect pets in your photos"

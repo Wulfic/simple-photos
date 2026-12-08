@@ -13,6 +13,7 @@ import SmartAlbumView from "./albumDetail/SmartAlbumView";
 import { isSmartAlbum } from "../gallery/smartAlbums";
 import RegularAlbumView from "./albumDetail/RegularAlbumView";
 import { PeopleView, PersonDetailView } from "./albumDetail/PeopleView";
+import { PeopleSuggestionsView } from "./albumDetail/PeopleSuggestionsView";
 import { PetsView, PetDetailView } from "./albumDetail/PetsView";
 import { MemoriesView, MemoryDetailView } from "./albumDetail/MemoriesView";
 import { TripsView, TripDetailView } from "./albumDetail/TripsView";
@@ -22,6 +23,7 @@ export default function AlbumDetail() {
 
   // ── Special smart album views ───────────────────────────────────────────
   if (albumId === "smart-people") {
+    if (subId === "suggestions") return <PeopleSuggestionsView />;
     if (subId) return <PersonDetailView clusterId={Number(subId)} />;
     return <PeopleView />;
   }

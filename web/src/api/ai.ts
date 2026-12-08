@@ -102,6 +102,31 @@ export interface PetDetectionRecord {
   created_at: string;
 }
 
+/** Result of a people/pets merge (server `ai::merge::MergeOutcome`). */
+export interface MergeResult {
+  merged_into: number;
+  photo_count: number;
+  merge_id: string;
+  label: string | null;
+  faces_moved: number;
+}
+
+export interface MergeUndoResult {
+  merge_id: string;
+  restored_clusters: number;
+  restored_faces: number;
+  /** Faces moved elsewhere after the merge — left where they are. */
+  skipped_faces: number;
+  target_label_restored: boolean;
+}
+
+/** One "Same person?" pair: `target` remains if the user says yes. */
+export interface FaceSuggestion {
+  target: FaceCluster;
+  other: FaceCluster;
+  similarity: number;
+}
+
 export const aiApi = {
   /** Get AI processing status and capabilities */
   getStatus: () => request<AiStatus>("/ai/status"),
@@ -134,11 +159,30 @@ export const aiApi = {
       body: JSON.stringify({ name }),
     }),
 
-  /** Merge multiple face clusters into one */
-  mergeFaceClusters: (clusterIds: number[]) =>
-    request<{ merged_into: number; photo_count: number }>("/ai/faces/merge", {
+  /** Merge people into `clusterIds[0]` (O2). `label` only when the user picked
+   *  between two names — otherwise the server keeps the target's name, else the
+   *  first named source's. Returns the `merge_id` that undoes it. */
+  mergeFaceClusters: (clusterIds: number[], label?: string) =>
+    request<MergeResult>("/ai/faces/merge", {
       method: "POST",
-      body: JSON.stringify({ cluster_ids: clusterIds }),
+      body: JSON.stringify({ cluster_ids: clusterIds, label }),
+    }),
+
+  /** Undo one people merge. */
+  undoFaceMerge: (mergeId: string) =>
+    request<MergeUndoResult>("/ai/faces/merge/undo", {
+      method: "POST",
+      body: JSON.stringify({ merge_id: mergeId }),
+    }),
+
+  /** "Same person?" pairs, best first. */
+  listFaceSuggestions: () => request<FaceSuggestion[]>("/ai/faces/suggestions"),
+
+  /** "Not the same" — the pair is never suggested again. */
+  dismissFaceSuggestion: (a: number, b: number) =>
+    request<void>("/ai/faces/suggestions/dismiss", {
+      method: "POST",
+      body: JSON.stringify({ a, b }),
     }),
 
   /** Split face detections into a new cluster */
@@ -188,10 +232,17 @@ export const aiApi = {
       body: JSON.stringify({ name }),
     }),
 
-  /** Merge multiple pet clusters into one */
-  mergePetClusters: (clusterIds: number[]) =>
-    request<{ merged_into: number; photo_count: number }>("/ai/pets/merge", {
+  /** Merge pets into `clusterIds[0]` (O2; same contract as people). */
+  mergePetClusters: (clusterIds: number[], label?: string) =>
+    request<MergeResult>("/ai/pets/merge", {
       method: "POST",
-      body: JSON.stringify({ cluster_ids: clusterIds }),
+      body: JSON.stringify({ cluster_ids: clusterIds, label }),
+    }),
+
+  /** Undo one pet merge. */
+  undoPetMerge: (mergeId: string) =>
+    request<MergeUndoResult>("/ai/pets/merge/undo", {
+      method: "POST",
+      body: JSON.stringify({ merge_id: mergeId }),
     }),
 };
