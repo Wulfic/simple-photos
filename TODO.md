@@ -10,8 +10,8 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 00:18Z):** CT132 runs `9e1fd07` (migr 50; O9). Rollback image
-`rollback-43f23f0`, backup `/root/sp-deploy-backups/s19-o9-20261208-001352/` — procedure in §1 O9.
+**Box state (2026-12-08 01:30Z):** CT132 runs `f654f63` (migr 50; O8). Rollback image
+`rollback-9e1fd07`, backup `/root/sp-deploy-backups/s20-o8-20261208-012731/` — procedure in §1 O8.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
 ---
@@ -253,7 +253,7 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     keep loading, no 401. Leave it > 1 h in the background ⇒ it asks to unlock again ("session
     expired"). Browser: same on the Secure Gallery page. **Box proof after that:** no
     `[DIAG:SECURE_TOKEN]` WARN while in use, and no `token_refresh` burst in `audit_log`.
-- [ ] **O8 Scroll position lost after adding items to an album** (and similar actions). The grid
+- [x] **O8 Scroll position lost after adding items to an album** (and similar actions). The grid
       should return to where the user was, not the top — users have to scroll through thousands of
       items to get back.
   - **Owner answers (12-08, session 20):** seen in the **main Photos grid** (select → Album), an
@@ -318,6 +318,18 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. No data rollback needed.
     **Verify:** HEAD + clean, image ≈ now, health 200, restarts 0, migr 50, counts = backup, served web
     bundle carries the O8 hook, served APK sha = local, ERROR/WARN census.
+  - **Backup 12-08 01:27Z** `/root/sp-deploy-backups/s20-o8-20261208-012731/`: keyed DB export
+    (quick_check ok, migr 50, 17,604 / 22,608 / 54,273 = live), APK, web-dist.tgz, GIT_HEAD `9e1fd07`,
+    SHA256SUMS ok; image `rollback-9e1fd07` (`dea7908a1552`).
+  - **DEPLOYED 2026-12-08 01:30Z** box `f654f63` via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets`.
+    Verified: HEAD clean = origin/dev, image `bab9bfc11c9d` started 01:30:07Z, restarts 0, health 200,
+    `/api/photos` unauth 401, served bundle carries the O8 hook, migr 50, counts = backup, served APK
+    `f197c190…` = local build, census since boot (ANSI stripped) **0 ERROR / 0 WARN** (2,361 lines).
+  - **Owed (owner):** install the APK. On the phone (not testable here — no emulator): scroll far down
+    the main grid → select → Album → add: stays put; delete: stays put; open a photo, back: same place.
+    Album: + picker, scroll far, add ⇒ album where it was; + again ⇒ picker where it was. Secure
+    Gallery: open a photo, back; Import / Add photos picker reopen at the same place. Browser: same
+    flows (already checked by the harness on a scratch server, not on the live library).
   - **NOT doing:** Search/Trash/People grids (not reported; they get the stable row keys for
     free); "scroll to the last photo viewed" after swiping in the viewer (owner asked for "where I
     was"); any server change.
