@@ -10,7 +10,7 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 21:57Z):** CT132 runs `8a8fe54` (migr 52; Q1 APK). Rollback image `rollback-b460592`, backup `s26-q1-20261208-215543`; before that `rollback-cb95f67` / `s25-404-20261208-174737`. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
+**Box state (2026-12-08 22:33Z):** CT132 runs `894f96a` (migr 52; Q2 APK). Rollback image `rollback-8a8fe54`, backup `s27-q2-20261208-223124`; before that `rollback-b460592` / `s26-q1-20261208-215543`. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
 `s25-o3apply-20261208-172354`). Rollback image `rollback-71b45aa` / `rollback-6d547a4` (pre-O3) — procedure in TODO-completed §4j O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
@@ -107,7 +107,7 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       **DEPLOYED 2026-12-08 21:57Z** box `8a8fe54` (backup `s26-q1-20261208-215543`, image `rollback-b460592` =
       `25e7bf927660`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
       404 JSON, served APK sha `5f3300a5…` = local build = downloaded, census 0 ERROR / 0 WARN.
-- [ ] **Q2 Android: per-day select is a "Select" label.** Should be a bubble (circle check) on the day header
+- [x] **Q2 Android: per-day select is a "Select" label.** Should be a bubble (circle check) on the day header
       that selects every item of that day in one tap.
       **Cause (session 27):** `GalleryScreen.DayHeader` (the only Android day header) renders a "Select <day>" text chip,
       and only `if (isSelectionMode)` — so selecting a day needs a long-press first. The state machine is already right
@@ -127,6 +127,9 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       simple-photos-server:latest` · `git reset --hard 8a8fe54` · `tar -C web -xzf <B>/web-dist.tgz` ·
       `cp <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
       restarts 0, served APK sha = local build, census.
+      **DEPLOYED 2026-12-08 22:33Z** box `894f96a` (backup `s27-q2-20261208-223124`, image `rollback-8a8fe54` =
+      `1e1932a5625c`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404 JSON, served APK sha `4e86d827…` = local build = downloaded, census 0 ERROR / 0 WARN.
 - [ ] **Q3 Justified grid makes portrait photos tiny.** Rows are built, columns aren't — a row with a pano or
       several landscapes shrinks portraits until they're hard to see. Grid needs reworking (both?).
       [justified-grid-pano-lookback 06-19, A3/#51 virtualization, N6 scroller]
@@ -145,11 +148,13 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `5f3300a5…` from the Q1 deploy, box `8a8fe54` — supersedes the O3 APK):**
+**Q items (APK `4e86d827…` from the Q2 deploy, box `894f96a` — supersedes the Q1 / O3 APKs):**
 - Q1 open a secure album → phone Back = Secure Gallery list (still unlocked); in the viewer Back = the album; in
   Edit Back = leave edit; picker / selection close first.
+- Q2 gallery day headers show a circle while just browsing; one tap selects the whole day (enters selection),
+  circle fills green; tap again clears the day. Check it looks right in light + dark.
 
-**O items (install the Q1 APK above, then):**
+**O items (install the Q2 APK above, then):**
 - O2/O3 People + Pets: answer some "Same person?" / "Same pet?" pairs (Pets: dog #76 vs Henry first), try
   Select → Merge → Undo on both clients, name the big unnamed cat. Android pet review not device-checked.
 - O4 covers: People/Pets pages, Albums-page rows, web face chip — faces not stretched, crop on the face.
