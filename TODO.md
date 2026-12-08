@@ -256,7 +256,21 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     Android — `fromStored` mapping incl. legacy + junk, heights strictly ascending; Robolectric
     compose test: menu shows 4 sizes, picking Huge reports HUGE (RED on HEAD).
   - **NOT doing:** bigger thumbnails/renditions; syncing the setting via the server; per-screen sizes.
-  - **Deploy:** web + APK (no server change, no migration). Same §1 O5 procedure; rollback = previous image.
+  - **DONE** web `44568fd` (vitest 560/560, tsc 0, vite build ok, new grid classes in the CSS);
+    Android `6c81ca7` (666/666, lint 0 errors). The menu compose test failed once on a duplicate node
+    (button + item both say "Large") — a test bug, fixed before commit. The JVM signature clashed
+    with the property setter ⇒ VM method is `chooseThumbnailSize`.
+  - **Deploy O6 (session 22).** Box `3e5c7f8` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe
+    -SkipAssets` (pushes dev; server image rebuilt from unchanged server code; web bundle + APK are
+    the change). No migration (50), no data write. **Blast radius:** grid row height + the Settings
+    size control, both clients; the stored value is read with a Normal fallback, so a bad deploy
+    can't lose a saved choice. **Backup 12-08 06:37Z** `/root/sp-deploy-backups/s22-o6-20261208-063723/` (keyed DB export, quick_check ok, migr 50, 17,605 / 22,608 / 54,275 = live,
+    APK, web-dist.tgz, GIT_HEAD, SHA256SUMS) + image `rollback-3e5c7f8`.
+    **Rollback — code:** `docker tag simple-photos-server:rollback-3e5c7f8 simple-photos-server:latest`
+    · `git reset --hard 3e5c7f8` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk
+    downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. No data rollback needed.
+    **Verify:** HEAD + clean, health 200, restarts 0, migr 50, counts = backup, O6 string in the
+    served bundle, served APK sha = local build, ERROR/WARN census.
 - [x] **O7 Adding ~900 items to an album → temporary 401 in the Secure Gallery** until the owner
       backed out and came back in. Large-batch add; likely secure-token expiry/refresh during a long
       operation. Find the exact failing request.
