@@ -79,10 +79,31 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
 Recorded as reported; each needs a measurement before a plan (same rule as §1). **Owner answers 12-08:** Q3 = keep the justified
 layout but enforce a minimum tile size (a portrait moves to the next row instead of shrinking), **both clients**;
 Q6 = BOTH directions (normal photos marked pano AND real panos missed); Q7 + Q9 = **phone and browser**;
-Q4 ⋮ menu = Slideshow, Rename, Set cover, Delete. Client named where the owner
+Q4 ⋮ menu = Slideshow, Rename, Set cover, Delete. **Session 26 answers:** Q11 = screen off / lock only (app switch keeps
+the O7 > 1 h rule); Q8 = phone AND browser; Q4 = both clients, Slideshow on every album (smart too), Rename/Set cover/
+Delete only on user albums; Q6 = measure from the DB, show the owner examples before changing. Found: Q2 = Android
+only (web already has the day circle); Q5 = Android only (item is disabled but labelled "(limit reached)"). Client named where the owner
 named it; "both?" = check web too. Prior notes to read first are in brackets.
 - [ ] **Q1 Android: Back inside a secure album leaves the Secure Gallery.** Phone Back from a secure album goes
       to the normal gallery; it should return to the Secure Gallery screen. [L3 Secure screen, nav back stack]
+      **Cause (session 26):** an open secure album, its pickers, its selection and the secure viewer are all
+      in-screen STATE of the one `secure_gallery` route, and nothing in `securegallery/` registers a `BackHandler`
+      — so system Back pops the whole route (from the viewer too, and mid-edit). The top-bar arrows were fine.
+      **Plan:** pure `SecureBack.detailBackStep(...)` decides the order — picker's open album → close picker
+      (add / add-from-library) → exit selection → close the album; `GalleryDetailView` runs it from a
+      `BackHandler` (disabled while the viewer is up); `SecurePhotoViewer` gets its own: edit mode → leave edit,
+      else close the viewer. Gallery list + password gate keep the normal pop (leaving Secure is right there).
+      Tests: JVM unit test of the order; source-wiring test that both screens route Back through it (Compose
+      with the Hilt VM can't run on the JVM — same pattern as SecureEditWiringTest). Android-only, no server.
+      Rollback: revert the commit. Ships in the next APK.
+      **Done `58623d9`** — 6 tests (4 order + 2 wiring, wiring watched RED: "must register a BackHandler");
+      full JVM suite 689/0 failed, lint 0 errors.
+      **Deploy (session 26):** box `b460592` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets`
+      (APK built locally + staged; server/web rebuilt from git, no server change, no migration). Before:
+      `backup-db.sh` NAME=s26-q1 ROLLBACK_TAG=rollback-b460592. **Undo:** `docker tag
+      simple-photos-server:rollback-b460592 simple-photos-server:latest` · `git reset --hard b460592` ·
+      `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker compose up -d
+      --force-recreate`. Verify: HEAD, `/health`, restarts 0, served APK sha = local build, census.
 - [ ] **Q2 Android: per-day select is a "Select" label.** Should be a bubble (circle check) on the day header
       that selects every item of that day in one tap.
 - [ ] **Q3 Justified grid makes portrait photos tiny.** Rows are built, columns aren't — a row with a pano or
