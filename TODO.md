@@ -10,8 +10,8 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 17:19Z):** CT132 runs `cb95f67` (migr 52; O3, pets NOT yet rebuilt). Rollback image
-`rollback-71b45aa` (fix) / `rollback-6d547a4` (pre-O3), backups `s24b-o3fix-20261208-171533` / `s24-o3-20261208-154834` — procedure in §1 O3.
+**Box state (2026-12-08 17:24Z):** CT132 runs `cb95f67` (migr 52). **O3 pets REBUILT** (batch `10d5ab30…`, undo in §1 O3; backup
+`s25-o3apply-20261208-172354`). Rollback image `rollback-71b45aa` / `rollback-6d547a4` (pre-O3) — procedure in §1 O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
 ---
@@ -166,7 +166,7 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
   - **Owed (owner):** install the APK. People → "47 possible matches · Review": answer some pairs
     (Same person / Not the same); try Select → Merge → Undo on both clients; Pets → Select → Merge.
     Your answers are the precision measure — `cluster_merges` / `cluster_pair_verdicts` count them.
-- [ ] **O3 Pet detection is poor.** Quantify misses / false positives before changing anything.
+- [x] **O3 Pet detection is poor.** Quantify misses / false positives before changing anything.
       Owner 12-03: still poor on the updated APK.
   - **Measured 12-08 (live snapshot, read-only):** **113 pet rows in 13,374 photos** (65 dog, 46 cat,
     2 bird; 105 photo / 5 video / 3 GIF); **113/113 boxes are the full frame**; embeddings 4000 B =
@@ -287,9 +287,29 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     {"threshold":0.70}` → read `changed` → `{"threshold":0.70,"dry_run":false,"expect_changed":<changed>}`.
     Undo: `POST /api/ai/pets/rebuild/undo {"batch_id":…,"dry_run":false}` (refused while a later pet merge
     is live). Then check the Pets list + "Same pet?" queue size (only computed once switched).
-  - **Owed (owner):** OK the 0.70 rebuild (or pick 0.65 for fewer, bigger groups); name the big unnamed
-    cat; list your pets (the 12-08 answer had no list); install the APK (Android pet review not
-    device-checked).
+  - **Owner OK 12-08 (session 25): apply at 0.70.** Owner will name the groups in the app (no pet list).
+    **Apply plan (five gates):** (1) target = the pets owner's library only (endpoint scopes to the caller);
+    box HEAD must be `cb95f67`. (2) fresh keyed DB export `/root/sp-deploy-backups/s25-o3apply-<ts>/`
+    (quick_check + counts = live) BEFORE apply. (3) dry run at 0.70 → `changed`, `backfill_left=0`, names
+    lost = []. (4) apply `{threshold:0.70, dry_run:false, expect_changed:<changed>}` — the stale-count guard
+    refuses if anything moved. (5) **Undo:** `POST /api/ai/pets/rebuild/undo {"batch_id":"<id>","dry_run":false}`
+    (record the id here); floor = the s25 backup. Verify: `/ai/pets` list size + Henry/lilly counts match the
+    dry run, `/ai/pets/suggestions` count, 0 ERROR/WARN.
+  - **APPLIED 2026-12-08 17:24Z** — backup `/root/sp-deploy-backups/s25-o3apply-20261208-172354/` (quick_check
+    ok, migr 52, 17,615 / 22,730 / 54,295 = live, box HEAD `cb95f67`); dry run = plan (changed 1,008, no names
+    lost, backfill_left 0); applied with `expect_changed=1008` → **batch `10d5ab30-81a4-4b42-9745-bf6b861a1c04`**
+    (cleared 113, placed 895, removed 12). **Undo:** `POST /api/ai/pets/rebuild/undo
+    {"batch_id":"10d5ab30-81a4-4b42-9745-bf6b861a1c04","dry_run":false}` (refused once a later pet merge is live —
+    undo those merges first). Verified: `/ai/pets` lists **63** (plan 65: 2 groups are Secure-only and hidden,
+    the People rule) — big cat 148, Henry 138, lilly 54, cat 41, cat 29 …; 0 ERROR/WARN.
+  - **"Same pet?" queue after apply:** capped at 200 (cut at 0.609; floors 0.45 / 0.55 ⇒ the full queue is
+    larger). 54 listed↔listed (0.60–0.75), 146 listed↔fragment (one-photo fragments mostly 0.60–0.70); dog #76
+    (24 photos) has 31 pairs, Henry 29 ⇒ likely Henry splits. **Decision: floors stay** — the queue is
+    best-first, every merge drops its stale pairs on both clients (`withoutClusters`), and "Not the same"
+    is remembered; tighten only if the owner finds the tail noisy (fragment pairs at 0.60–0.65 are near the
+    different-animal median 0.64).
+  - **Owed (owner):** review "Same pet?" from the top (dog #76 vs Henry first); name the big unnamed cat and
+    other groups in the app; install the APK (Android pet review not device-checked).
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).
