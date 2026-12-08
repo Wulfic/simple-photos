@@ -862,14 +862,40 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **F15** `backup_list_blobs` hides secure blobs from the primary's delta ⇒ re-sent every sync
       (pre-existing for clones).
 - [ ] **A1/#42** badge counts — a client-side look, not a box query.
-- [ ] **Box re-check (from §4i e):** the 2 undecodable videos reach attempt 3, log one "retiring
-      video rendition" WARN each, then go silent.
+- [x] **Box re-check (from §4i e):** the 2 undecodable videos reach attempt 3, log one "retiring
+      video rendition" WARN each, then go silent. **Checked 12-08 (live DB copy):** all 26 failing rungs are at
+      attempt 3, incl. `b0fcab30…`/`b9f4bd9f…` ("no decodable video stream", retired 12-03 10:22); no attempt
+      since, across several boots.
 - [ ] **N3g purge — owner's call:** 15 GIF-thumb regen runs (1,015 blobs / 4.46 GB) sit in
       `.quarantine/`. After the owner looks at secure GIF tiles on both clients: purge one run at a
       time, endpoint dry run first, `confirm_count` = rows. Undo per run until then. Run ids:
       `SELECT DISTINCT run_id FROM gif_thumb_regens`.
 - Watch only: one v1 monolithic-blob `OutOfMemoryError` (12-01) in `downloadAndDecryptBlobToFile`;
   not repeated.
+
+## 2b. Owner report (2026-12-08, session 25) — work AFTER §2
+Recorded as reported; each needs a measurement before a plan (same rule as §1). Client named where the owner
+named it; "both?" = check web too. Prior notes to read first are in brackets.
+- [ ] **Q1 Android: Back inside a secure album leaves the Secure Gallery.** Phone Back from a secure album goes
+      to the normal gallery; it should return to the Secure Gallery screen. [L3 Secure screen, nav back stack]
+- [ ] **Q2 Android: per-day select is a "Select" label.** Should be a bubble (circle check) on the day header
+      that selects every item of that day in one tap.
+- [ ] **Q3 Justified grid makes portrait photos tiny.** Rows are built, columns aren't — a row with a pano or
+      several landscapes shrinks portraits until they're hard to see. Grid needs reworking (both?).
+      [justified-grid-pano-lookback 06-19, A3/#51 virtualization, N6 scroller]
+- [ ] **Q4 Album ⋮ menu everywhere, with Slideshow.** Every opened album gets a top-right 3-dot menu with options
+      such as Delete; **Slideshow is the big missing one** (both?). [burst-secure-search-slideshow 06-22]
+- [ ] **Q5 Multi-window: grey out "New window" at the limit** instead of saying "limit reached". [#21 todo2]
+- [ ] **Q6 Panoramic photos still misdetected** (both directions? measure). [item07 pano false positives 07-01]
+- [ ] **Q7 Viewer zoom-out drifts off screen forever.** Zooming out should stay snapped to the photo (min scale
+      = fit, re-centre on release) (both?).
+- [ ] **Q8 Secure Gallery: a "Recently added" section** like the main library.
+- [ ] **Q9 Smart albums (People, Memories, Trips): swiping in the viewer doesn't show the album's items.** Opening
+      a photo then scrolling walks something else instead of that album's list. [E3/E3a viewer resolver]
+- [ ] **Q10 Android: screen off ⇒ playing video must pause** (it keeps playing). [O5 autoplay]
+- [ ] **Q11 Android: unlocking the phone while in the Secure Gallery doesn't re-verify.** Expected: on screen
+      off/lock, leave the secure section for the regular gallery; on return show the unlock option to re-open
+      it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
 **Phone (S21+) — APK from `2ac4d8d` installed (owner, 12-03):**
