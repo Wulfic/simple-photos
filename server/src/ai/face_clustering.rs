@@ -1,7 +1,7 @@
 //! Face → person clustering (N8, TODO §4g).
 //!
-//! Replaces the face use of [`crate::ai::clustering::cluster_faces`] (pets keep
-//! it). Parameters were chosen offline against the 11,610 live ArcFace
+//! Replaced the single-link `clustering::cluster_faces` for faces; pets use
+//! this algorithm too since O3 (`pet_pipeline`). Parameters were chosen offline against the 11,610 live ArcFace
 //! embeddings (TODO §4g N8a table): biggest person 1,554 faces at 48% impurity
 //! → 445 at 0%, conflicts 348 → 65, at −7% coverage.
 //!

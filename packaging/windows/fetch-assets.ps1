@@ -231,6 +231,13 @@ Get-File "https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB/
          (Join-Path $models 'ultraface-RFB-320.onnx')
 Get-File "https://github.com/onnx/models/raw/refs/heads/main/validated/vision/classification/mobilenet/model/mobilenetv2-12.onnx" `
          (Join-Path $models 'mobilenetv2-12.onnx')
+# Pets (O3): YOLOX-s dog/cat detector + DINOv2-small per-animal embedding
+# (both Apache-2.0). The server checks their sha256 on load and refuses a
+# mismatch, so a corrupt download only turns pet detection off.
+Get-File "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx" `
+         (Join-Path $models 'yolox_s.onnx')
+Get-File "https://huggingface.co/onnx-community/dinov2-small/resolve/main/onnx/model.onnx" `
+         (Join-Path $models 'dinov2_small.onnx')
 
 # GeoNames cities500 zip
 $geo = Join-Path $DataDir 'cities500.txt'

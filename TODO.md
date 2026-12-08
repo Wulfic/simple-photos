@@ -168,6 +168,67 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     Your answers are the precision measure — `cluster_merges` / `cluster_pair_verdicts` count them.
 - [ ] **O3 Pet detection is poor.** Quantify misses / false positives before changing anything.
       Owner 12-03: still poor on the updated APK.
+  - **Measured 12-08 (live snapshot, read-only):** **113 pet rows in 13,374 photos** (65 dog, 46 cat,
+    2 bird; 105 photo / 5 video / 3 GIF); **113/113 boxes are the full frame**; embeddings 4000 B =
+    the 1000 MobileNetV2 logits. 18 pet clusters, 2 named (Henry dog 55, lilly cat 42), 16 unnamed
+    (12, 6, 4, 3, 3, then 1-photo). No merges / verdicts yet. Box: 4 CPU, 6 GB, no GPU; models are a
+    read-only mount of host `/opt/simple-photos/server/models`.
+  - **Root causes (code):** (1) **misses** — there is no detector: `object::classify_mobilenet`
+    squashes the WHOLE photo to 224², keeps top-5 softmax ≥ 0.5 and reports a full-frame box ⇒ a pet
+    only counts when it fills the frame. (2) **split / merged** — the "pet embedding" is the full-frame
+    logit vector (crop to a full-frame box = no crop) ⇒ it encodes scene + breed, not the animal
+    (dog vs cat 0.56). (3) **merged** — `run_pet_clustering` re-clusters from scratch every pass
+    (single-link union-find) and maps each new group to the first old cluster any member had ⇒ two
+    groups sharing an old member collapse into one. (4) two dogs in one photo = ONE row (species dedupe).
+  - **Owner 12-08:** Pets = **dogs and cats only** (other animals keep their search tags);
+    **rebuild from scratch, carry names** (Henry/lilly go to the new group holding most of their old
+    photos; plan shown to the owner BEFORE apply; undoable); owner has more pets than Henry/lilly
+    (list not received yet — ask in the report).
+  - **Spike 12-08 (scratchpad, public images):** YOLOX-s finds the dogs/cat at 0.90–0.94 with tight
+    boxes (BGR, raw 0–255, top-left letterbox pad 114, grid decode strides 8/16/32). DINOv2-small CLS
+    (384-d) on the crop: same animal flipped / rotated / cropped **0.78–0.95**, two different dogs
+    **0.27–0.38**, dog vs cat **≈ −0.1**.
+  - **Plan (7 commits):**
+    1. Server `ai/animal/`: `detect.rs` YOLOX-s (Apache-2.0, `yolox_s.onnx` 35.9 MB sha `c5c2d13e…`)
+       → cat/dog boxes, score = obj × cls ≥ 0.45, class-agnostic NMS 0.45, ≤ 10 per photo;
+       `embed.rs` DINOv2-small (Apache-2.0, `dinov2_small.onnx` 88.5 MB sha `f22797ea…`) CLS of the
+       box + 10 % pad, letterboxed square 224, L2. Models fetched by sha-verified download when absent
+       (read-only dir ⇒ WARN + pets off — never fall back to logits). The MobileNet logits path goes.
+    2. Server migration 052: `pet_detections.model` (`'mnv2'` default; new rows `'yolox-dinov2s'`),
+       `pet_scans` (photo, model, found; CASCADE) = backfill progress, rebuild log tables. Pipeline:
+       one row PER BOX. Backfill pass when the main queue is empty: every AI-processed photo without a
+       `pet_scans` row (videos/oversized via the poster thumbnail). New rows wait unclustered until the
+       user's library is switched (`user_settings.pet_model`), so the old list is untouched until apply.
+       Clustering pass for switched users = `face_clustering::cluster_people` with pet params and
+       ANCHORS (incremental: existing pets never move, names/merges survive) — the remap is deleted.
+    3. Server `POST /ai/pets/rebuild` (admin, caller's library) like `recluster.rs`: dry run default →
+       groups, sizes, names carried / lost, `changed`; apply needs `expect_changed`, one tx: log old
+       clusters + old memberships, adopt ids greedily (named first, most shared photos), assign new
+       rows, retag `pet:` tags, switch `pet_model`. `…/rebuild/undo {batch_id}`; 409 once a pet merge
+       happened after it. `threshold` param (0.30–0.95) so the dry run can be swept on live data.
+    4. Server `GET /ai/pets/suggestions` + `POST …/dismiss` via `suggestions::candidate_pairs`
+       (kind `pet`; verdict table already allows it).
+    5. Web: Pets list "N possible matches · Review" → the O2 review screen, generalised by kind.
+    6. Android: same.
+    7. E2E (`tests/`), API_REFERENCE, deploy + models to the host mount, backfill, **dry-run sweep →
+       report to the owner and STOP** (apply only after the owner OKs the plan).
+  - **Tests:** decode/NMS/letterbox/crop maths on synthetic tensors; model-backed detection +
+    similarity test `#[ignore]` (needs the two ONNX files); pipeline writes one row per box and a
+    `pet_scans` row (also on a load failure — never a retry loop); clustering pass leaves an
+    un-switched user's clusters byte-identical (RED on HEAD: the remap rewrites them); anchored pet
+    never moves; two dogs in one photo never share a pet; rebuild dry run writes nothing; apply with a
+    stale `expect_changed` ⇒ 409 + nothing changed; names carried; undo restores rows, names, tags.
+  - **NOT doing:** non-dog/cat pets; a split UI; changing People; deleting the old `mnv2` rows (kept,
+    clusterless, until a later purge); GPU; uploading models to the `assets-models` release
+    (outward-facing — owner's call); grading by viewing the owner's photos.
+  - **Rollback:** 052 is additive ⇒ image rollback; before apply nothing user-visible changes; after
+    apply `/rebuild/undo`; backup DB is the floor.
+  - **DONE (plan steps 1+2, one commit — the pipeline cannot compile half-switched):** YOLOX/DINOv2
+    module + migration 052 + per-box rows + `pet_scans` + backfill + anchored incremental pass; remap,
+    logits path, `cluster_faces` (+ its 7 tests, owner OK 12-08), `apply_pet_tag` and the
+    `pet_similarity_threshold` config key removed. Unit 822/822 (+1 model test `--ignored`, passes on
+    the real models); guard test watched RED with `active_link` forced on. E2E test_50/51/59/60/78/99/116:
+    89 passed, 5 skipped.
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).

@@ -195,8 +195,8 @@ pub async fn resync_cluster_face_tags(
 }
 
 /// Pet twin of [`resync_cluster_face_tags`]. An unnamed pet is tagged with its
-/// species (`pet:dog`) — the convention `processor::run_pet_clustering` writes
-/// (via [`apply_pet_tag`]) for nearly every pet tag in a library, so a merge
+/// species (`pet:dog`) — the convention the pet pipeline writes
+/// (`pet_pipeline::tag_photo_pets`) for every unnamed pet, so a merge
 /// does not rewrite `pet:dog` into the rename path's `pet:Unknown dog #N`.
 pub async fn resync_cluster_pet_tags(
     conn: &mut SqliteConnection,
@@ -273,47 +273,6 @@ pub async fn resync_photo_face_tags(
 }
 
 // ── Pet tags ─────────────────────────────────────────────────────────
-
-/// Apply a pet cluster label as a tag to a photo.
-///
-/// When `cluster_id` and `label` are provided the tag becomes `pet:<label>`
-/// (e.g. `pet:Bubs`).  When no label is set the tag becomes
-/// `pet:Unknown <species> #<cluster_id>`.  When there is no cluster yet
-/// (photo just processed, clustering not yet run) the tag uses the species
-/// alone: `pet:<species>`.
-pub async fn apply_pet_tag(
-    pool: &SqlitePool,
-    user_id: &str,
-    photo_id: &str,
-    cluster_id: Option<i64>,
-    label_or_species: &str,
-) -> anyhow::Result<()> {
-    let tag_name = match cluster_id {
-        Some(_) if !label_or_species.is_empty() => {
-            format!("pet:{label_or_species}")
-        }
-        Some(cid) => format!("pet:Unknown Pet #{cid}"),
-        None => format!("pet:{label_or_species}"),
-    };
-
-    sqlx::query(
-        "INSERT OR IGNORE INTO photo_tags (photo_id, user_id, tag, created_at) \
-         VALUES (?1, ?2, ?3, datetime('now'))",
-    )
-    .bind(photo_id)
-    .bind(user_id)
-    .bind(&tag_name)
-    .execute(pool)
-    .await?;
-
-    tracing::debug!(
-        photo_id = %photo_id,
-        tag = %tag_name,
-        "AI tagging: applied pet tag"
-    );
-
-    Ok(())
-}
 
 /// When a pet cluster is renamed, update all associated `pet:` tags on photos
 /// that belong to that cluster. Set-based on the caller's connection, like

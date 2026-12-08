@@ -172,6 +172,11 @@ pub async fn ai_reprocess(
                     .bind(&auth.user_id)
                     .execute(&state.pool)
                     .await?;
+                sqlx::query("DELETE FROM pet_scans WHERE photo_id = ?1 AND user_id = ?2")
+                    .bind(id)
+                    .bind(&auth.user_id)
+                    .execute(&state.pool)
+                    .await?;
 
                 // Remove from processed list so the background processor picks it up
                 let result = sqlx::query(
@@ -220,6 +225,10 @@ pub async fn ai_reprocess(
 
             // Clear pet detections and clusters
             sqlx::query("DELETE FROM pet_detections WHERE user_id = ?1")
+                .bind(&auth.user_id)
+                .execute(&state.pool)
+                .await?;
+            sqlx::query("DELETE FROM pet_scans WHERE user_id = ?1")
                 .bind(&auth.user_id)
                 .execute(&state.pool)
                 .await?;

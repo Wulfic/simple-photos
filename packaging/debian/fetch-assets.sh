@@ -63,6 +63,11 @@ dl_model "$MODELS/det_10g.onnx"   "det_10g.onnx"   "https://huggingface.co/immic
 dl_model "$MODELS/w600k_r50.onnx" "w600k_r50.onnx" "https://huggingface.co/immich-app/buffalo_l/resolve/main/recognition/model.onnx"
 dl "$MODELS/ultraface-RFB-320.onnx"  "https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB/raw/master/models/onnx/version-RFB-320.onnx"
 dl "$MODELS/mobilenetv2-12.onnx"     "https://github.com/onnx/models/raw/refs/heads/main/validated/vision/classification/mobilenet/model/mobilenetv2-12.onnx"
+# Pets (O3): YOLOX-s dog/cat detector + DINOv2-small per-animal embedding
+# (both Apache-2.0). The server checks their sha256 on load and refuses a
+# mismatch, so a corrupt download only turns pet detection off.
+dl "$MODELS/yolox_s.onnx"            "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx"
+dl "$MODELS/dinov2_small.onnx"       "https://huggingface.co/onnx-community/dinov2-small/resolve/main/onnx/model.onnx"
 
 # GeoNames cities500 — extract from zip.
 if [ ! -s "$GEO" ]; then

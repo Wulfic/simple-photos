@@ -19,6 +19,7 @@ pub mod merge;
 pub mod models;
 pub mod object;
 pub mod people;
+pub mod pet_pipeline;
 pub mod processor;
 pub mod recluster;
 pub mod session;

@@ -38,6 +38,9 @@ pub const REGENERATED_CHILDREN: &[&str] = &[
     "face_detections",
     "object_detections",
     "pet_detections",
+    // O3: which photos the pet detector has seen; gone ⇒ the restored photo
+    // is simply scanned again.
+    "pet_scans",
     "video_renditions",
 ];
 

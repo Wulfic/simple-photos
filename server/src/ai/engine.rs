@@ -121,8 +121,8 @@ impl AiEngine {
             // Initialise object classification model (MobileNetV2, downloads if needed)
             crate::ai::object::init_classification_model(&config.model_dir);
 
-            // Initialise optional dedicated pet-embedding model (Phase 2, no download).
-            crate::ai::animal::init_pet_embedding_model(&config.model_dir);
+            // Pet detector + embedder (O3; downloads if absent, sha-verified).
+            crate::ai::animal::init_pet_models(&config.model_dir);
         } else {
             tracing::info!(
                 "AI engine: ai.enabled=false — ONNX model loading deferred \
@@ -223,7 +223,7 @@ impl AiEngine {
         });
         crate::ai::face::init_face_model(&self.inner.config.model_dir);
         crate::ai::object::init_classification_model(&self.inner.config.model_dir);
-        crate::ai::animal::init_pet_embedding_model(&self.inner.config.model_dir);
+        crate::ai::animal::init_pet_models(&self.inner.config.model_dir);
     }
 
     /// The AI config.
