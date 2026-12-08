@@ -18,8 +18,32 @@ import subprocess
 import pytest
 
 BOX = os.path.join(os.path.dirname(__file__), "..", "scripts", "box")
-BASH = shutil.which("bash")
-pytestmark = pytest.mark.skipif(BASH is None, reason="bash not on PATH")
+
+
+def _find_bash():
+    """A bash that really runs scripts. On Windows `bash` on PATH is often the WSL
+    stub in System32 (fails with no distro, which made the refusal tests pass
+    vacuously) — prefer Git's own bash next to git.exe."""
+    cands = []
+    git = shutil.which("git")
+    if git:
+        root = os.path.dirname(os.path.dirname(git))  # <Git>/cmd/git.exe -> <Git>
+        cands += [os.path.join(root, "bin", "bash.exe"), os.path.join(root, "usr", "bin", "bash.exe")]
+    cands.append(shutil.which("bash"))
+    for c in cands:
+        if not c or not os.path.exists(c) or "system32" in c.lower():
+            continue
+        try:
+            ok = subprocess.run([c, "-c", "echo ok"], capture_output=True, text=True, timeout=20).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if ok == "ok":
+            return c
+    return None
+
+
+BASH = _find_bash()
+pytestmark = pytest.mark.skipif(BASH is None, reason="no working bash (Git Bash / Linux bash)")
 
 E = "\x1b["
 LOG = "\n".join([
@@ -62,5 +86,7 @@ def test_census_clean_log_is_zero_and_succeeds(tmp_path):
 def test_backup_refuses_missing_or_unsafe_name(tmp_path, env):
     r = _run("backup-db.sh", env, tmp_path)
     assert r.returncode != 0
+    # Refused by the NAME guard itself, not by a broken interpreter.
+    assert "NAME" in r.stderr or "bad NAME" in r.stderr, r.stderr
     assert "B=" not in r.stdout  # never reached the mkdir
     assert list(tmp_path.iterdir()) == []
