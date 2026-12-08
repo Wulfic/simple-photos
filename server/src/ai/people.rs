@@ -61,7 +61,7 @@ pub async fn load_faces<'e, E: sqlx::SqliteExecutor<'e>>(
 
 /// Little-endian f32s; a blob whose length is not a multiple of 4 is unusable
 /// (returned empty ⇒ the face is inert).
-fn decode_embedding(bytes: &[u8]) -> Vec<f32> {
+pub(crate) fn decode_embedding(bytes: &[u8]) -> Vec<f32> {
     if !bytes.len().is_multiple_of(4) {
         return vec![];
     }

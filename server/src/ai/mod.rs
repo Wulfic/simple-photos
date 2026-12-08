@@ -22,5 +22,6 @@ pub mod people;
 pub mod processor;
 pub mod recluster;
 pub mod session;
+pub mod suggestions;
 pub mod tagging;
 pub mod video_frame;

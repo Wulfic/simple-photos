@@ -308,7 +308,21 @@ pub(crate) async fn fetch_face_clusters(
 /// The People list query. See [`representatives_cte`] for why the
 /// representative is resolved in a CTE rather than inline.
 fn face_clusters_sql() -> String {
-    let reps = representatives_cte("fc", "face_clusters", "face_detections");
+    face_cluster_summaries_sql(LISTED_FILTER_FC)
+}
+
+/// Which clusters the People/Pets lists show: ≥ 2 photos (plus, via the join,
+/// an eligible representative).
+const LISTED_FILTER_FC: &str = "fc.photo_count >= 2";
+
+/// Face-cluster summaries for the clusters `filter` selects (a condition on
+/// `fc`; `?1` is the user id), each with its eligible representative + bbox.
+/// Clusters without an eligible photo never come back.
+///
+/// O2: the People list and the "Same person?" suggestions (which also show
+/// one-photo people, by id) must describe a person identically — one query.
+pub(crate) fn face_cluster_summaries_sql(filter: &str) -> String {
+    let reps = representatives_cte("fc", "face_clusters", "face_detections", filter);
     let bbox_join = representative_bbox_join("fc", "face_detections");
     format!(
         "{reps} \
@@ -324,8 +338,9 @@ fn face_clusters_sql() -> String {
     )
 }
 
-/// `WITH reps AS MATERIALIZED (...)`: one row per listed cluster (the user's,
-/// `photo_count >= 2`) with its eligible representative photo as `rep_photo`.
+/// `WITH reps AS MATERIALIZED (...)`: one row per cluster of the user's that
+/// `filter` selects (the lists: `photo_count >= 2`) with its eligible
+/// representative photo as `rep_photo`.
 ///
 /// §4i d4: both list queries join it with `r.rep_photo IS NOT NULL`. A NULL
 /// representative means the cluster has no eligible photo at all — every
@@ -340,13 +355,18 @@ fn face_clusters_sql() -> String {
 /// snapshot, 10.3 s live, vs 0.39 s with the representative resolved once here,
 /// identical results for all 1,046 listed clusters. `MATERIALIZED` stops the
 /// planner from flattening the CTE back into the inline form.
-fn representatives_cte(cluster_alias: &str, clusters: &str, detections: &str) -> String {
+fn representatives_cte(
+    cluster_alias: &str,
+    clusters: &str,
+    detections: &str,
+    filter: &str,
+) -> String {
     let rep_photo = eligible_representative_sql(cluster_alias, detections);
     format!(
         "WITH reps AS MATERIALIZED ( \
             SELECT {cluster_alias}.id AS cluster_id, {rep_photo} AS rep_photo \
             FROM {clusters} {cluster_alias} \
-            WHERE {cluster_alias}.user_id = ?1 AND {cluster_alias}.photo_count >= 2)"
+            WHERE {cluster_alias}.user_id = ?1 AND ({filter}))"
     )
 }
 
@@ -534,6 +554,29 @@ pub async fn undo_face_merge(
         |e| tracing::warn!(merge_id = %body.merge_id, error = %e, "Face merge undo refused/failed"),
     )?;
     Ok(Json(out))
+}
+
+/// GET /api/ai/faces/suggestions — "Same person?" pairs, best first (O2).
+pub async fn face_merge_suggestions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<super::suggestions::MergeSuggestion>>, AppError> {
+    let out = super::suggestions::face_suggestions(&state.read_pool, &auth.user_id)
+        .await
+        .inspect_err(|e| tracing::warn!(error = %e, "People merge suggestions failed"))?;
+    Ok(Json(out))
+}
+
+/// POST /api/ai/faces/suggestions/dismiss — "Not the same" for a pair.
+pub async fn dismiss_face_suggestion(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<DismissPairRequest>,
+) -> Result<StatusCode, AppError> {
+    super::suggestions::dismiss_face_pair(&state.pool, &auth.user_id, body.a, body.b)
+        .await
+        .inspect_err(|e| tracing::warn!(a = body.a, b = body.b, error = %e, "People suggestion dismiss failed"))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// POST /api/ai/faces/split — move specific face detections to a new cluster.
@@ -854,7 +897,12 @@ pub(crate) async fn fetch_pet_clusters(
 /// least 2 distinct photos before surfacing a pet card — same rationale as
 /// faces, a single lone detection is noise.
 fn pet_clusters_sql() -> String {
-    let reps = representatives_cte("pc", "pet_clusters", "pet_detections");
+    let reps = representatives_cte(
+        "pc",
+        "pet_clusters",
+        "pet_detections",
+        "pc.photo_count >= 2",
+    );
     let bbox_join = representative_bbox_join("pc", "pet_detections");
     format!(
         "{reps} \

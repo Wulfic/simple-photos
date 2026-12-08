@@ -919,6 +919,15 @@ fn ai_routes() -> Router<AppState> {
             "/ai/faces/merge/undo",
             post(crate::ai::handlers::undo_face_merge),
         )
+        // "Same person?" suggestions (O2).
+        .route(
+            "/ai/faces/suggestions",
+            get(crate::ai::handlers::face_merge_suggestions),
+        )
+        .route(
+            "/ai/faces/suggestions/dismiss",
+            post(crate::ai::handlers::dismiss_face_suggestion),
+        )
         .route(
             "/ai/faces/split",
             post(crate::ai::handlers::split_face_cluster),
