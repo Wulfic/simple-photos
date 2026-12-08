@@ -16,6 +16,7 @@ import { getErrorMessage } from "../utils/formatters";
 import { diagnosticLogger } from "../utils/diagnosticLogger";
 import { loadWithRetry } from "../utils/loadWithRetry";
 import { cachedDiscover, rememberDiscover, type DiscoverSection } from "../gallery/discoverCache";
+import { albumCoverCandidates } from "../gallery/albumCover";
 import { clusterFaceBox } from "../utils/thumbnailCss";
 import { FaceFramedImg } from "../components/FaceFramedImg";
 import { randomUuid } from "../utils/uuid";
@@ -1012,26 +1013,34 @@ export default function Albums() {
 function AlbumCard({ album, count, onClick }: { album: CachedAlbum; count: number; onClick: () => void }) {
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
 
-  const firstBlobId = album.photoBlobIds[0];
+  // The chosen cover while it is still a member, else the first photo (Q4).
+  const candidates = albumCoverCandidates(album);
+  const candidateKey = candidates.join("|");
   useEffect(() => {
     let cancelled = false;
-    if (!firstBlobId) return;
+    if (candidateKey === "") return;
 
     (async () => {
-      // Use the first photo in the album as the cover. The manifest may name it
-      // by IDB key, server photo id or (Android) encrypted blob id — O9.
-      const localPhoto =
-        (await db.photos.get(firstBlobId)) ??
-        (await db.photos.where("serverPhotoId").equals(firstBlobId).first()) ??
-        (await db.photos.filter((p) => p.storageBlobId === firstBlobId).first());
-      if (cancelled) return;
-      const thumb = await resolveThumb(localPhoto);
-      if (cancelled || !thumb) return;
-      setThumbUrl(URL.createObjectURL(new Blob([thumb.data], { type: thumb.mime })));
+      // The manifest may name a photo by IDB key, server photo id or (Android)
+      // encrypted blob id — O9. A candidate this browser can't resolve (secured,
+      // not synced yet) falls through to the next.
+      for (const id of candidateKey.split("|")) {
+        const localPhoto =
+          (await db.photos.get(id)) ??
+          (await db.photos.where("serverPhotoId").equals(id).first()) ??
+          (await db.photos.filter((p) => p.storageBlobId === id).first());
+        if (cancelled) return;
+        if (!localPhoto) continue;
+        const thumb = await resolveThumb(localPhoto);
+        if (cancelled) return;
+        if (!thumb) continue;
+        setThumbUrl(URL.createObjectURL(new Blob([thumb.data], { type: thumb.mime })));
+        return;
+      }
     })();
 
     return () => { cancelled = true; };
-  }, [firstBlobId]);
+  }, [candidateKey]);
 
   useEffect(() => {
     return () => {

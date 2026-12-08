@@ -101,6 +101,17 @@ export const secureGalleriesApi = {
       method: "DELETE",
     }),
 
+  /**
+   * Rename a secure album and/or choose its cover (Q4). `cover_item_id` is a
+   * membership id of THIS album; `null` goes back to the first item. Absent
+   * fields are left unchanged. The Secure Gallery itself is refused (409).
+   */
+  update: (galleryId: string, body: { name?: string; cover_item_id?: string | null }) =>
+    request<{ gallery_id: string; name?: string; cover_item_id?: string | null }>(
+      `/galleries/secure/${galleryId}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    ),
+
   /** Unlock all secure galleries using the user's account password */
   unlock: (password: string) =>
     request<{ gallery_token: string; expires_in: number }>(

@@ -8,7 +8,14 @@
 import Slideshow from "./Slideshow";
 import type { UseSlideshowResult } from "../../hooks/useSlideshow";
 
-export default function SlideshowHost({ slideshow }: { slideshow: UseSlideshowResult }) {
+export default function SlideshowHost({
+  slideshow,
+  persist,
+}: {
+  slideshow: UseSlideshowResult;
+  /** See Slideshow's `persist` — `false` for secure items. */
+  persist?: boolean;
+}) {
   if (!slideshow.isActive) return null;
   return (
     <Slideshow
@@ -27,6 +34,7 @@ export default function SlideshowHost({ slideshow }: { slideshow: UseSlideshowRe
       onSetSpeed={slideshow.setSpeed}
       onSetTransition={slideshow.setTransition}
       onExit={slideshow.stop}
+      persist={persist}
     />
   );
 }

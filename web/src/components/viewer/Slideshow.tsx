@@ -33,6 +33,11 @@ interface Props {
   onSetSpeed: (ms: number) => void;
   onSetTransition: (t: SlideshowTransition) => void;
   onExit: () => void;
+  /**
+   * Keep decrypted photos in the IndexedDB `fullPhotos` cache for next time.
+   * `false` for secure items (Q4): their bytes must not outlive the unlock.
+   */
+  persist?: boolean;
 }
 
 const SPEED_OPTIONS = [
@@ -65,6 +70,7 @@ export default function Slideshow({
   onSetSpeed,
   onSetTransition,
   onExit,
+  persist = true,
 }: Props) {
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -102,8 +108,9 @@ export default function Slideshow({
     (async () => {
       setLoading(true);
       try {
-        // Check IndexedDB cache first.
-        const cached = await db.fullPhotos.get(currentBlobId);
+        // Check IndexedDB cache first (never for secure items: nothing of
+        // theirs is written there, and a stale hit would bypass the unlock).
+        const cached = persist ? await db.fullPhotos.get(currentBlobId) : undefined;
         if (cached && !cancelled) {
           const blob = new Blob([cached.data], { type: cached.mimeType });
           const url = URL.createObjectURL(blob);
@@ -168,7 +175,7 @@ export default function Slideshow({
 
         // Cache for future.  Skip very large blobs (IndexedDB quota) — and only
         // then materialize the bytes, so a big video never lands on the JS heap.
-        if (blob.size < 50 * 1024 * 1024) {
+        if (persist && blob.size < 50 * 1024 * 1024) {
           try {
             const data = await blob.arrayBuffer();
             await db.fullPhotos.put({
@@ -180,17 +187,21 @@ export default function Slideshow({
               data,
               cachedAt: Date.now(),
             });
-          } catch { /* non-fatal */ }
+          } catch (err: unknown) {
+            // Non-fatal: the slide still shows, it just isn't cached.
+            console.warn(`[Slideshow] caching ${currentBlobId} failed`, err);
+          }
         }
-      } catch {
-        // Silently skip on error — slideshow will auto-advance.
+      } catch (err: unknown) {
+        // Skip this slide — the timer auto-advances past it.
+        console.warn(`[Slideshow] loading ${currentBlobId} failed`, err);
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
 
     return () => { cancelled = true; };
-  }, [currentBlobId]);
+  }, [currentBlobId, persist]);
 
   // Preload next photo.
   useEffect(() => {

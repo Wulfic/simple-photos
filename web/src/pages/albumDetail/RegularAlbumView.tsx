@@ -14,11 +14,13 @@ import { useAlbumPhotos } from "../../hooks/useAlbumPhotos";
 import { useAlbumSort } from "../../hooks/useAlbumSort";
 import AlbumSortControl from "../../components/AlbumSortControl";
 import AppHeader from "../../components/AppHeader";
-import AppIcon from "../../components/AppIcon";
 import DetailHeader from "../../components/DetailHeader";
 import AddPhotosPanel from "../../components/AddPhotosPanel";
 import AddToAlbumModal from "../../components/AddToAlbumModal";
-import CastDialog, { CastIcon } from "../../components/CastDialog";
+import CastDialog from "../../components/CastDialog";
+import AlbumMenu from "../../components/AlbumMenu";
+import { albumMenuItems } from "../../gallery/albumMenu";
+import { coverKeyFor } from "../../gallery/albumCover";
 import { ConfirmDialog, Modal } from "../../components/ui";
 import { albumRemovalPrompt } from "../../gallery/albumRemoval";
 import JustifiedGrid from "../../components/gallery/JustifiedGrid";
@@ -44,13 +46,13 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
   const [showSharePicker, setShowSharePicker] = useState(false);
   const [shareUsers, setShareUsers] = useState<ShareUser[]>([]);
   const [shareSuccess, setShareSuccess] = useState("");
-  // Header overflow (⋮) menu + its dialogs (#35: Rename, Share, Cast, Delete
-  // collapsed off the header; the standalone `+` handles Add Photos).
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  // Header overflow (⋮) menu dialogs (#35; Q4 adds Slideshow + Set cover —
+  // the menu itself is the shared AlbumMenu).
   const [showRename, setShowRename] = useState(false);
   const [renameInput, setRenameInput] = useState("");
   const [castOpen, setCastOpen] = useState(false);
+  // "Set cover" (Q4): the next tile tap picks the cover instead of opening it.
+  const [pickingCover, setPickingCover] = useState(false);
 
   // Surface errors as a dismissible toast popup instead of an under-navbar bar
   // (#8). e.g. sharing an album to yourself ("Cannot add yourself as a member").
@@ -66,26 +68,6 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
       setShareSuccess("");
     }
   }, [shareSuccess]);
-
-  // Close the overflow menu on outside click or Escape (same pattern as the
-  // AppHeader / viewer overflow menus).
-  useEffect(() => {
-    if (!menuOpen) return;
-    function onClick(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setMenuOpen(false);
-    }
-    document.addEventListener("mousedown", onClick);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onClick);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen]);
 
   // Unified album resolution: membership, secure-exclusion and the count all
   // come from one source, so the header badge can no longer diverge from the
@@ -293,6 +275,24 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
     }
   }
 
+  async function setCover(photo: (typeof albumPhotos)[number]) {
+    setPickingCover(false);
+    if (!album) return;
+    const key = coverKeyFor(album.photoBlobIds, photo);
+    if (!key) {
+      console.warn(`[RegularAlbumView] set cover: ${photo.blobId} is not listed in album ${album.albumId}`);
+      setError("That photo is not in this album");
+      return;
+    }
+    try {
+      await updateAlbumManifest({ ...album, coverPhotoBlobId: key });
+      toast.success("Album cover updated");
+    } catch (err: unknown) {
+      console.error("[RegularAlbumView] set cover failed", err);
+      setError(getErrorMessage(err));
+    }
+  }
+
   async function openSharePicker() {
     setShowSharePicker(true);
     setShareSuccess("");
@@ -415,68 +415,23 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
                 )}
               </button>
 
-              <div className="relative" ref={menuRef}>
-                <button
-                  onClick={() => setMenuOpen((v) => !v)}
-                  title="More options"
-                  aria-label="More options"
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen}
-                  className={`inline-flex items-center justify-center w-9 h-9 rounded-md transition-all duration-200 shadow-sm border border-edge ${
-                    menuOpen
-                      ? "bg-surface-sunken dark:bg-white/20 text-fg"
-                      : "text-fg-muted bg-white dark:bg-white/10 hover:bg-surface-sunken dark:hover:bg-white/20"
-                  }`}
-                >
-                  <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" />
-                  </svg>
-                </button>
-                {menuOpen && (
-                  <div
-                    className="absolute right-0 top-full mt-2 w-44 bg-surface rounded-lg shadow-2xl border border-edge py-1"
-                    style={{ zIndex: 9999 }}
-                    role="menu"
-                  >
-                    <button
-                      onClick={() => { openRename(); setMenuOpen(false); }}
-                      className="w-full text-left px-4 py-2 text-sm text-fg-muted hover:bg-surface-sunken dark:hover:bg-white/10 flex items-center gap-2 transition-colors"
-                      role="menuitem"
-                    >
-                      <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                      </svg>
-                      Rename
-                    </button>
-                    <button
-                      onClick={() => { openSharePicker(); setMenuOpen(false); }}
-                      className="w-full text-left px-4 py-2 text-sm text-fg-muted hover:bg-surface-sunken dark:hover:bg-white/10 flex items-center gap-2 transition-colors"
-                      role="menuitem"
-                    >
-                      <AppIcon name="shared" />
-                      Share
-                    </button>
-                    <button
-                      onClick={() => { setCastOpen(true); setMenuOpen(false); }}
-                      className="w-full text-left px-4 py-2 text-sm text-fg-muted hover:bg-surface-sunken dark:hover:bg-white/10 flex items-center gap-2 transition-colors"
-                      role="menuitem"
-                    >
-                      <CastIcon className="w-4 h-4 shrink-0" />
-                      Cast
-                    </button>
-                    <button
-                      onClick={() => { deleteAlbum(); setMenuOpen(false); }}
-                      className="w-full text-left px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 flex items-center gap-2 transition-colors"
-                      role="menuitem"
-                    >
-                      <AppIcon name="trashcan" />
-                      Delete
-                    </button>
-                  </div>
-                )}
-              </div>
                 </>
               )}
+              <AlbumMenu
+                items={albumMenuItems("user", {
+                  slides: slideshow.totalSlides,
+                  items: albumPhotos.length,
+                  readOnly: isBackupServer,
+                })}
+                on={{
+                  slideshow: () => slideshow.start(0),
+                  rename: openRename,
+                  setCover: () => { clearSelection(); setPickingCover(true); },
+                  share: () => { void openSharePicker(); },
+                  cast: () => setCastOpen(true),
+                  delete: () => { void deleteAlbum(); },
+                }}
+              />
             </>
           }
         >
@@ -525,6 +480,15 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
             void removeSelected();
           }}
         />
+      )}
+
+      {pickingCover && (
+        <div className="flex items-center justify-between gap-3 mb-4 p-3 bg-accent-50 dark:bg-accent-900/30 rounded-lg">
+          <span className="text-sm font-medium">Tap a photo to make it the album cover</span>
+          <button onClick={() => setPickingCover(false)} className="btn btn-ghost btn-md">
+            Cancel
+          </button>
+        </div>
       )}
 
       {/* Album photo grid */}
@@ -608,7 +572,9 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
               isSelectionMode={isSelectionMode || !!secureAddTarget}
               isSelected={selectedIds.has(photo.blobId)}
               onClick={() => {
-                if (isSelectionMode || secureAddTarget) {
+                if (pickingCover) {
+                  void setCover(photo);
+                } else if (isSelectionMode || secureAddTarget) {
                   toggleSelect(photo.blobId);
                 } else {
                   navigate(`/photo/${photo.blobId}`, {

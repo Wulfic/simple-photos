@@ -7,7 +7,7 @@
  * or deleting an album keeps photos secure; only "Move out of Secure" from the
  * Secure Gallery (or a smart view of it) returns them to the main gallery.
  */
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useAppNavigate } from "../hooks/useAppNavigate";
 import { useElementScrollMemory, useScrollMemory } from "../hooks/useScrollMemory";
@@ -55,7 +55,11 @@ import { useAlbumSort } from "../hooks/useAlbumSort";
 import AlbumSortControl from "../components/AlbumSortControl";
 import { sortSecureItems } from "../gallery/secureSort";
 import { GallerySkeleton, AlbumGridSkeleton } from "../components/skeletons";
-import { ConfirmDialog } from "../components/ui";
+import { ConfirmDialog, Modal } from "../components/ui";
+import AlbumMenu from "../components/AlbumMenu";
+import { albumMenuItems, type AlbumMenuKind } from "../gallery/albumMenu";
+import { usePhotoSlideshow } from "../hooks/useSlideshow";
+import SlideshowHost from "../components/viewer/SlideshowHost";
 import { secureAlbumDeletePrompt } from "../gallery/albumRemoval";
 import {
   planSecureRemoval,
@@ -197,6 +201,10 @@ export default function SecureGallery() {
   // `window.confirm`.
   const [pendingDelete, setPendingDelete] = useState<Gallery | null>(null);
   const [deletingAlbum, setDeletingAlbum] = useState(false);
+  // Album ⋮ menu (Q4): Rename + Set cover on a custom secure album.
+  const [showRename, setShowRename] = useState(false);
+  const [renameInput, setRenameInput] = useState("");
+  const [pickingCover, setPickingCover] = useState(false);
 
   // A removal confirmed in the secure viewer closes it and lands here (F4,
   // Android parity); its toast arrives as route state. Consume it with a
@@ -441,6 +449,41 @@ export default function SecureGallery() {
     }
   }
 
+  // Rename the open custom album (Q4). The server sanitises and returns the
+  // stored name, which is what the header shows.
+  async function renameSecureAlbum() {
+    const gallery = selectedGallery;
+    const name = renameInput.trim();
+    setShowRename(false);
+    if (!gallery || !name || name === gallery.name) return;
+    try {
+      const res = await api.secureGalleries.update(gallery.id, { name });
+      const stored = res.name ?? name;
+      setSelectedGallery({ ...gallery, name: stored });
+      setSuccess(`Album renamed to "${stored}".`);
+      await loadGalleries();
+    } catch (err: unknown) {
+      console.error("[SecureGallery] rename album failed", err);
+      setError(getErrorMessage(err));
+    }
+  }
+
+  // Make the tapped tile the open album's cover (Q4). `item.id` is this
+  // album's membership row — the only kind of id the server accepts.
+  async function setSecureCover(item: GalleryItem) {
+    const gallery = selectedGallery;
+    setPickingCover(false);
+    if (!gallery) return;
+    try {
+      await api.secureGalleries.update(gallery.id, { cover_item_id: item.id });
+      setSuccess("Album cover updated.");
+      await loadGalleries();
+    } catch (err: unknown) {
+      console.error("[SecureGallery] set cover failed", err);
+      setError(getErrorMessage(err));
+    }
+  }
+
   // Ask about removing tiles from the current secure album — one tile from its
   // trash button, or a whole selection from the selection bar.
   //
@@ -588,16 +631,28 @@ export default function SecureGallery() {
   for (const it of items) {
     if (it.burst_id) secureBurstCounts.set(it.burst_id, (secureBurstCounts.get(it.burst_id) ?? 0) + 1);
   }
-  const seenBursts = new Set<string>();
-  const collapsedItems = items.filter((it) => {
-    if (!it.burst_id) return true;
-    if (seenBursts.has(it.burst_id)) return false;
-    seenBursts.add(it.burst_id);
-    return true;
-  });
   // Sorted AFTER the collapse, so a burst sorts by its representative frame
-  // (#52's rule). The grid and the viewer's page order both read this.
-  const displayItems = sortSecureItems(collapsedItems, sort);
+  // (#52's rule). The grid, the viewer's page order and the slideshow all read
+  // this; memoised because the Secure Gallery can hold tens of thousands.
+  const displayItems = useMemo(() => {
+    const seenBursts = new Set<string>();
+    const collapsedItems = items.filter((it) => {
+      if (!it.burst_id) return true;
+      if (seenBursts.has(it.burst_id)) return false;
+      seenBursts.add(it.burst_id);
+      return true;
+    });
+    return sortSecureItems(collapsedItems, sort);
+  }, [items, sort]);
+  // Slideshow over the album's tiles in grid order (Q4). Videos / audio are
+  // skipped by the slideshow itself; nothing decrypted is cached (persist off).
+  const slideshowPhotos = useMemo(
+    () => displayItems.map((i) => ({ blobId: i.blob_id, mediaType: i.media_type ?? "photo" })),
+    [displayItems],
+  );
+  const slideshow = usePhotoSlideshow(slideshowPhotos);
+  const menuKind: AlbumMenuKind =
+    viewKind === "album" ? "secure-album" : viewKind === "library" ? "secure-library" : "secure-smart";
 
   // Open the viewer on displayItems[idx]. The grid's tap and the V1 deep link
   // (`?open=`) both come through here, so they hand the viewer the same state.
@@ -743,8 +798,9 @@ export default function SecureGallery() {
                 <AlbumSortControl sort={displaySort} onSelectField={selectField} />
               )}
             </div>
+            <div className="flex gap-2">
             {!isBackupServer && !pushSelect.selectionMode && (
-              <div className="flex gap-2">
+              <>
                 {items.length > 0 && (
                   <button
                     onClick={() => pushSelect.enterEmpty()}
@@ -781,18 +837,37 @@ export default function SecureGallery() {
                     >
                       {showMovePicker ? "Done" : "+ Add photos"}
                     </button>
-                    <button
-                      onClick={() => setPendingDelete(selectedGallery)}
-                      className="btn btn-secondary btn-md text-red-600 dark:text-red-400"
-                      title="Delete this album — its photos stay in your Secure Gallery"
-                    >
-                      Delete album
-                    </button>
                   </>
                 )}
-              </div>
+              </>
             )}
+            {!pushSelect.selectionMode && (
+              <AlbumMenu
+                items={albumMenuItems(menuKind, {
+                  slides: slideshow.totalSlides,
+                  items: displayItems.length,
+                  readOnly: isBackupServer,
+                })}
+                on={{
+                  slideshow: () => slideshow.start(0),
+                  rename: () => { setRenameInput(selectedGallery.name); setShowRename(true); },
+                  setCover: () => { setShowMovePicker(false); setPickingCover(true); },
+                  // Its photos stay in the Secure Gallery — the dialog says so.
+                  delete: () => setPendingDelete(selectedGallery),
+                }}
+              />
+            )}
+            </div>
           </div>
+
+          {pickingCover && (
+            <div className="flex items-center justify-between gap-3 mb-4 p-3 bg-accent-50 dark:bg-accent-900/30 rounded-lg">
+              <span className="text-sm font-medium">Tap a photo to make it the album cover</span>
+              <button onClick={() => setPickingCover(false)} className="btn btn-ghost btn-md">
+                Cancel
+              </button>
+            </div>
+          )}
 
           {/* Selection bar: add to an album, or remove. Mirrors the main
               gallery's selection bar. */}
@@ -972,9 +1047,11 @@ export default function SecureGallery() {
                     item={item}
                     burstCount={item.burst_id ? secureBurstCounts.get(item.burst_id) : undefined}
                     onClick={() =>
-                      pushSelect.selectionMode
-                        ? pushSelect.toggle(item.id)
-                        : openViewer(idx)
+                      pickingCover
+                        ? void setSecureCover(item)
+                        : pushSelect.selectionMode
+                          ? pushSelect.toggle(item.id)
+                          : openViewer(idx)
                     }
                   />
                   {pushSelect.selectionMode && pushSelected && (
@@ -1028,6 +1105,33 @@ export default function SecureGallery() {
               onClose={() => setShowMoveTarget(false)}
             />
           )}
+          {showRename && (
+            <Modal open onClose={() => setShowRename(false)} title="Rename album" size="sm">
+              <form
+                onSubmit={(e) => { e.preventDefault(); void renameSecureAlbum(); }}
+                className="p-4 flex flex-col gap-4"
+              >
+                <input
+                  type="text"
+                  value={renameInput}
+                  onChange={(e) => setRenameInput(e.target.value)}
+                  className="input w-full"
+                  placeholder="Album name"
+                  autoFocus
+                  maxLength={100}
+                />
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowRename(false)} className="btn btn-ghost btn-md">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={!renameInput.trim()} className="btn btn-primary btn-md">
+                    Save
+                  </button>
+                </div>
+              </form>
+            </Modal>
+          )}
+          <SlideshowHost slideshow={slideshow} persist={false} />
           {pendingDelete && (
             <ConfirmDialog
               title={secureAlbumDeletePrompt(pendingDelete.name, pendingDelete.item_count).title}

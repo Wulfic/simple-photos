@@ -16,6 +16,11 @@ import SelectablePhotoGrid from "../../components/gallery/SelectablePhotoGrid";
 import { usePhotoSlideshow } from "../../hooks/useSlideshow";
 import SlideshowHost from "../../components/viewer/SlideshowHost";
 import SlideshowTriggers from "../../components/viewer/SlideshowTriggers";
+import AlbumMenu from "../../components/AlbumMenu";
+import { albumMenuItems } from "../../gallery/albumMenu";
+import { useIsBackupServer } from "../../hooks/useIsBackupServer";
+import { toast } from "../../store/toast";
+import { getErrorMessage } from "../../utils/formatters";
 
 /**
  * Setters the loader uses to publish header state as soon as it is known —
@@ -85,6 +90,7 @@ export default function SmartAlbumDetail({
   }, [reloadKey]);
 
   const slideshow = usePhotoSlideshow(photos);
+  const isBackupServer = useIsBackupServer();
 
   async function saveName() {
     if (!onRename) return;
@@ -92,7 +98,10 @@ export default function SmartAlbumDetail({
       const newTitle = await onRename(nameInput.trim());
       setTitle(newTitle);
       setEditing(false);
-    } catch { /* ignore */ }
+    } catch (err: unknown) {
+      console.error("[SmartAlbumDetail] rename failed", err);
+      toast.error(getErrorMessage(err));
+    }
   }
 
   return (
@@ -136,6 +145,16 @@ export default function SmartAlbumDetail({
           )}
           <span className="text-fg-muted text-sm shrink-0">{photos.length} photos</span>
           <SlideshowTriggers slideshow={slideshow} />
+          <div className="ml-auto shrink-0">
+            <AlbumMenu
+              items={albumMenuItems("smart", {
+                slides: slideshow.totalSlides,
+                items: photos.length,
+                readOnly: isBackupServer,
+              })}
+              on={{ slideshow: () => slideshow.start(0) }}
+            />
+          </div>
         </div>
 
         {loading ? (
