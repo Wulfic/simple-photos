@@ -1,11 +1,11 @@
 /**
- * "Same person?" review (TODO.md §1 O2): one suggested pair at a time —
- * Same person (merge, with Undo), Not the same (never asked again), Skip.
- * Queue logic is the pure `gallery/clusterMerge` module.
+ * "Same person?" / "Same pet?" review (TODO.md §1 O2, O3): one suggested pair
+ * at a time — Same (merge, with Undo), Not the same (never asked again), Skip.
+ * Queue logic and copy are the pure `gallery/clusterMerge` module.
  */
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../../api/client";
-import type { FaceCluster, FaceSuggestion } from "../../api/ai";
+import type { FaceCluster, PetCluster } from "../../api/ai";
 import AppHeader from "../../components/AppHeader";
 import DetailHeader from "../../components/DetailHeader";
 import { GallerySkeleton } from "../../components/skeletons";
@@ -17,42 +17,57 @@ import { useAuthStore } from "../../store/auth";
 import { toast } from "../../store/toast";
 import { clusterFaceBox } from "../../utils/thumbnailCss";
 import {
+  bannerText,
+  cardName,
   current,
   dismissed,
   newQueue,
   remaining,
+  reviewCopy,
   skip,
   withoutClusters,
+  type ReviewKind,
   type ReviewQueue,
+  type SuggestionPair,
 } from "../../gallery/clusterMerge";
 import { useClusterMerge } from "./useClusterMerge";
 
-export function PeopleSuggestionsView() {
+type Card = FaceCluster | PetCluster;
+type Pair = SuggestionPair<Card>;
+
+const listSuggestions = (kind: ReviewKind): Promise<Pair[]> =>
+  kind === "face" ? api.ai.listFaceSuggestions() : api.ai.listPetSuggestions();
+
+const dismissSuggestion = (kind: ReviewKind, a: number, b: number): Promise<void> =>
+  kind === "face" ? api.ai.dismissFaceSuggestion(a, b) : api.ai.dismissPetSuggestion(a, b);
+
+export function ClusterSuggestionsView({ kind }: { kind: ReviewKind }) {
   const navigate = useAppNavigate();
-  const [queue, setQueue] = useState<ReviewQueue<FaceSuggestion>>(newQueue([]));
+  const copy = reviewCopy(kind);
+  const [queue, setQueue] = useState<ReviewQueue<Pair>>(newQueue([]));
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setQueue(newQueue(await api.ai.listFaceSuggestions()));
+      setQueue(newQueue(await listSuggestions(kind)));
     } catch (e) {
-      console.error("Loading People suggestions failed", e);
+      console.error(`Loading ${copy.listName} suggestions failed`, e);
       toast.error("Couldn't load suggestions");
       setQueue(newQueue([]));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [kind, copy.listName]);
   useEffect(() => {
     void load();
   }, [load]);
 
   const merge = useClusterMerge({
-    kind: "face",
+    kind,
     // After a merge drop the stale pairs locally; after an undo the merged-away
-    // people exist again, so ask the server for a fresh queue.
+    // clusters exist again, so ask the server for a fresh queue.
     onChanged: (gone) => (gone.length > 0 ? setQueue((q) => withoutClusters(q, gone)) : void load()),
   });
 
@@ -68,10 +83,10 @@ export function PeopleSuggestionsView() {
     if (!pair) return;
     setWorking(true);
     try {
-      await api.ai.dismissFaceSuggestion(pair.target.id, pair.other.id);
+      await dismissSuggestion(kind, pair.target.id, pair.other.id);
       setQueue((q) => dismissed(q, pair));
     } catch (e) {
-      console.error(`Dismissing suggestion ${pair.target.id}/${pair.other.id} failed`, e);
+      console.error(`Dismissing ${kind} suggestion ${pair.target.id}/${pair.other.id} failed`, e);
       toast.error("Couldn't save that answer");
     } finally {
       setWorking(false);
@@ -84,9 +99,9 @@ export function PeopleSuggestionsView() {
       <AppHeader />
       <main className="p-4 max-w-2xl mx-auto">
         <DetailHeader
-          backTo="/albums/smart-people"
-          backTitle="Back to People"
-          title="Same person?"
+          backTo={copy.listPath}
+          backTitle={`Back to ${copy.listName}`}
+          title={copy.title}
           count={!loading && pair ? `${remaining(queue)} left` : undefined}
         />
         {loading ? (
@@ -98,20 +113,18 @@ export function PeopleSuggestionsView() {
               <Button variant="ghost" size="md" onClick={() => void load()}>
                 Check again
               </Button>
-              <Button variant="primary" size="md" onClick={() => navigate("/albums/smart-people")}>
-                Back to People
+              <Button variant="primary" size="md" onClick={() => navigate(copy.listPath)}>
+                Back to {copy.listName}
               </Button>
             </div>
           </div>
         ) : (
           <div className="space-y-6" data-testid="suggestion-pair">
-            <p className="text-sm text-fg-muted text-center">
-              Are these the same person? Saying yes puts all their photos under one person.
-            </p>
-            <PairTiles pair={pair} />
+            <p className="text-sm text-fg-muted text-center">{copy.question}</p>
+            <PairTiles kind={kind} pair={pair} />
             <div className="flex flex-wrap justify-center gap-2">
               <Button variant="primary" size="md" disabled={busy} onClick={() => void same()}>
-                Same person
+                {copy.sameLabel}
               </Button>
               <Button variant="ghost" size="md" disabled={busy} onClick={() => void different()}>
                 Not the same
@@ -128,9 +141,10 @@ export function PeopleSuggestionsView() {
   );
 }
 
-function PairTiles({ pair }: { pair: FaceSuggestion }) {
+function PairTiles({ kind, pair }: { kind: ReviewKind; pair: Pair }) {
   const { accessToken } = useAuthStore();
-  const sides: Array<[string, FaceCluster]> = [
+  const { listName } = reviewCopy(kind);
+  const sides: Array<[string, Card]> = [
     ["t", pair.target],
     ["o", pair.other],
   ];
@@ -143,20 +157,37 @@ function PairTiles({ pair }: { pair: FaceSuggestion }) {
   );
   return (
     <div className="grid grid-cols-2 gap-4">
-      {sides.map(([key, c]) => (
-        <div key={key} className="card p-3 text-center">
-          <div className="relative aspect-square rounded-lg overflow-hidden bg-surface-raised mb-2">
-            {thumbs[key] && (
-              <FaceFramedImg src={thumbs[key]} alt={c.label || "Unknown"} box={clusterFaceBox(c)} />
-            )}
+      {sides.map(([key, c]) => {
+        const name = cardName(kind, c);
+        return (
+          <div key={key} className="card p-3 text-center">
+            <div className="relative aspect-square rounded-lg overflow-hidden bg-surface-raised mb-2">
+              {thumbs[key] && <FaceFramedImg src={thumbs[key]} alt={name} box={clusterFaceBox(c)} />}
+            </div>
+            <p className={`font-medium text-sm truncate ${kind === "pet" ? "capitalize" : ""}`}>{name}</p>
+            <p className="text-xs text-fg-muted">
+              {c.photo_count} photo{c.photo_count !== 1 ? "s" : ""}
+              {c.photo_count < 2 ? ` · not shown in ${listName}` : ""}
+            </p>
           </div>
-          <p className="font-medium text-sm truncate">{c.label || "Unknown Person"}</p>
-          <p className="text-xs text-fg-muted">
-            {c.photo_count} photo{c.photo_count !== 1 ? "s" : ""}
-            {c.photo_count < 2 ? " · not shown in People" : ""}
-          </p>
-        </div>
-      ))}
+        );
+      })}
     </div>
+  );
+}
+
+/** The list-screen banner leading to the review (hidden when count is 0). */
+export function SuggestionsBanner({ kind, count }: { kind: ReviewKind; count: number }) {
+  const navigate = useAppNavigate();
+  if (count <= 0) return null;
+  return (
+    <button
+      onClick={() => navigate(reviewCopy(kind).suggestionsPath)}
+      className="mb-4 w-full flex items-center justify-between gap-3 rounded-lg border border-accent-500/30 bg-accent-500/10 px-4 py-3 text-sm text-fg hover:bg-accent-500/20 transition-colors"
+      data-testid={kind === "face" ? "people-suggestions-banner" : "pets-suggestions-banner"}
+    >
+      <span>{bannerText(kind, count)}</span>
+      <span className="font-semibold text-accent-500 shrink-0">Review</span>
+    </button>
   );
 }

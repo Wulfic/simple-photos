@@ -127,6 +127,13 @@ export interface FaceSuggestion {
   similarity: number;
 }
 
+/** One "Same pet?" pair (O3): same species, `target` remains if the user says yes. */
+export interface PetSuggestion {
+  target: PetCluster;
+  other: PetCluster;
+  similarity: number;
+}
+
 export const aiApi = {
   /** Get AI processing status and capabilities */
   getStatus: () => request<AiStatus>("/ai/status"),
@@ -181,6 +188,16 @@ export const aiApi = {
   /** "Not the same" — the pair is never suggested again. */
   dismissFaceSuggestion: (a: number, b: number) =>
     request<void>("/ai/faces/suggestions/dismiss", {
+      method: "POST",
+      body: JSON.stringify({ a, b }),
+    }),
+
+  /** "Same pet?" pairs, best first (O3; empty until the library is rebuilt). */
+  listPetSuggestions: () => request<PetSuggestion[]>("/ai/pets/suggestions"),
+
+  /** "Not the same" for two pets — never suggested again. */
+  dismissPetSuggestion: (a: number, b: number) =>
+    request<void>("/ai/pets/suggestions/dismiss", {
       method: "POST",
       body: JSON.stringify({ a, b }),
     }),

@@ -168,3 +168,49 @@ export function withoutClusters<P extends SuggestionPair>(
   const keep = (p: P) => !g.has(p.target.id) && !g.has(p.other.id);
   return { pending: q.pending.filter(keep), skipped: q.skipped.filter(keep) };
 }
+
+// ── Review screen copy, People vs Pets (O3) ─────────────────────────────
+
+export type ReviewKind = "face" | "pet";
+
+export interface ReviewCopy {
+  /** Screen title, e.g. "Same person?". */
+  title: string;
+  question: string;
+  sameLabel: string;
+  listPath: string;
+  listName: string;
+  suggestionsPath: string;
+}
+
+export function reviewCopy(kind: ReviewKind): ReviewCopy {
+  return kind === "face"
+    ? {
+        title: "Same person?",
+        question: "Are these the same person? Saying yes puts all their photos under one person.",
+        sameLabel: "Same person",
+        listPath: "/albums/smart-people",
+        listName: "People",
+        suggestionsPath: "/albums/smart-people/suggestions",
+      }
+    : {
+        title: "Same pet?",
+        question: "Are these the same pet? Saying yes puts all their photos under one pet.",
+        sameLabel: "Same pet",
+        listPath: "/albums/smart-pets",
+        listName: "Pets",
+        suggestionsPath: "/albums/smart-pets/suggestions",
+      };
+}
+
+/** Name on a suggestion card: the label, else "Unknown Person" / "Unknown dog". */
+export function cardName(kind: ReviewKind, c: { label: string | null; species?: string }): string {
+  if (c.label && c.label.trim()) return c.label;
+  return kind === "face" ? "Unknown Person" : `Unknown ${c.species ?? "pet"}`;
+}
+
+/** The list-screen banner, e.g. "3 possible matches — the same pet may be listed more than once." */
+export function bannerText(kind: ReviewKind, n: number): string {
+  const who = kind === "face" ? "person" : "pet";
+  return `${n} possible ${n === 1 ? "match" : "matches"} — the same ${who} may be listed more than once.`;
+}

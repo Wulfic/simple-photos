@@ -235,6 +235,11 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
   - **DONE step 4:** `GET /ai/pets/suggestions` + `POST …/dismiss` (generic `suggest<S: ClusterCard>`;
     same-species only, new-model rows only; floors 0.45 / 0.55 provisional). Unit 828/828; species
     test watched RED (cat look-alike offered) with the filter removed.
+  - **DONE step 5 (web):** `ClusterSuggestionsView` (was PeopleSuggestionsView) takes `kind`; copy in
+    pure `reviewCopy`/`cardName`/`bannerText`; shared `SuggestionsBanner`; `/albums/smart-pets/suggestions`.
+    vitest 575/575, tsc 0. **Browser-checked** (seeded local release server, Playwright): Pets banner
+    "2 possible matches" → fragment first → Not the same → Same pet → toast "Merged 2 pets into “Henry”
+    Undo" → list Henry + cat, banner gone; the 0.95 look-alike cat never offered.
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).

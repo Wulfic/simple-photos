@@ -13,6 +13,9 @@ import {
   dismissed,
   withoutClusters,
   pairKey,
+  reviewCopy,
+  cardName,
+  bannerText,
   type MergeCandidate,
   type SuggestionPair,
 } from "./clusterMerge";
@@ -103,5 +106,32 @@ describe("review queue", () => {
 
   it("pairKey ignores direction", () => {
     expect(pairKey(pair(9, 3))).toBe(pairKey(pair(3, 9)));
+  });
+});
+
+describe("review copy (O3)", () => {
+  it("speaks of pets on the Pets screens and people on the People screens", () => {
+    const pet = reviewCopy("pet");
+    expect([pet.title, pet.sameLabel, pet.listPath, pet.suggestionsPath]).toEqual([
+      "Same pet?",
+      "Same pet",
+      "/albums/smart-pets",
+      "/albums/smart-pets/suggestions",
+    ]);
+    expect(pet.question).not.toMatch(/person/);
+    const face = reviewCopy("face");
+    expect([face.title, face.listPath]).toEqual(["Same person?", "/albums/smart-people"]);
+  });
+
+  it("names an unnamed pet by species and keeps real names", () => {
+    expect(cardName("pet", { label: null, species: "dog" })).toBe("Unknown dog");
+    expect(cardName("pet", { label: " ", species: "cat" })).toBe("Unknown cat");
+    expect(cardName("pet", { label: "Henry", species: "dog" })).toBe("Henry");
+    expect(cardName("face", { label: null })).toBe("Unknown Person");
+  });
+
+  it("counts matches in the banner", () => {
+    expect(bannerText("pet", 1)).toBe("1 possible match — the same pet may be listed more than once.");
+    expect(bannerText("face", 3)).toMatch(/^3 possible matches — the same person/);
   });
 });

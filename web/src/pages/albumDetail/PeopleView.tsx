@@ -13,6 +13,7 @@ import SmartClusterList from "./SmartClusterList";
 import SmartAlbumDetail from "./SmartAlbumDetail";
 import { resolvePhotosByServerId } from "./resolveServerPhotos";
 import { clusterFaceBox } from "../../utils/thumbnailCss";
+import { SuggestionsBanner } from "./ClusterSuggestionsView";
 
 const PersonIcon = (
   <svg className="w-10 h-10 text-fg-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -77,19 +78,9 @@ export function PeopleView() {
           <div className="mb-4 rounded-lg border border-accent-500/30 bg-accent-500/10 px-4 py-3 text-sm text-fg">
             Choose the correct person for this face.
           </div>
-        ) : suggestions > 0 ? (
-          <button
-            onClick={() => navigate("/albums/smart-people/suggestions")}
-            className="mb-4 w-full flex items-center justify-between gap-3 rounded-lg border border-accent-500/30 bg-accent-500/10 px-4 py-3 text-sm text-fg hover:bg-accent-500/20 transition-colors"
-            data-testid="people-suggestions-banner"
-          >
-            <span>
-              {suggestions} possible {suggestions === 1 ? "match" : "matches"} — the same person
-              may be listed more than once.
-            </span>
-            <span className="font-semibold text-accent-500 shrink-0">Review</span>
-          </button>
-        ) : undefined
+        ) : (
+          <SuggestionsBanner kind="face" count={suggestions} />
+        )
       }
       toCard={(cluster) => ({
         key: cluster.id,
