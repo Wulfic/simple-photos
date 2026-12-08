@@ -10,8 +10,8 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 07:48Z):** CT132 runs `6d547a4` (migr 51; O2). Rollback image
-`rollback-a9d895e`, backup `/root/sp-deploy-backups/s23-o2-20261208-074233/` — procedure in §1 O2.
+**Box state (2026-12-08 17:19Z):** CT132 runs `cb95f67` (migr 52; O3, pets NOT yet rebuilt). Rollback image
+`rollback-71b45aa` (fix) / `rollback-6d547a4` (pre-O3), backups `s24b-o3fix-20261208-171533` / `s24-o3-20261208-154834` — procedure in §1 O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
 ---
@@ -279,6 +279,17 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     errs toward splits — a split is one "Same pet?" tap, a wrong merge has no split UI.
   - **Bug found live:** 33 `ai_processed_photos` rows outlived their photos (no FK) ⇒ "backfill left 33"
     forever ⇒ apply refused. Both counts now join `photos` (tests watched RED first).
+  - **DEPLOYED fix 2026-12-08 17:19Z** box `cb95f67` (backup `/root/sp-deploy-backups/s24b-o3fix-20261208-171533/`,
+    quick_check ok, migr 52, counts = live; image `rollback-71b45aa` = `e5d96bd1e769`). Verified: HEAD clean,
+    health 200, restarts 0, scans 17,614 = photos, 0 ERROR/WARN; dry run at 0.70 → `backfill_left=0`,
+    changed 1,008, same groups as above.
+  - **STOPPED before apply (owner OK needed).** To apply: as the owner (admin) `POST /api/ai/pets/rebuild
+    {"threshold":0.70}` → read `changed` → `{"threshold":0.70,"dry_run":false,"expect_changed":<changed>}`.
+    Undo: `POST /api/ai/pets/rebuild/undo {"batch_id":…,"dry_run":false}` (refused while a later pet merge
+    is live). Then check the Pets list + "Same pet?" queue size (only computed once switched).
+  - **Owed (owner):** OK the 0.70 rebuild (or pick 0.65 for fewer, bigger groups); name the big unnamed
+    cat; list your pets (the 12-08 answer had no list); install the APK (Android pet review not
+    device-checked).
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).
