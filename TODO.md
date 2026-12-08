@@ -10,7 +10,7 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 17:24Z):** CT132 runs `cb95f67` (migr 52). **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
+**Box state (2026-12-08 18:01Z):** CT132 runs `b460592` (migr 52; /api 404 fix). Rollback image `rollback-cb95f67`, backup `s25-404-20261208-174737`. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
 `s25-o3apply-20261208-172354`). Rollback image `rollback-71b45aa` / `rollback-6d547a4` (pre-O3) — procedure in TODO-completed §4j O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
@@ -40,7 +40,12 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
       (it passed via the SPA fallback; so did its `/downloads/android` APK check). The container was up and correct
       (verified: HEAD `bb6b9a1`, `/health` 200, `/api/nope` 404 JSON, `/albums` html, APK sha unchanged, restarts 0).
       The install.sh/ps1 compose healthchecks use `/api/health` too ⇒ **fix:** `/api/health` is a real alias of
-      `/health` (E2E `test_118`), scripts poll `/health` + `/api/downloads/android`. Redeploy with the fix.
+      `/health` (E2E `test_118`), scripts poll `/health` + `/api/downloads/android`.
+      **DEPLOYED 2026-12-08 18:01Z** box `b460592` (backup `s25-404-20261208-174737`, image `rollback-cb95f67` =
+      `faed4c856559`). Verified: HEAD clean, restarts 0, docker health `healthy`, `/health` + `/api/health` 200,
+      `/api/no-such-endpoint` 404 `{"error":"Not found"}`, `/api/photos` 401 JSON, `/albums/smart-pets` html, APK sha
+      `f51848ea…` unchanged, census 0 ERROR / 0 WARN. (This run's box script was the pre-fix copy already in memory
+      — its APK line still says `/downloads/android`; the next deploy runs the fixed one.)
 - [x] **Log census grep was blind** — fixed `a368656`: box tooling committed in `scripts/box/` (`box.ps1`,
       `census.sh` strips ANSI, `backup-db.sh NAME=…`), `tests/test_119_box_scripts.py` (watched RED as 0/0).
       Live census 17:19Z boot: 0 ERROR, 1 WARN (sqlx slow statement on a blob-id SELECT) — watch.
