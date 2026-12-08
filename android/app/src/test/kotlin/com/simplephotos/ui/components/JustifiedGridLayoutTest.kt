@@ -1,213 +1,144 @@
 package com.simplephotos.ui.components
 
-import org.junit.Assert.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Unit tests for the JustifiedGrid layout algorithm.
+ * The production [computeRows] (JustifiedGrid.kt) — this used to test a private
+ * COPY of the algorithm, which is how Android went without the web's look-back
+ * for months (Q3). The vectors match the web's `justifiedLayout.test.ts`.
  *
- * The computeRows function is the core layout engine — it packs items
- * into rows with proportional widths based on aspect ratios, similar
- * to the web's JustifiedGrid.tsx.
+ * Q3: a row of several photos is never squeezed below MIN_ROW_FRACTION × target;
+ * the photo that would squeeze it starts the next row instead.
  */
 class JustifiedGridLayoutTest {
 
-    /**
-     * Mirror of the production computeRows algorithm from JustifiedGrid.kt.
-     * Kept here to avoid depending on Compose runtime.
-     */
-    private data class LayoutRow(
-        val startIdx: Int,
-        val count: Int,
-        val height: Float,
-        val isFull: Boolean
-    )
+    private val phoneW = 411f
+    private val gap = 4f
+    private val p = 0.75f   // 3:4 portrait
+    private val l = 1.33f   // 4:3 landscape
+    private val eps = 0.01f
 
-    private fun computeRows(
-        aspectRatios: List<Float>,
-        containerWidth: Float,
-        targetRowHeight: Float,
-        gap: Float,
-        breakBefore: Set<Int> = emptySet()
-    ): List<LayoutRow> {
-        if (aspectRatios.isEmpty() || containerWidth <= 0f) return emptyList()
-        val rows = mutableListOf<LayoutRow>()
-        var rowStart = 0
-        var rowAspectSum = 0f
+    /** Every invariant the layout promises, for any input. */
+    private fun assertInvariants(rows: List<LayoutRow>, aspects: List<Float>, width: Float, target: Float) {
+        var next = 0
+        for (row in rows) {
+            assertEquals("rows must be contiguous", next, row.startIdx)
+            assertTrue(row.count > 0)
+            next += row.count
+            val ars = aspects.subList(row.startIdx, row.startIdx + row.count)
+            val used = ars.sumOf { (it * row.height).toDouble() }.toFloat() + (row.count - 1) * gap
+            if (row.count > 1) {
+                assertTrue(
+                    "row @${row.startIdx} $ars squeezed to ${row.height} (w=$width t=$target)",
+                    row.height >= target * MIN_ROW_FRACTION - eps,
+                )
+            }
+            if (row.isFull) {
+                assertEquals("full row must fill the width", width, used, 0.5f)
+                assertTrue(row.height <= target * MAX_ROW_FRACTION + eps)
+            } else {
+                assertTrue("row @${row.startIdx} overflows: $used > $width", used <= width + 0.5f)
+                assertTrue(row.height <= target * MAX_ROW_FRACTION + eps)
+            }
+        }
+        assertEquals(aspects.size, next)
+    }
 
-        for (i in aspectRatios.indices) {
-            // Force-break: flush the current row before this item
-            if (i in breakBefore && i > rowStart) {
-                val count = i - rowStart
-                val totalGap = (count - 1) * gap
-                val naturalWidth = rowAspectSum * targetRowHeight + totalGap
-                val isFull = naturalWidth >= containerWidth
-                val rowHeight = if (isFull) {
-                    (containerWidth - totalGap) / rowAspectSum
-                } else {
-                    incompleteRowHeight(rowAspectSum, totalGap, containerWidth, targetRowHeight)
+    /** Deterministic library-like sequence (LCG) — same pool and generator as the web test. */
+    private fun library(n: Int, seed: Long): List<Float> {
+        val pool = listOf(0.45f, 0.56f, p, p, p, 1f, l, l, 1.78f, 3f)
+        var s = seed
+        return List(n) {
+            s = (s * 1103515245L + 12345L) % 2147483648L
+            pool[(s % pool.size).toInt()]
+        }
+    }
+
+    @Test
+    fun portraitPlusTwoLandscapes_onPhone_secondLandscapeMovesDown() {
+        // Before Q3 Android kept all three at 118 dp (target 180).
+        val rows = computeRows(listOf(p, l, l), phoneW, 180f, gap)
+        assertEquals(0, rows[0].startIdx); assertEquals(2, rows[0].count); assertTrue(rows[0].isFull)
+        assertEquals(407f / (p + l), rows[0].height, eps)
+        assertEquals(2, rows[1].startIdx); assertEquals(1, rows[1].count); assertFalse(rows[1].isFull)
+    }
+
+    @Test
+    fun twoPortraitsPlusPanorama_panoramaGetsItsOwnRow() {
+        val rows = computeRows(listOf(p, p, 4f), phoneW, 180f, gap)
+        assertEquals(listOf(2, 1), rows.map { it.count })
+        assertEquals(407f / (2 * p), rows[0].height, eps)
+        // The last row, but a panorama: as tall as fits the width, not the target.
+        assertFalse(rows[1].isFull)
+        assertEquals(phoneW / 4f, rows[1].height, eps)
+    }
+
+    @Test
+    fun lonePortraitBeforeWidePhoto_keepsItsSizeInsteadOfFillingTheWidth() {
+        // With the wide photo the row would be 114 dp (< 126); alone at full
+        // width the portrait would be 734 dp tall — so it renders like a last row.
+        val rows = computeRows(listOf(0.56f, 3f), phoneW, 180f, gap)
+        assertEquals(1, rows[0].count); assertFalse(rows[0].isFull)
+        assertEquals(phoneW * 0.35f / 0.56f, rows[0].height, eps)
+        assertEquals(1, rows[1].startIdx); assertFalse(rows[1].isFull)   // last row
+        assertEquals(phoneW / 3f, rows[1].height, eps)
+    }
+
+    @Test
+    fun neverSqueezesAMultiPhotoRow_onAnyWidthOrThumbnailSize() {
+        for (width in listOf(360f, 411f, 800f, 1400f)) {
+            for (target in listOf(120f, 180f, 240f, 280f, 320f, 400f)) {
+                for (seed in listOf(1L, 7L, 42L)) {
+                    val aspects = library(400, seed)
+                    assertInvariants(computeRows(aspects, width, target, gap), aspects, width, target)
                 }
-                rows.add(LayoutRow(startIdx = rowStart, count = count, height = rowHeight, isFull = isFull))
-                rowStart = i
-                rowAspectSum = 0f
-            }
-
-            rowAspectSum += aspectRatios[i]
-            val itemCount = i - rowStart + 1
-            val totalGap = (itemCount - 1) * gap
-            val naturalWidth = rowAspectSum * targetRowHeight + totalGap
-
-            if (naturalWidth >= containerWidth) {
-                val availableWidth = containerWidth - totalGap
-                val rowHeight = availableWidth / rowAspectSum
-                rows.add(LayoutRow(startIdx = rowStart, count = itemCount, height = rowHeight, isFull = true))
-                rowStart = i + 1
-                rowAspectSum = 0f
             }
         }
-
-        // Last incomplete row — boost height so items span at least 35% of container
-        if (rowStart < aspectRatios.size) {
-            val count = aspectRatios.size - rowStart
-            val lastAspects = aspectRatios.subList(rowStart, aspectRatios.size)
-            val aspectSum = lastAspects.sum()
-            val gapTotal = (count - 1) * gap
-            val rowHeight = incompleteRowHeight(aspectSum, gapTotal, containerWidth, targetRowHeight)
-            rows.add(LayoutRow(
-                startIdx = rowStart,
-                count = count,
-                height = rowHeight,
-                isFull = false
-            ))
-        }
-
-        return rows
-    }
-
-    private fun incompleteRowHeight(
-        aspectSum: Float,
-        totalGapPx: Float,
-        containerWidth: Float,
-        targetRowHeight: Float
-    ): Float {
-        val minWidth = containerWidth * 0.35f
-        val desiredHeight = (minWidth - totalGapPx) / aspectSum
-        val maxHeight = targetRowHeight * 2f
-        return desiredHeight.coerceIn(targetRowHeight, maxHeight)
     }
 
     @Test
-    fun emptyList_returnsNoRows() {
-        val rows = computeRows(emptyList(), 1080f, 240f, 4f)
-        assertTrue(rows.isEmpty())
+    fun panoramaLookBack_wideRowDefersThePanorama() {
+        // With the panorama: 1380 / 11.5 = 120; without: 1384 / 7.5 = 184.5.
+        val rows = computeRows(listOf(1.5f, 1.5f, 1.5f, 1.5f, 1.5f, 4f), 1400f, 180f, gap)
+        assertEquals(5, rows[0].count); assertTrue(rows[0].isFull)
+        assertEquals(1384f / 7.5f, rows[0].height, eps)
+        assertEquals(5, rows[1].startIdx)
     }
 
     @Test
-    fun singleItem_returnsOneRow() {
-        val rows = computeRows(listOf(1.5f), 1080f, 240f, 4f)
-        assertEquals(1, rows.size)
-        assertEquals(0, rows[0].startIdx)
-        assertEquals(1, rows[0].count)
+    fun emptyInputAndZeroWidth_returnNoRows() {
+        assertTrue(computeRows(emptyList(), phoneW, 180f, gap).isEmpty())
+        assertTrue(computeRows(listOf(1f, 1f), 0f, 180f, gap).isEmpty())
+    }
+
+    // ── breakBefore (day groups) ─────────────────────────────────────────────
+
+    @Test
+    fun breakBefore_forcesNewRow_andKeepsInvariants() {
+        val aspects = library(60, 3)
+        val breaks = setOf(5, 17, 18, 40)
+        val rows = computeRows(aspects, phoneW, 180f, gap, breakBefore = breaks)
+        for (b in breaks) assertTrue("index $b must start a row", rows.any { it.startIdx == b })
+        assertInvariants(rows, aspects, phoneW, 180f)
     }
 
     @Test
-    fun allSquareItems_packsMultiplePerRow() {
-        // Five 1:1 items at 1080px wide, target 240px row height
-        val aspects = List(5) { 1.0f }
-        val rows = computeRows(aspects, 1080f, 240f, 4f)
-        assertTrue(rows.isNotEmpty())
-        assertEquals(5, rows.sumOf { it.count })
-    }
-
-    @Test
-    fun mixedAspectRatios_respectsOrder() {
-        val aspects = listOf(0.5f, 1.0f, 2.0f, 0.75f, 1.33f)
-        val rows = computeRows(aspects, 1080f, 240f, 4f)
-        assertEquals(5, rows.sumOf { it.count })
-        var expectedStart = 0
-        for (row in rows) {
-            assertEquals(expectedStart, row.startIdx)
-            expectedStart += row.count
-        }
-    }
-
-    @Test
-    fun wideContainer_fitsMorePerRow() {
-        val aspects = List(10) { 1.5f }
-        val narrowRows = computeRows(aspects, 540f, 200f, 4f)
-        val wideRows = computeRows(aspects, 1080f, 200f, 4f)
-        assertTrue(wideRows.size <= narrowRows.size)
-    }
-
-    @Test
-    fun extremeAspectRatios_handled() {
-        // Very thin portrait (0.1) and very wide panorama (10.0)
-        val aspects = listOf(0.1f, 10.0f)
-        val rows = computeRows(aspects, 1080f, 240f, 4f)
-        assertEquals(2, rows.sumOf { it.count })
-    }
-
-    @Test
-    fun rowHeight_withinReasonableRange() {
-        val aspects = listOf(1.5f, 1.0f, 2.0f)
-        val targetH = 240f
-        val rows = computeRows(aspects, 1080f, targetH, 4f)
-        for (row in rows) {
-            assertTrue("Row height ${row.height} too small", row.height > targetH * 0.3f)
-            assertTrue("Row height ${row.height} too large", row.height < targetH * 3f)
-        }
-    }
-
-    @Test
-    fun portraitPhotos_allAccountedFor() {
-        val aspects = listOf(0.67f, 0.75f, 0.56f, 0.67f, 0.75f)
-        val rows = computeRows(aspects, 1080f, 240f, 4f)
-        assertEquals(5, rows.sumOf { it.count })
-    }
-
-    // ── breakBefore tests ───────────────────────────────────────────────────
-
-    @Test
-    fun breakBefore_forcesNewRow() {
-        // 6 square items, break before index 3 → should get at least 2 logical groups
-        val aspects = List(6) { 1.0f }
-        val rows = computeRows(aspects, 1080f, 240f, 4f, breakBefore = setOf(3))
-        assertEquals(6, rows.sumOf { it.count })
-        // Index 3 must be the start of a row
-        assertTrue("Index 3 should start a row", rows.any { it.startIdx == 3 })
-    }
-
-    @Test
-    fun breakBefore_atZero_noEffect() {
-        // Break at index 0 should not create an empty row
-        val aspects = List(4) { 1.0f }
-        val rows = computeRows(aspects, 1080f, 240f, 4f, breakBefore = setOf(0))
+    fun breakBefore_atZero_noEmptyRow() {
+        val rows = computeRows(List(4) { 1f }, 1080f, 240f, gap, breakBefore = setOf(0))
         assertEquals(4, rows.sumOf { it.count })
-        assertTrue(rows.first().startIdx == 0)
         assertTrue(rows.first().count > 0)
     }
 
     @Test
-    fun breakBefore_multipleBreaks() {
-        // 9 items with breaks at 3 and 6 → 3 groups
-        val aspects = List(9) { 1.0f }
-        val rows = computeRows(aspects, 1080f, 240f, 4f, breakBefore = setOf(3, 6))
-        assertEquals(9, rows.sumOf { it.count })
-        assertTrue("Index 3 should start a row", rows.any { it.startIdx == 3 })
-        assertTrue("Index 6 should start a row", rows.any { it.startIdx == 6 })
-    }
-
-    @Test
-    fun breakBefore_flushedRowRespectstargetHeight() {
-        // Break forces a short row — its height should be boosted but capped at 2× target
-        val aspects = listOf(0.5f, 0.5f, 1.0f, 1.0f, 1.0f)
-        val targetH = 240f
-        val rows = computeRows(aspects, 1080f, targetH, 4f, breakBefore = setOf(2))
-        // The first row (items 0-1) is flushed short — height ≤ 2× target
-        val firstRow = rows.first()
-        assertEquals(0, firstRow.startIdx)
-        assertTrue(firstRow.count <= 2)
-        assertFalse("Flushed incomplete row should not be full", firstRow.isFull)
-        assertTrue("Flushed row height should not exceed 2× target", firstRow.height <= targetH * 2f)
+    fun breakBefore_flushedShortRow_isNotFullAndCapped() {
+        val target = 240f
+        val rows = computeRows(listOf(0.5f, 0.5f, 1f, 1f, 1f), 1080f, target, gap, breakBefore = setOf(2))
+        val first = rows.first()
+        assertEquals(0, first.startIdx); assertEquals(2, first.count)
+        assertFalse("flushed incomplete row should not be full", first.isFull)
+        assertTrue(first.height <= target * MAX_ROW_FRACTION)
     }
 }

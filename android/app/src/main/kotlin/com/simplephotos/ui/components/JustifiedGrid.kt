@@ -2,9 +2,9 @@
  * Justified flex-row grid — Google-Photos-style layout where photos maintain
  * their natural aspect ratios.  Each row is filled by items whose widths are
  * proportional to their aspect ratio so the row fills the container width
- * exactly.  The last (incomplete) row uses the target height without stretching.
+ * exactly.  The last (incomplete) row keeps natural widths without stretching.
  *
- * Port of the web JustifiedGrid.tsx compute-rows algorithm.
+ * Port of the web `justifiedLayout.ts` packing rules (incl. the Q3 minimum row height).
  */
 package com.simplephotos.ui.components
 
@@ -24,12 +24,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
+import kotlin.math.abs
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 // ── Data types ──────────────────────────────────────────────────────────────
+
+/**
+ * A row of several photos is never fitted shorter than this fraction of the
+ * target height (Q3) — the photo that would squeeze it starts the next row.
+ * Same value as the web's `justifiedLayout.ts`.
+ */
+internal const val MIN_ROW_FRACTION = 0.7f
+
+/**
+ * A row is never fitted taller than this × target; one that would be (a lone
+ * portrait left behind) keeps natural widths instead, like the last row.
+ */
+internal const val MAX_ROW_FRACTION = 2f
 
 internal data class LayoutRow(
     val startIdx: Int,
@@ -39,12 +53,22 @@ internal data class LayoutRow(
 )
 
 /**
- * Compute justified rows using a greedy algorithm.
+ * Compute justified rows using a greedy algorithm with look-back — the same
+ * rules as the web's `justifiedLayout.ts` (shared test vectors).
  *
  * For each row the total "natural width at targetHeight" of accumulated items
  * is tracked.  Once it exceeds [containerWidthPx] the row is closed and its
- * actual height shrunk so everything fits exactly.  The last row keeps the
- * target height and is left-aligned.
+ * actual height shrunk so everything fits exactly.
+ *
+ * Including the item that overshoots can collapse the row height — a panorama,
+ * or simply a portrait plus two landscapes on a phone — and crush every photo
+ * on the row. So the row height is compared *with* vs *without* that item:
+ *  - with it the row would fall below [MIN_ROW_FRACTION] × target ⇒ the item
+ *    starts the next row (Q3: a portrait never shrinks to a sliver);
+ *  - otherwise whichever lands closer to the target wins.
+ * A row left behind that would have to grow past [MAX_ROW_FRACTION] × target to
+ * fill the width keeps natural widths instead, as do the last row and a row
+ * flushed by [breakBefore]. Single-item rows are exempt from the minimum.
  *
  * @param breakBefore   Set of item indices that MUST start a new row (e.g. day
  *                      group boundaries).  The row currently being built is
@@ -59,23 +83,34 @@ internal fun computeRows(
 ): List<LayoutRow> {
     if (containerWidthPx <= 0f || aspectRatios.isEmpty()) return emptyList()
 
+    val minHeight = targetRowHeightPx * MIN_ROW_FRACTION
+    val maxHeight = targetRowHeightPx * MAX_ROW_FRACTION
     val rows = mutableListOf<LayoutRow>()
+
+    fun incompleteRow(start: Int, count: Int, aspectSum: Float) = LayoutRow(
+        startIdx = start,
+        count = count,
+        height = incompleteRowHeight(aspectSum, count, containerWidthPx, targetRowHeightPx, gapPx),
+        isFull = false,
+    )
+
+    /** Close `[start, start + count)` as one row that should fill the width. */
+    fun closeRow(start: Int, count: Int, aspectSum: Float) {
+        val fitted = fittedRowHeight(aspectSum, count, containerWidthPx, gapPx)
+        rows.add(
+            if (fitted <= maxHeight) LayoutRow(startIdx = start, count = count, height = fitted, isFull = true)
+            else incompleteRow(start, count, aspectSum)
+        )
+    }
+
     var rowStart = 0
     var rowAspectSum = 0f
 
     for (i in aspectRatios.indices) {
-        // Force-break: flush the current row before this item
+        // Force-break: flush the current row before this item. It never
+        // overshot (it would have been closed), so it can't fill the width.
         if (i in breakBefore && i > rowStart) {
-            val count = i - rowStart
-            val totalGap = (count - 1) * gapPx
-            val naturalWidth = rowAspectSum * targetRowHeightPx + totalGap
-            val isFull = naturalWidth >= containerWidthPx
-            val rowHeight = if (isFull) {
-                (containerWidthPx - totalGap) / rowAspectSum
-            } else {
-                incompleteRowHeight(rowAspectSum, totalGap, containerWidthPx, targetRowHeightPx)
-            }
-            rows.add(LayoutRow(startIdx = rowStart, count = count, height = rowHeight, isFull = isFull))
+            rows.add(incompleteRow(rowStart, i - rowStart, rowAspectSum))
             rowStart = i
             rowAspectSum = 0f
         }
@@ -86,31 +121,40 @@ internal fun computeRows(
         val naturalWidth = rowAspectSum * targetRowHeightPx + totalGap
 
         if (naturalWidth >= containerWidthPx) {
-            val availableWidth = containerWidthPx - totalGap
-            val rowHeight = availableWidth / rowAspectSum
-            rows.add(LayoutRow(startIdx = rowStart, count = itemCount, height = rowHeight, isFull = true))
-            rowStart = i + 1
-            rowAspectSum = 0f
+            val heightWith = fittedRowHeight(rowAspectSum, itemCount, containerWidthPx, gapPx)
+            val sumWithout = rowAspectSum - aspectRatios[i]
+            // Without i the row didn't overshoot, so it is never below the target.
+            val heightWithout = if (itemCount > 1) {
+                fittedRowHeight(sumWithout, itemCount - 1, containerWidthPx, gapPx)
+            } else Float.POSITIVE_INFINITY
+            val deferItem = itemCount > 1 && (
+                heightWith < minHeight ||
+                    abs(heightWithout - targetRowHeightPx) <= abs(heightWith - targetRowHeightPx)
+                )
+
+            if (deferItem) {
+                closeRow(rowStart, itemCount - 1, sumWithout)
+                rowStart = i
+                rowAspectSum = aspectRatios[i]
+            } else {
+                closeRow(rowStart, itemCount, rowAspectSum)
+                rowStart = i + 1
+                rowAspectSum = 0f
+            }
         }
     }
 
-    // Last incomplete row — boost height so items span at least 35% of container
     if (rowStart < aspectRatios.size) {
-        val count = aspectRatios.size - rowStart
-        val lastAspects = aspectRatios.subList(rowStart, aspectRatios.size)
-        val aspectSum = lastAspects.sum()
-        val gapTotal = (count - 1) * gapPx
-        val rowHeight = incompleteRowHeight(aspectSum, gapTotal, containerWidthPx, targetRowHeightPx)
-        rows.add(LayoutRow(
-            startIdx = rowStart,
-            count = count,
-            height = rowHeight,
-            isFull = false
-        ))
+        val aspectSum = aspectRatios.subList(rowStart, aspectRatios.size).sum()
+        rows.add(incompleteRow(rowStart, aspectRatios.size - rowStart, aspectSum))
     }
 
     return rows
 }
+
+/** Row height for a run of items that must fill the container width exactly. */
+private fun fittedRowHeight(aspectSum: Float, itemCount: Int, containerWidthPx: Float, gapPx: Float): Float =
+    (containerWidthPx - (itemCount - 1) * gapPx) / aspectSum
 
 /** One LazyColumn slot: a day header or a row of photos. */
 internal data class RenderEntry(
@@ -175,19 +219,23 @@ internal fun slotKeys(entries: List<RenderEntry>, keyOfItem: (Int) -> Any): List
 }
 
 /**
- * Compute a boosted row height for incomplete rows so items span at least
- * 35 % of the container width, capped at 2× the target height.
+ * Height of a row that does not fill the width (the last row, a flushed day
+ * group, a lone portrait left behind): items span at least 35 % of the
+ * container, never below the target, capped at [MAX_ROW_FRACTION] × target —
+ * and never so tall that natural widths overflow the container (a panorama
+ * alone on the last row used to render wider than the screen).
  */
 private fun incompleteRowHeight(
     aspectSum: Float,
-    totalGapPx: Float,
+    itemCount: Int,
     containerWidthPx: Float,
-    targetRowHeightPx: Float
+    targetRowHeightPx: Float,
+    gapPx: Float,
 ): Float {
-    val minWidth = containerWidthPx * 0.35f
-    val desiredHeight = (minWidth - totalGapPx) / aspectSum
-    val maxHeight = targetRowHeightPx * 2f
-    return desiredHeight.coerceIn(targetRowHeightPx, maxHeight)
+    val totalGapPx = (itemCount - 1) * gapPx
+    val desiredHeight = (containerWidthPx * 0.35f - totalGapPx) / aspectSum
+    val balanced = desiredHeight.coerceIn(targetRowHeightPx, targetRowHeightPx * MAX_ROW_FRACTION)
+    return minOf(balanced, fittedRowHeight(aspectSum, itemCount, containerWidthPx, gapPx))
 }
 
 // ── Composable ──────────────────────────────────────────────────────────────
