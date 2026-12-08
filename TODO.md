@@ -76,7 +76,10 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
       videos with no `content_hash`); remap ids in local manifests if it shows up. No loss seen.
 
 ## 2b. Owner report (2026-12-08, session 25) — work AFTER §2
-Recorded as reported; each needs a measurement before a plan (same rule as §1). Client named where the owner
+Recorded as reported; each needs a measurement before a plan (same rule as §1). **Owner answers 12-08:** Q3 = keep the justified
+layout but enforce a minimum tile size (a portrait moves to the next row instead of shrinking), **both clients**;
+Q6 = BOTH directions (normal photos marked pano AND real panos missed); Q7 + Q9 = **phone and browser**;
+Q4 ⋮ menu = Slideshow, Rename, Set cover, Delete. Client named where the owner
 named it; "both?" = check web too. Prior notes to read first are in brackets.
 - [ ] **Q1 Android: Back inside a secure album leaves the Secure Gallery.** Phone Back from a secure album goes
       to the normal gallery; it should return to the Secure Gallery screen. [L3 Secure screen, nav back stack]
