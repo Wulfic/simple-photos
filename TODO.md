@@ -10,7 +10,7 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 22:33Z):** CT132 runs `894f96a` (migr 52; Q2 APK). Rollback image `rollback-8a8fe54`, backup `s27-q2-20261208-223124`; before that `rollback-b460592` / `s26-q1-20261208-215543`. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
+**Box state (2026-12-08 22:52Z):** CT132 runs `bd47dee` (migr 52; Q3 APK + web). Rollback image `rollback-894f96a`, backup `s28-q3-20261208-225103`; before that `rollback-8a8fe54` / `s27-q2-20261208-223124`, `rollback-b460592` / `s26-q1-20261208-215543`. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
 `s25-o3apply-20261208-172354`). Rollback image `rollback-71b45aa` / `rollback-6d547a4` (pre-O3) — procedure in TODO-completed §4j O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
@@ -130,7 +130,7 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       **DEPLOYED 2026-12-08 22:33Z** box `894f96a` (backup `s27-q2-20261208-223124`, image `rollback-8a8fe54` =
       `1e1932a5625c`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
       404 JSON, served APK sha `4e86d827…` = local build = downloaded, census 0 ERROR / 0 WARN.
-- [ ] **Q3 Justified grid makes portrait photos tiny.** Rows are built, columns aren't — a row with a pano or
+- [x] **Q3 Justified grid makes portrait photos tiny.** Rows are built, columns aren't — a row with a pano or
       several landscapes shrinks portraits until they're hard to see. Grid needs reworking (both?).
       [justified-grid-pano-lookback 06-19, A3/#51 virtualization, N6 scroller]
       **Measured (session 28)** on the live library (6,181 gallery photos, 1,047 days, 3,930 portraits, only 8 wider
@@ -165,6 +165,10 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       simple-photos-server:latest` · `git reset --hard 894f96a` · `tar -C web -xzf <B>/web-dist.tgz` ·
       `cp <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
       restarts 0, served APK sha = local build, census.
+      **DEPLOYED 2026-12-08 22:52Z** box `bd47dee` (backup `s28-q3-20261208-225103`, image `rollback-894f96a` =
+      `d7405a83a7b3`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404 JSON, served APK sha `2c04468a…` = local build, served `JustifiedGrid-CHv1-cgr.js` = local build (has
+      `isFull`), census 0 ERROR / 0 WARN.
 - [ ] **Q4 Album ⋮ menu everywhere, with Slideshow.** Every opened album gets a top-right 3-dot menu with options
       such as Delete; **Slideshow is the big missing one** (both?). [burst-secure-search-slideshow 06-22]
 - [ ] **Q5 Multi-window: grey out "New window" at the limit** instead of saying "limit reached". [#21 todo2]
@@ -180,11 +184,14 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `4e86d827…` from the Q2 deploy, box `894f96a` — supersedes the Q1 / O3 APKs):**
+**Q items (APK `2c04468a…` from the Q3 deploy, box `bd47dee` — supersedes the Q1 / Q2 / O3 APKs):**
 - Q1 open a secure album → phone Back = Secure Gallery list (still unlocked); in the viewer Back = the album; in
   Edit Back = leave edit; picker / selection close first.
 - Q2 gallery day headers show a circle while just browsing; one tap selects the whole day (enters selection),
   circle fills green; tap again clears the day. Check it looks right in light + dark.
+- Q3 phone gallery at Normal and Large: no row of tiny portraits next to landscapes; a panorama sits on its own row
+  and never runs off the right edge; rarely a lone portrait sits left-aligned with space beside it (by design).
+  Browser (desktop + a narrow window): same — desktop should look unchanged.
 
 **O items (install the Q2 APK above, then):**
 - O2/O3 People + Pets: answer some "Same person?" / "Same pet?" pairs (Pets: dog #76 vs Henry first), try
