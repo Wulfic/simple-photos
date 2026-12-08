@@ -10,8 +10,8 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 06:39Z):** CT132 runs `a9d895e` (migr 50; O6). Rollback image
-`rollback-3e5c7f8`, backup `/root/sp-deploy-backups/s22-o6-20261208-063723/` — procedure in §1 O6.
+**Box state (2026-12-08 07:48Z):** CT132 runs `6d547a4` (migr 51; O2). Rollback image
+`rollback-a9d895e`, backup `/root/sp-deploy-backups/s23-o2-20261208-074233/` — procedure in §1 O2.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
 ---
@@ -153,6 +153,19 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     string in the served bundle, served APK sha = local build, one read-only GET
     `/api/ai/faces/suggestions` as the owner (count, top similarities, elapsed from the log line —
     expect ≈ 28 listed + ≤ 66 fragment pairs minus Secure-only), ERROR/WARN census.
+    **Backup 12-08 07:42Z** `/root/sp-deploy-backups/s23-o2-20261208-074233/` (keyed DB export,
+    quick_check ok, migr 50, 17,605 / 22,608 / 54,275 = live, APK, web-dist.tgz, GIT_HEAD,
+    SHA256SUMS) + image `rollback-a9d895e` (`0db8d1072163`).
+  - **DEPLOYED 2026-12-08 07:48Z** box `6d547a4` (= origin/dev) via `deploy-fresh.ps1 -Branch dev
+    -NoWipe -SkipAssets`. Verified: HEAD clean, image `2759818905f5` started 07:48:19Z, restarts 0,
+    health 200, `/api/photos` unauth 401, index 200, **migr 51 + 4 tables**, counts = backup, O2
+    string in served `AlbumDetail-B-7QOQO7.js`, served APK `fe19e5c1…` = local build. Live
+    suggestions (owner, read-only GET, 10-min token): **HTTP 200 in 0.85 s, 47 pairs** (25 listed,
+    22 fragment; 73 candidates, 26 Secure-only withheld; top 0.518), every pair has covers. Census
+    since boot (ANSI stripped) **0 ERROR / 0 WARN** (2,363 lines). No merge was run on live.
+  - **Owed (owner):** install the APK. People → "47 possible matches · Review": answer some pairs
+    (Same person / Not the same); try Select → Merge → Undo on both clients; Pets → Select → Merge.
+    Your answers are the precision measure — `cluster_merges` / `cluster_pair_verdicts` count them.
 - [ ] **O3 Pet detection is poor.** Quantify misses / false positives before changing anything.
       Owner 12-03: still poor on the updated APK.
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
