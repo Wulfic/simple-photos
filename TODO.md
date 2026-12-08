@@ -80,6 +80,56 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
       photos of the same person). Clustering quality, not a display bug. N8 (archive §4g) is the
       baseline: threshold 0.46, cannot-link, repair batch `ebb56da8…`. **Owner 12-03: still
       reproduces on the updated APK, AFTER the N8 repair** ⇒ N8 did not fix the split case.
+  - **Measured 12-08 (live snapshot 06:43Z, 11,640 faces / 5,439 people, offline numpy):** People
+    LISTS only **127** (≥ 2 photos + an eligible photo); 4,471 are one-photo, the rest Secure-only.
+    9 named (Me, mom, Emily, Grandma, troy, dad, erica, Veronica, sean). Centroid cosine between
+    listed people: median nearest 0.25, p90 0.42; **28 pairs ≥ 0.30** once cannot-link pairs are
+    dropped (top: unnamed 100-photo person vs two 2026-only people at 0.39 / 0.42; troy vs a 7-photo
+    person 0.50; Me vs a 2015 pair 0.46). Cannot-link matters: the top raw pair (0.68) shares 20
+    photos with two different faces — two people. Within one person, earliest vs latest fifth of
+    faces still score ~0.70 ⇒ the age splits are the ones the clusterer never bridged.
+    Listed↔hidden fragment pairs ≥ 0.45: 66. Top-3 face-pair linkage was no better than centroid.
+    **Pets:** 18 clusters (7 listed); the embedding is MobileNet class LOGITS — dog vs cat scores
+    0.56 ⇒ it cannot tell animals apart (O3). Pet clustering is still the pre-N8 from-scratch remap
+    (`processor::run_pet_clustering`) — a manual merge survives it (both halves map to the merged id).
+    **Existing merge endpoints** (`/ai/faces|pets/merge`): no client calls them; no transaction;
+    `[5,5]` deletes person 5 and orphans its faces; a named source's name is dropped; `person:`/`pet:`
+    tags are not rewritten; no undo.
+  - **Owner 12-08:** suggestions = visible people **AND** hidden fragments that strongly match a
+    visible person; pets get **Merge only** — pet suggestions move to O3.
+  - **Plan (5 commits):**
+    1. Server `ai/merge.rs` (faces + pets, one code path): body `{cluster_ids: [target, ...sources],
+       label?}` (back-compatible). 400 on duplicates / target among sources / < 1 source / foreign id.
+       ONE write tx: log (migration 051: `cluster_merges`, `cluster_merge_sources` = deleted rows,
+       `cluster_merge_faces` = moved detections), move, delete sources, recount, name = `label` ‖
+       target's ‖ first named source's, retag the affected photos. Returns `merge_id`.
+       `POST /ai/{faces|pets}/merge/undo {merge_id}`: re-creates the source rows (same ids + names),
+       moves back faces STILL in the target (others counted `skipped`), restores the target's name,
+       recounts, retags; 409 when already undone or the target is gone.
+    2. Server `GET /ai/faces/suggestions` → `[{target, other, similarity}]` (FaceClusterSummary
+       each, eligible representative + bbox): L2 centroids over each person's faces; listed↔listed
+       ≥ 0.30, listed↔fragment (unlisted, has an eligible photo) ≥ 0.45; drop cannot-link (a shared
+       photo whose faces score < 0.5) and pairs marked different; target = named, then more photos;
+       sorted desc, capped 200. `POST /ai/faces/suggestions/dismiss {a, b}` → `cluster_pair_verdicts`
+       (051). Read pool + `spawn_blocking`; log count + elapsed.
+    3. Web: People/Pets list "Select" mode → Merge (dialog states how many people and which name is
+       kept; a picker when names differ) → toast with Undo. People shows "N possible matches ·
+       Review" → `/albums/smart-people/suggestions`: one pair at a time, Same person (merge + Undo) /
+       Not the same (dismiss) / Skip. Logic in pure modules (node-only vitest).
+    4. Android: long-press selects on People/Pets → Merge action + same dialog → Snackbar Undo;
+       People banner → Suggestions screen with the same three buttons.
+    5. E2E (`tests/`) merge → undo → dismiss round trip; API_REFERENCE; deploy.
+  - **Tests:** server — `[5,5]` / target-in-sources / foreign id ⇒ 400 and NOTHING changed (RED on
+    HEAD for `[5,5]`); merge moves faces, keeps the source's name when the target has none, retags,
+    and undo restores rows, names, faces and tags exactly; a face moved elsewhere after the merge is
+    not dragged back; second undo ⇒ 409; suggestions rank a near pair, drop a cannot-link pair, a
+    dismissed pair, a Secure-only person and a fragment below 0.45. Web/Android — merge plan (target,
+    kept name, picker needed) and the review queue.
+  - **NOT doing:** changing automatic clustering or thresholds; fragment↔fragment pairs; pet
+    suggestions / pet embedding / pet remap algorithm (O3); a split UI; viewing photos to grade
+    suggestions — the owner's Same/Not-the-same answers are the precision measure (logged).
+  - **Rollback:** migration 051 is additive (prod migrator ignores missing) ⇒ image rollback alone.
+    A bad merge ⇒ `/merge/undo`; the merge log keeps every moved face and deleted row.
 - [ ] **O3 Pet detection is poor.** Quantify misses / false positives before changing anything.
       Owner 12-03: still poor on the updated APK.
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around

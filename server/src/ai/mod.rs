@@ -15,6 +15,7 @@ pub mod face;
 pub mod face_clustering;
 pub mod handlers;
 pub mod imagenet_labels;
+pub mod merge;
 pub mod models;
 pub mod object;
 pub mod people;

@@ -171,10 +171,21 @@ pub struct RenameFaceRequest {
     pub name: String,
 }
 
-/// Request body for merging face clusters.
+/// Request body for merging face (or pet) clusters: `cluster_ids[0]` is the
+/// cluster that remains; the rest are merged into it (see `ai::merge`).
 #[derive(Debug, Deserialize)]
 pub struct MergeFacesRequest {
     pub cluster_ids: Vec<i64>,
+    /// Name for the merged cluster. Absent = the target's name, else the first
+    /// named source's.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// Request body for undoing a merge.
+#[derive(Debug, Deserialize)]
+pub struct MergeUndoRequest {
+    pub merge_id: String,
 }
 
 /// Request body for splitting faces out of a cluster.

@@ -155,6 +155,81 @@ pub async fn rename_cluster_tags(
     Ok(photos as u64)
 }
 
+/// Re-derive every `person:*` tag on the photos of `cluster_id` from the
+/// clusters that now hold detections on them. Set-based on the caller's
+/// connection (R1), like [`rename_cluster_tags`] minus the forced new label.
+///
+/// O2: a merge or its undo moves detections between people; the photos they
+/// sit on are exactly the photos of the target (merge) or of each restored
+/// cluster (undo), so resyncing those clusters' photos covers every change.
+pub async fn resync_cluster_face_tags(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    cluster_id: i64,
+) -> anyhow::Result<()> {
+    const CLUSTER_PHOTOS: &str =
+        "SELECT photo_id FROM face_detections WHERE cluster_id = ?2 AND user_id = ?1";
+    sqlx::query(&format!(
+        "DELETE FROM photo_tags \
+         WHERE user_id = ?1 AND tag LIKE 'person:%' AND photo_id IN ({CLUSTER_PHOTOS})"
+    ))
+    .bind(user_id)
+    .bind(cluster_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(&format!(
+        "INSERT OR IGNORE INTO photo_tags (photo_id, user_id, tag, created_at) \
+         SELECT DISTINCT fd.photo_id, ?1, \
+                CASE WHEN fc.label IS NOT NULL AND fc.label != '' THEN 'person:' || fc.label \
+                     ELSE 'person:Unknown Face #' || fc.id END, \
+                datetime('now') \
+         FROM face_detections fd \
+         JOIN face_clusters fc ON fc.id = fd.cluster_id \
+         WHERE fd.user_id = ?1 AND fd.photo_id IN ({CLUSTER_PHOTOS})"
+    ))
+    .bind(user_id)
+    .bind(cluster_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Pet twin of [`resync_cluster_face_tags`]. An unnamed pet is tagged with its
+/// species (`pet:dog`) — the convention `processor::run_pet_clustering` writes
+/// (via [`apply_pet_tag`]) for nearly every pet tag in a library, so a merge
+/// does not rewrite `pet:dog` into the rename path's `pet:Unknown dog #N`.
+pub async fn resync_cluster_pet_tags(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    cluster_id: i64,
+) -> anyhow::Result<()> {
+    const CLUSTER_PHOTOS: &str =
+        "SELECT photo_id FROM pet_detections WHERE cluster_id = ?2 AND user_id = ?1";
+    sqlx::query(&format!(
+        "DELETE FROM photo_tags \
+         WHERE user_id = ?1 AND tag LIKE 'pet:%' AND photo_id IN ({CLUSTER_PHOTOS})"
+    ))
+    .bind(user_id)
+    .bind(cluster_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(&format!(
+        "INSERT OR IGNORE INTO photo_tags (photo_id, user_id, tag, created_at) \
+         SELECT DISTINCT pd.photo_id, ?1, \
+                CASE WHEN pc.label IS NOT NULL AND pc.label != '' THEN 'pet:' || pc.label \
+                     ELSE 'pet:' || pc.species END, \
+                datetime('now') \
+         FROM pet_detections pd \
+         JOIN pet_clusters pc ON pc.id = pd.cluster_id \
+         WHERE pd.user_id = ?1 AND pd.photo_id IN ({CLUSTER_PHOTOS})"
+    ))
+    .bind(user_id)
+    .bind(cluster_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 /// Recompute the `person:*` tags for a single photo from scratch.
 ///
 /// Called after a manual face reassignment: the photo's person tags are

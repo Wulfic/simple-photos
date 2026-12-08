@@ -916,6 +916,10 @@ fn ai_routes() -> Router<AppState> {
             post(crate::ai::handlers::merge_face_clusters),
         )
         .route(
+            "/ai/faces/merge/undo",
+            post(crate::ai::handlers::undo_face_merge),
+        )
+        .route(
             "/ai/faces/split",
             post(crate::ai::handlers::split_face_cluster),
         )
@@ -951,6 +955,10 @@ fn ai_routes() -> Router<AppState> {
         .route(
             "/ai/pets/merge",
             post(crate::ai::handlers::merge_pet_clusters),
+        )
+        .route(
+            "/ai/pets/merge/undo",
+            post(crate::ai::handlers::undo_pet_merge),
         )
         .route(
             "/ai/pets/{cluster_id}/photos",

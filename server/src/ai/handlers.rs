@@ -15,6 +15,7 @@ use crate::error::AppError;
 use crate::gallery::eligibility::ELIGIBLE_PREDICATE;
 use crate::state::AppState;
 
+use super::merge;
 use super::models::*;
 use super::tagging;
 
@@ -495,73 +496,44 @@ pub async fn rename_face_cluster(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// POST /api/ai/faces/merge — merge multiple face clusters into one.
+/// POST /api/ai/faces/merge — merge people into `cluster_ids[0]` (O2: one
+/// logged, undoable transaction; see `ai::merge`).
 pub async fn merge_face_clusters(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(body): Json<MergeFacesRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    if body.cluster_ids.len() < 2 {
-        return Err(AppError::BadRequest(
-            "Need at least 2 clusters to merge".into(),
-        ));
-    }
-
-    // Verify all clusters belong to user
-    let target_id = body.cluster_ids[0];
-    for cid in &body.cluster_ids {
-        let exists: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM face_clusters WHERE id = ?1 AND user_id = ?2")
-                .bind(cid)
-                .bind(&auth.user_id)
-                .fetch_optional(&state.pool)
-                .await?;
-
-        if exists.is_none() {
-            return Err(AppError::BadRequest(format!("Cluster {cid} not found")));
-        }
-    }
-
-    // Move all face detections to the target cluster
-    for cid in &body.cluster_ids[1..] {
-        sqlx::query(
-            "UPDATE face_detections SET cluster_id = ?1 WHERE cluster_id = ?2 AND user_id = ?3",
-        )
-        .bind(target_id)
-        .bind(cid)
-        .bind(&auth.user_id)
-        .execute(&state.pool)
-        .await?;
-
-        // Delete the source cluster
-        sqlx::query("DELETE FROM face_clusters WHERE id = ?1 AND user_id = ?2")
-            .bind(cid)
-            .bind(&auth.user_id)
-            .execute(&state.pool)
-            .await?;
-    }
-
-    // Update photo count on target cluster
-    let count: (i64,) = sqlx::query_as(
-        "SELECT COUNT(DISTINCT photo_id) FROM face_detections WHERE cluster_id = ?1 AND user_id = ?2"
+) -> Result<Json<merge::MergeOutcome>, AppError> {
+    let out = merge::merge(
+        &state.pool,
+        &auth.user_id,
+        merge::Kind::Face,
+        &body.cluster_ids,
+        body.label.as_deref(),
     )
-    .bind(target_id)
-    .bind(&auth.user_id)
-    .fetch_one(&state.pool)
-    .await?;
+    .await
+    .inspect_err(
+        |e| tracing::warn!(ids = ?body.cluster_ids, error = %e, "Face merge refused/failed"),
+    )?;
+    Ok(Json(out))
+}
 
-    sqlx::query(
-        "UPDATE face_clusters SET photo_count = ?1, updated_at = datetime('now') WHERE id = ?2",
+/// POST /api/ai/faces/merge/undo — undo one face merge.
+pub async fn undo_face_merge(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<MergeUndoRequest>,
+) -> Result<Json<merge::UndoOutcome>, AppError> {
+    let out = merge::undo(
+        &state.pool,
+        &auth.user_id,
+        merge::Kind::Face,
+        &body.merge_id,
     )
-    .bind(count.0)
-    .bind(target_id)
-    .execute(&state.pool)
-    .await?;
-
-    Ok(Json(serde_json::json!({
-        "merged_into": target_id,
-        "photo_count": count.0
-    })))
+    .await
+    .inspect_err(
+        |e| tracing::warn!(merge_id = %body.merge_id, error = %e, "Face merge undo refused/failed"),
+    )?;
+    Ok(Json(out))
 }
 
 /// POST /api/ai/faces/split — move specific face detections to a new cluster.
@@ -976,70 +948,37 @@ pub async fn rename_pet_cluster(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// POST /api/ai/pets/merge — merge multiple pet clusters into one.
+/// POST /api/ai/pets/merge — merge pets into `cluster_ids[0]` (O2; same path
+/// as people, see `ai::merge`).
 pub async fn merge_pet_clusters(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(body): Json<MergeFacesRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    if body.cluster_ids.len() < 2 {
-        return Err(AppError::BadRequest(
-            "Need at least 2 clusters to merge".into(),
-        ));
-    }
-
-    let target_id = body.cluster_ids[0];
-
-    for cid in &body.cluster_ids {
-        let exists: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM pet_clusters WHERE id = ?1 AND user_id = ?2")
-                .bind(cid)
-                .bind(&auth.user_id)
-                .fetch_optional(&state.pool)
-                .await?;
-
-        if exists.is_none() {
-            return Err(AppError::BadRequest(format!("Pet cluster {cid} not found")));
-        }
-    }
-
-    for cid in &body.cluster_ids[1..] {
-        sqlx::query(
-            "UPDATE pet_detections SET cluster_id = ?1 WHERE cluster_id = ?2 AND user_id = ?3",
-        )
-        .bind(target_id)
-        .bind(cid)
-        .bind(&auth.user_id)
-        .execute(&state.pool)
-        .await?;
-
-        sqlx::query("DELETE FROM pet_clusters WHERE id = ?1 AND user_id = ?2")
-            .bind(cid)
-            .bind(&auth.user_id)
-            .execute(&state.pool)
-            .await?;
-    }
-
-    let count: (i64,) = sqlx::query_as(
-        "SELECT COUNT(DISTINCT photo_id) FROM pet_detections WHERE cluster_id = ?1 AND user_id = ?2"
+) -> Result<Json<merge::MergeOutcome>, AppError> {
+    let out = merge::merge(
+        &state.pool,
+        &auth.user_id,
+        merge::Kind::Pet,
+        &body.cluster_ids,
+        body.label.as_deref(),
     )
-    .bind(target_id)
-    .bind(&auth.user_id)
-    .fetch_one(&state.pool)
-    .await?;
+    .await
+    .inspect_err(
+        |e| tracing::warn!(ids = ?body.cluster_ids, error = %e, "Pet merge refused/failed"),
+    )?;
+    Ok(Json(out))
+}
 
-    sqlx::query(
-        "UPDATE pet_clusters SET photo_count = ?1, updated_at = datetime('now') WHERE id = ?2",
-    )
-    .bind(count.0)
-    .bind(target_id)
-    .execute(&state.pool)
-    .await?;
-
-    Ok(Json(serde_json::json!({
-        "merged_into": target_id,
-        "photo_count": count.0
-    })))
+/// POST /api/ai/pets/merge/undo — undo one pet merge.
+pub async fn undo_pet_merge(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<MergeUndoRequest>,
+) -> Result<Json<merge::UndoOutcome>, AppError> {
+    let out = merge::undo(&state.pool, &auth.user_id, merge::Kind::Pet, &body.merge_id)
+        .await
+        .inspect_err(|e| tracing::warn!(merge_id = %body.merge_id, error = %e, "Pet merge undo refused/failed"))?;
+    Ok(Json(out))
 }
 
 #[cfg(test)]
