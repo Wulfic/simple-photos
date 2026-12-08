@@ -256,6 +256,72 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O8 Scroll position lost after adding items to an album** (and similar actions). The grid
       should return to where the user was, not the top — users have to scroll through thousands of
       items to get back.
+  - **Owner answers (12-08, session 20):** seen in the **main Photos grid** (select → Album), an
+    **album's + picker**, and **Secure Gallery add**; also after **delete/trash**, **Move to
+    Secure**, and **back from the viewer**. After adding from an album's + picker: picker closes,
+    the album stays where it was, and reopening the picker returns to the old library position.
+    Both clients.
+  - **Read 12-08 (code, no device/emulator here):** Android grids own their scroll state *inside
+    composition* (`JustifiedGrid`'s default `rememberLazyListState()`), so anything that removes a
+    grid from composition on a live screen resets it to the top. Found:
+    (1) Secure Gallery detail: `if (viewerIndex != null) { SecurePhotoViewer(…); return }` drops the
+        grid while the viewer is open ⇒ back-from-viewer = top.
+    (2) Album detail: `when { loading -> spinner; showAddPanel -> picker; … else -> grid }` — the +
+        picker REPLACES the album grid, and `loadAlbum()` (after every add/remove) sets
+        `loading = true` ⇒ spinner ⇒ grid rebuilt at top.
+    (3) Every picker (album +, secure import, secure "add from library") is conditionally composed ⇒
+        reopens at the top.
+    (4) Row keys are positional (`row_<startIdx>`), so a delete/move above the viewport renames
+        every later row and Compose can't anchor on the first visible row.
+    Web: (5) `AddPhotosPanel` has its own scroll box but no memory ⇒ reopens at top; (6) the secure
+    album's "Add from your Secure Gallery" picker scrolls the *document* above the album grid ⇒
+    closing it clamps the page at an arbitrary spot, reopening starts at top; (7) web main-grid
+    add/delete: no cause visible in code (grid heights are precomputed, the modal doesn't touch
+    scroll) ⇒ **measure in a real browser before changing it.**
+  - **Plan (Tier 2; one commit per unit; decision in decisions.md 12-08 "O8 scroll anchors"):**
+    1. Android `ScrollAnchor` (ui/components): `{key, index, offset}` owned by the ViewModel, so it
+       survives composition exits and nav. `JustifiedGrid(anchor=…)`: rows keyed by their first
+       item's key (stable across deletes elsewhere); records the first visible item; on (re)entry
+       restores to the row holding the anchor key, else the row at the saved item index (anchor
+       photo deleted ⇒ its neighbour, never the top). Same helper for `LazyGridState` (album
+       picker). Robolectric tests: leave composition + return ⇒ same first item; delete above ⇒
+       same first item; anchor photo deleted ⇒ neighbour, not top.
+    2. Android wiring: Gallery (VM anchor); AlbumDetail (grid + picker anchors; spinner only on an
+       EMPTY first load); Secure detail (per-view anchor map + import/move picker anchors).
+    3. Web W0 measurement: release binary + scratch data dir + Playwright (F4 harness), ~2k
+       generated photos: main grid select→Album, delete, secure-add round trip, secure viewer back,
+       album + picker. Record scrollY before/after for each.
+    4. Web fixes from W0: picker scroll memory (`AddPhotosPanel`, secure move picker in its own
+       bounded scroll box), plus whatever W0 shows for the main grid / viewer-back.
+    5. Full suites, review, deploy (backup + rollback image + verification) + APK.
+  - **Done 12-08:** step 1+2 Android `f1d7392` (643 JVM tests, lint 0 errors).
+  - **W0 measured 12-08** (release binary + scratch server, 1,200 seeded photos, headless Chromium,
+    page 75k px, sync settled first): main grid select→Album **kept** (8000→8000), delete **kept**
+    (12000→12000); viewer back **LOST** (16000→208 via history, →743 via Escape); album + picker
+    reopen **LOST** (scrollTop 3000→0). Viewer cause, instrumented: the route swap collapses the page
+    to 1,008 px, the browser clamps to y=208 and fires `scroll`, and `useScrollMemory`'s listener
+    (still attached until React's passive cleanup) saves 208 over 16000. First runs showed a
+    ~900 px jump on "Select" — **probe artifact**: `locator.click()` scrolled an overscan-row button
+    into view; mouse clicks on an on-screen button show no jump.
+  - **Done 12-08:** step 4 web `322c833` (553 vitest, tsc 0). Browser re-run on the fixed build:
+    viewer back 16000→16000 (history AND Escape), album + picker 3000→3000, secure album viewer back
+    6000→6000, secure "add from Secure Gallery" picker 2500→2500 (first fixed build reopened it at 0:
+    restore-once-per-MOUNT; the page stays mounted ⇒ `RestoreGate`, once per OPENING); add/delete held.
+  - **Deploy O8 (session 20).** Box `9e1fd07` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe
+    -SkipAssets` (server image rebuilt but server code unchanged; web + APK are the change). **No
+    migration** (50), no data write. **Blast radius:** client scroll behaviour only; worst case a grid
+    lands somewhere other than intended, nothing persisted. Album/secure data untouched.
+    **Backup first** `/root/sp-deploy-backups/s20-o8-<ts>/` (keyed DB export + APK + web-dist.tgz +
+    GIT_HEAD + SHA256SUMS), image tag `rollback-9e1fd07`.
+    **Rollback — code:** `docker tag simple-photos-server:rollback-9e1fd07 simple-photos-server:latest`
+    · `git reset --hard 9e1fd07` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk
+    downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. No data rollback needed.
+    **Verify:** HEAD + clean, image ≈ now, health 200, restarts 0, migr 50, counts = backup, served web
+    bundle carries the O8 hook, served APK sha = local, ERROR/WARN census.
+  - **NOT doing:** Search/Trash/People grids (not reported; they get the stable row keys for
+    free); "scroll to the last photo viewed" after swiping in the viewer (owner asked for "where I
+    was"); any server change.
+  - **Rollback:** client-only. `git revert` the O8 commits; box rollback image taken at deploy.
 - [x] **O9 Save Copy lands in the wrong place.** The copy must appear wherever it was made: saved
       from inside an album ⇒ also in that album. And it must sort directly next to the original in
       scroll order, so the two appear side by side.
