@@ -35,6 +35,7 @@ import com.simplephotos.ui.theme.Violet
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -57,6 +58,37 @@ import kotlinx.coroutines.delay
  * which is what opening a new video should do.
  */
 data class VideoResume(val positionMs: Long, val playing: Boolean)
+
+/**
+ * Load [uri] into the viewer's shared player (PhotoViewerScreen owns it; the
+ * caller has already checked the URI actually changed).
+ *
+ * Don't call stop() first — it releases the MediaCodec, then prepare()
+ * allocates a new one. The old native buffers (~128 MB for 4K) may not be
+ * freed yet, causing a transient peak that triggers OOM. setMediaItem +
+ * prepare reuses the codec if the format is compatible (e.g. both H.264 MP4).
+ *
+ * A non-null [resume] means a #49 quality swap rather than a new video, so the
+ * playhead and play/pause state carry across. The start position goes through
+ * setMediaItem rather than a seekTo after prepare(): seeking afterwards makes
+ * the player visibly start at zero and jump, and a rendition has the same
+ * duration as its source so the position transfers directly. Null means a
+ * fresh load, which plays (O5: swiping onto a video starts it).
+ */
+internal fun loadSharedVideo(player: Player, uri: Uri, resume: VideoResume?) {
+    if (resume != null) {
+        player.setMediaItem(MediaItem.fromUri(uri), resume.positionMs)
+        player.prepare()
+        // Restore BOTH directions: the fresh-load path always plays, so without
+        // this a video the user had paused would silently resume on every
+        // quality change.
+        player.playWhenReady = resume.playing
+    } else {
+        player.setMediaItem(MediaItem.fromUri(uri))
+        player.prepare()
+        player.playWhenReady = true
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Video/Audio page — renders the shared ExoPlayer's PlayerView when this
@@ -213,11 +245,17 @@ internal fun VideoPlayerPage(
     // (VideoTrim.kt); only the active page drives the shared player.
     if (isActivePage) EnforceVideoTrim(sharedPlayer, trimStart, trimEnd, editMode)
 
-    // Pause the shared player when swiping away from a video page.
-    // (The next video page will call onVideoUriReady which re-prepares.)
+    // Pause the shared player when swiping away from a video page, so its sound
+    // stops even while the next page is still loading (a spinner, an audio
+    // temp file). Only if the player still holds THIS page's item, read from
+    // the player when the effect runs — never the `activeVideoUri` parameter:
+    // that was captured at composition and still names this page, so when the
+    // incoming page's load effect ran first, this pause stopped the video that
+    // had just started (O5: "videos don't autoplay when swiping").
     LaunchedEffect(isActivePage) {
-        if (!isActivePage && activeVideoUri == uri) {
-            sharedPlayer.playWhenReady = false
+        if (!isActivePage) {
+            val loaded = sharedPlayer.currentMediaItem?.localConfiguration?.uri
+            if (loaded == uri || loaded == effectiveUri) sharedPlayer.playWhenReady = false
         }
     }
 

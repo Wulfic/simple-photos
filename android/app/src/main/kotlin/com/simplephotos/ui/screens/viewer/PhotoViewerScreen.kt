@@ -56,7 +56,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -724,34 +723,7 @@ fun PhotoViewerScreen(
                                 keysToRemove.forEach { cache.remove(it) }
                             }
 
-                            // Don't call stop() first — it releases the MediaCodec,
-                            // then prepare() allocates a new one.  The old native
-                            // buffers (~128 MB for 4K) may not be freed yet,
-                            // causing a transient peak that triggers OOM.
-                            // setMediaItem + prepare reuses the codec if the format
-                            // is compatible (e.g., both H.264 MP4).
-                            //
-                            // A non-null `resume` means this is a #49 quality
-                            // swap rather than a new video, so the playhead and
-                            // play/pause state carry across. The start position
-                            // goes through setMediaItem rather than a seekTo
-                            // after prepare(): seeking afterwards makes the
-                            // player visibly start at zero and jump, and a
-                            // rendition has the same duration as its source so
-                            // the position transfers directly.
-                            if (resume != null) {
-                                sharedPlayer.setMediaItem(MediaItem.fromUri(uri), resume.positionMs)
-                                sharedPlayer.prepare()
-                                // Restore BOTH directions: the fresh-load path
-                                // below always plays, so without this a video
-                                // the user had paused would silently resume on
-                                // every quality change.
-                                sharedPlayer.playWhenReady = resume.playing
-                            } else {
-                                sharedPlayer.setMediaItem(MediaItem.fromUri(uri))
-                                sharedPlayer.prepare()
-                                sharedPlayer.playWhenReady = true
-                            }
+                            loadSharedVideo(sharedPlayer, uri, resume)
                         }
                     },
                     onDurationKnown = { dur -> edit.durationKnown(dur) },

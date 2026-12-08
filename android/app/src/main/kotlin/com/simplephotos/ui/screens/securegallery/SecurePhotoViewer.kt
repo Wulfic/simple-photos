@@ -54,6 +54,7 @@ import com.simplephotos.data.remote.dto.toDomain
 import com.simplephotos.ui.screens.viewer.MAX_PANO_DECODE_PX
 import com.simplephotos.ui.screens.viewer.MediaBlobDataSource
 import com.simplephotos.ui.screens.viewer.PanoramaOverlay
+import com.simplephotos.ui.screens.viewer.PlayWhileActive
 import com.simplephotos.ui.screens.viewer.EnforceVideoTrim
 import com.simplephotos.ui.screens.viewer.VideoControlsOverlay
 import com.simplephotos.ui.screens.viewer.VideoSurface
@@ -818,6 +819,8 @@ private fun SecureMediaPage(
  * The player is prepared only once its page is on screen: a neighbouring page
  * would otherwise buffer up to ExoPlayer's default 50 s of a video nobody is
  * watching (hundreds of MB at 4K) — the old path downloaded neighbours whole.
+ * Becoming the active page also starts playback, and leaving it pauses (O5,
+ * [PlayWhileActive]) — a secure video used to start only on a tap.
  *
  * ## The quality picker (#49 remainder)
  *
@@ -881,10 +884,9 @@ private fun SecureVideoPage(
             player.release()
         }
     }
-    // Start loading when the page is on screen (see the class note).
-    LaunchedEffect(player, isActivePage) {
-        if (isActivePage && player.playbackState == Player.STATE_IDLE && !failed) player.prepare()
-    }
+    // Load and play when the page is on screen (see the class note); pause when
+    // it is swiped away (O5).
+    PlayWhileActive(player, isActivePage, canPlay = !failed)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
