@@ -277,14 +277,18 @@ is the photo's name, for a client-side Name sort (N9).
 | `POST` | `/api/ai/toggle` | Bearer | `{ enabled }` | **200** |
 | `POST` | `/api/ai/reprocess` | Bearer | `{ photo_ids?: [string] }` | `{ cleared, message }` |
 | `GET` | `/api/ai/faces` | Bearer | — | `[{ id, label, photo_count, representative, rep_bbox_x, rep_bbox_y, rep_bbox_w, rep_bbox_h, created_at, updated_at }]` |
-| `POST` | `/api/ai/faces/merge` | Bearer | `{ cluster_ids: [i64] }` | **200** |
+| `POST` | `/api/ai/faces/merge` | Bearer | `{ cluster_ids: [i64], label?: string }` — `cluster_ids[0]` remains; ids distinct, ≥ 2, ≤ 100 | `{ merged_into, photo_count, merge_id, label, faces_moved }` · **400** duplicate / unknown id (nothing changed) |
+| `POST` | `/api/ai/faces/merge/undo` | Bearer | `{ merge_id }` | `{ merge_id, restored_clusters, restored_faces, skipped_faces, target_label_restored }` · **404** unknown · **409** already undone / target gone |
+| `GET` | `/api/ai/faces/suggestions` | Bearer | — | `[{ target: <face cluster>, other: <face cluster>, similarity }]` — "Same person?" pairs, best first (O2) |
+| `POST` | `/api/ai/faces/suggestions/dismiss` | Bearer | `{ a, b }` | **204** — "Not the same"; never suggested again |
 | `POST` | `/api/ai/faces/split` | Bearer | `{ detection_ids: [i64] }` | **200** |
 | `GET` | `/api/ai/faces/{cluster_id}/photos` | Bearer | — | `[{ id, photo_id, cluster_id, bbox_x, bbox_y, bbox_w, bbox_h, confidence, created_at }]` |
 | `PUT` | `/api/ai/faces/{cluster_id}/name` | Bearer | `{ name }` | **200** |
 | `GET` | `/api/ai/objects` | Bearer | — | `[{ class_name, photo_count, avg_confidence }]` |
 | `GET` | `/api/ai/objects/{class_name}/photos` | Bearer | — | `[{ id, photo_id, class_name, confidence, bbox_x, bbox_y, bbox_w, bbox_h, created_at }]` |
 | `GET` | `/api/ai/pets` | Bearer | — | `[{ id, label, species, photo_count, representative, rep_bbox_x, rep_bbox_y, rep_bbox_w, rep_bbox_h, created_at, updated_at }]` |
-| `POST` | `/api/ai/pets/merge` | Bearer | `{ cluster_ids: [i64] }` | **200** |
+| `POST` | `/api/ai/pets/merge` | Bearer | `{ cluster_ids: [i64], label?: string }` (as faces) | as faces |
+| `POST` | `/api/ai/pets/merge/undo` | Bearer | `{ merge_id }` | as faces |
 | `GET` | `/api/ai/pets/{cluster_id}/photos` | Bearer | — | `[{ id, photo_id, cluster_id, species, confidence, created_at }]` |
 | `PUT` | `/api/ai/pets/{cluster_id}/name` | Bearer | `{ name }` | **200** |
 

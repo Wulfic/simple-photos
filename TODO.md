@@ -130,6 +130,29 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     suggestions — the owner's Same/Not-the-same answers are the precision measure (logged).
   - **Rollback:** migration 051 is additive (prod migrator ignores missing) ⇒ image rollback alone.
     A bad merge ⇒ `/merge/undo`; the merge log keeps every moved face and deleted row.
+  - **DONE:** `dfc9717` server merge (unit 806/806; `[5,5]` test watched RED with the guard removed)
+    · `e53db38` suggestions (812/812; cannot-link test watched RED) · `81dee3b` web (vitest 572/572,
+    tsc 0; toast-action de-dupe test watched RED) · `0804242` E2E test_116 (5) · `2acbf42` Android
+    (681/681, lint 0 errors). E2E test_50/59/60/78/116: 86 passed, 5 skipped. **Browser-checked** on a
+    seeded local release server (Playwright): Select→Merge→Undo, name-clash picker, Escape, review
+    (Not the same / Same person / empty), pet merge, no pet banner. Found + fixed in review: identical
+    toasts were de-duplicated, which would have swallowed a second merge's Undo.
+    Gotcha: E2E photos from `generate_test_jpeg(w, h)` are identical bytes ⇒ the server dedupes them
+    into ONE photo — vary the size per upload.
+  - **Deploy O2 (session 23).** Box `a9d895e` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe
+    -SkipAssets`. **Migration 051** (4 new tables, additive). No data rewrite on deploy; merges only
+    happen when the owner taps Merge / Same person, each logged + undoable. **Blast radius:** the
+    People/Pets lists (selection, banner), the new review screen, the merge endpoints (now
+    transactional). Backup + image `rollback-a9d895e` first.
+    **Rollback — code:** `docker tag simple-photos-server:rollback-a9d895e simple-photos-server:latest`
+    · `git reset --hard a9d895e` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk
+    downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. The 051 tables stay
+    (ignored by the old binary). **Data:** each merge has `/merge/undo {merge_id}`
+    (`cluster_merges` lists them); full restore = the backup DB.
+    **Verify:** HEAD + clean, health 200, restarts 0, migr 51 + the 4 tables, counts = backup, O2
+    string in the served bundle, served APK sha = local build, one read-only GET
+    `/api/ai/faces/suggestions` as the owner (count, top similarities, elapsed from the log line —
+    expect ≈ 28 listed + ≤ 66 fragment pairs minus Secure-only), ERROR/WARN census.
 - [ ] **O3 Pet detection is poor.** Quantify misses / false positives before changing anything.
       Owner 12-03: still poor on the updated APK.
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
