@@ -29,7 +29,13 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
 ## 2. Open engineering items (carried)
 **Actionable**
 - [x] **Unknown `/api/...` GET returns 200 `text/html`** — fixed `ee09c8f` (session 25): `/api` has its own JSON
-      404 fallback; unit test + E2E `test_118` (both watched RED). **Not deployed yet** — ships with the next deploy.
+      404 fallback; unit test + E2E `test_118` (both watched RED).
+      **Deploy (session 25):** box `cb95f67` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets
+      -SkipAndroid` (server + web rebuilt from git; no migration; served APK must stay `cb95f67`'s). Before:
+      `scripts/box/backup-db.sh` NAME=s25-404 ROLLBACK_TAG=rollback-cb95f67. **Undo:** `docker tag
+      simple-photos-server:rollback-cb95f67 simple-photos-server:latest` · `git reset --hard cb95f67` ·
+      `tar -C web -xzf <B>/web-dist.tgz` · `docker compose up -d --force-recreate`. Verify: HEAD, health,
+      `/api/nope` → 404 JSON, `/albums` → html, restarts 0, census.
 - [x] **Log census grep was blind** — fixed `a368656`: box tooling committed in `scripts/box/` (`box.ps1`,
       `census.sh` strips ANSI, `backup-db.sh NAME=…`), `tests/test_119_box_scripts.py` (watched RED as 0/0).
       Live census 17:19Z boot: 0 ERROR, 1 WARN (sqlx slow statement on a blob-id SELECT) — watch.
