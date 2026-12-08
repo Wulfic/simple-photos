@@ -260,6 +260,11 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     **Backup 12-08 15:48Z** `/root/sp-deploy-backups/s24-o3-20261208-154834/` (keyed export, quick_check ok,
     migr 51, 17,605 / 22,730 / 54,275 = live, APK, web-dist.tgz, GIT_HEAD, SHA256SUMS) + image
     `rollback-6d547a4` (`2759818905f5`).
+  - **DEPLOYED 2026-12-08 15:52Z** box `71b45aa` via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets`.
+    Verified: HEAD clean, image `e5d96bd1e769` started 15:52:53Z, restarts 0, health 200, `/api/photos`
+    unauth 401, index 200, **migr 52 + 4 tables + `model` column**, counts = backup, O3 string in served
+    `AlbumDetail-Cz6MU9Yu.js`, served APK `f51848ea…` = local build, log "pet models loaded (YOLOX-s +
+    DINOv2-small)", 0 ERROR / 0 WARN. Old pets untouched (113 `mnv2` rows, 18 pets).
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).
