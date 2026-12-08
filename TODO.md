@@ -10,8 +10,8 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 01:46Z):** CT132 runs `3e5c7f8` (migr 50; O5). Rollback image
-`rollback-f654f63`, backup `/root/sp-deploy-backups/s21-o5-20261208-014507/` — procedure in §1 O5.
+**Box state (2026-12-08 06:39Z):** CT132 runs `a9d895e` (migr 50; O6). Rollback image
+`rollback-3e5c7f8`, backup `/root/sp-deploy-backups/s22-o6-20261208-063723/` — procedure in §1 O6.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
 ---
@@ -228,7 +228,7 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     swipe away and back — each video starts on its own. Secure Gallery: open a video (it plays),
     swipe to another video (it plays; the first one's sound stops at once). Pause stays paused until
     you swipe away.
-- [ ] **O6 Settings: photo-size toggle → dropdown** (Android + web). Options: Small, **Normal
+- [x] **O6 Settings: photo-size toggle → dropdown** (Android + web). Options: Small, **Normal
       (default)**, Large, Huge. Built so more options can be added later. Existing saved toggle values
       must map onto the new setting.
   - **Measured 12-08 (code read):** the setting is client-only (test_17 asserts the server ignores
@@ -271,6 +271,14 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. No data rollback needed.
     **Verify:** HEAD + clean, health 200, restarts 0, migr 50, counts = backup, O6 string in the
     served bundle, served APK sha = local build, ERROR/WARN census.
+  - **DEPLOYED 2026-12-08 06:39Z** box `a9d895e` (= origin/dev) via `deploy-fresh.ps1 -Branch dev
+    -NoWipe -SkipAssets`. Verified: HEAD clean, image `0db8d1072163` started 06:39:30Z, restarts 0,
+    health 200, `/api/photos` unauth 401, index 200, migr 50, counts = backup, O6 string in served
+    bundle `index-BCEMpfge.js`, served APK `0e56a386…` = local build, census since boot (ANSI
+    stripped) **0 ERROR / 0 WARN** (2,357 lines).
+  - **Owed (owner):** install the APK. Settings → Display → Thumbnail Size shows your old choice
+    (Normal or Large) on both clients; pick each of Small / Normal / Large / Huge and check the Photos
+    grid, an album and the Secure Gallery all change row height. Huge is expected to look softer.
 - [x] **O7 Adding ~900 items to an album → temporary 401 in the Secure Gallery** until the owner
       backed out and came back in. Large-batch add; likely secure-token expiry/refresh during a long
       operation. Find the exact failing request.
