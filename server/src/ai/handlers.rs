@@ -569,7 +569,7 @@ pub async fn undo_face_merge(
 pub async fn face_merge_suggestions(
     State(state): State<AppState>,
     auth: AuthUser,
-) -> Result<Json<Vec<super::suggestions::MergeSuggestion>>, AppError> {
+) -> Result<Json<Vec<super::suggestions::MergeSuggestion<FaceClusterSummary>>>, AppError> {
     let out = super::suggestions::face_suggestions(&state.read_pool, &auth.user_id)
         .await
         .inspect_err(|e| tracing::warn!(error = %e, "People merge suggestions failed"))?;
@@ -585,6 +585,37 @@ pub async fn dismiss_face_suggestion(
     super::suggestions::dismiss_face_pair(&state.pool, &auth.user_id, body.a, body.b)
         .await
         .inspect_err(|e| tracing::warn!(a = body.a, b = body.b, error = %e, "People suggestion dismiss failed"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// GET /api/ai/pets/suggestions — the "Same pet?" queue (O3).
+pub async fn pet_merge_suggestions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<super::suggestions::MergeSuggestion<PetClusterSummary>>>, AppError> {
+    let out = super::suggestions::pet_suggestions(&state.read_pool, &auth.user_id)
+        .await
+        .inspect_err(|e| tracing::warn!(error = %e, "Pet merge suggestions failed"))?;
+    Ok(Json(out))
+}
+
+/// POST /api/ai/pets/suggestions/dismiss — "Not the same" for a pair of pets.
+pub async fn dismiss_pet_suggestion(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<DismissPairRequest>,
+) -> Result<StatusCode, AppError> {
+    super::suggestions::dismiss_pair(
+        &state.pool,
+        &auth.user_id,
+        super::suggestions::Kind::Pet,
+        body.a,
+        body.b,
+    )
+    .await
+    .inspect_err(
+        |e| tracing::warn!(a = body.a, b = body.b, error = %e, "Pet suggestion dismiss failed"),
+    )?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -906,12 +937,14 @@ pub(crate) async fn fetch_pet_clusters(
 /// least 2 distinct photos before surfacing a pet card — same rationale as
 /// faces, a single lone detection is noise.
 fn pet_clusters_sql() -> String {
-    let reps = representatives_cte(
-        "pc",
-        "pet_clusters",
-        "pet_detections",
-        "pc.photo_count >= 2",
-    );
+    pet_cluster_summaries_sql("pc.photo_count >= 2")
+}
+
+/// Pet-cluster summaries for the clusters `filter` selects (a condition on
+/// `pc`; `?1` is the user id) — the Pets list and the "Same pet?" suggestions
+/// (O3) describe a pet with this one query, as on the face path.
+pub(crate) fn pet_cluster_summaries_sql(filter: &str) -> String {
+    let reps = representatives_cte("pc", "pet_clusters", "pet_detections", filter);
     let bbox_join = representative_bbox_join("pc", "pet_detections");
     format!(
         "{reps} \

@@ -232,6 +232,9 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
   - **DONE step 3:** `/ai/pets/rebuild` (+ `/undo`), audit `pet_rebuild`. Unit 827/827; stale
     `expect_changed` test watched RED with the guard removed. Undo restores rows, pets, names, covers
     and tags exactly (test).
+  - **DONE step 4:** `GET /ai/pets/suggestions` + `POST …/dismiss` (generic `suggest<S: ClusterCard>`;
+    same-species only, new-model rows only; floors 0.45 / 0.55 provisional). Unit 828/828; species
+    test watched RED (cat look-alike offered) with the filter removed.
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).

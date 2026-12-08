@@ -144,7 +144,7 @@ fn summary(id: i64, label: Option<&str>, photos: i64) -> FaceClusterSummary {
 
 #[test]
 fn target_is_named_then_bigger_then_older() {
-    let t = |a, b| choose_target(a, b).0.id;
+    let t = |a: FaceClusterSummary, b: FaceClusterSummary| choose_target(a, b).0.id;
     assert_eq!(t(summary(1, None, 90), summary(2, Some("Ann"), 3)), 2);
     assert_eq!(t(summary(1, Some(" "), 3), summary(2, None, 9)), 2);
     assert_eq!(t(summary(1, None, 3), summary(2, None, 9)), 2);
@@ -211,6 +211,48 @@ async fn face_suggestions_end_to_end() {
     ));
     assert!(matches!(
         dismiss_face_pair(&pool, U, 10, 999).await,
+        Err(AppError::NotFound)
+    ));
+}
+
+/// O3: pets get the same queue, but only between pets of one species, only
+/// from new-model detections, and a pet dismissal is kept apart from people.
+#[tokio::test]
+async fn pet_suggestions_end_to_end() {
+    use crate::ai::pet_pipeline::tests::{exec, pet_cluster, pet_row};
+    let m = crate::ai::animal::MODEL;
+    let pool = memory_pool().await;
+    pet_cluster(&pool, 1, "dog", Some("Henry")).await;
+    pet_cluster(&pool, 2, "dog", None).await;
+    pet_cluster(&pool, 3, "cat", None).await;
+    pet_cluster(&pool, 4, "dog", None).await;
+    pet_row(&pool, "h1", Some(1), "dog", m, &e(0)).await;
+    pet_row(&pool, "h2", Some(1), "dog", m, &e(0)).await;
+    pet_row(&pool, "d1", Some(2), "dog", m, &at(0.6, 1)).await;
+    pet_row(&pool, "d2", Some(2), "dog", m, &at(0.6, 1)).await;
+    // A cat that looks just like Henry: never "the same pet".
+    pet_row(&pool, "c1", Some(3), "cat", m, &at(0.9, 2)).await;
+    pet_row(&pool, "c2", Some(3), "cat", m, &at(0.9, 2)).await;
+    // An old-model (logits) pet: not comparable, never suggested.
+    pet_row(&pool, "o1", Some(4), "dog", "mnv2", &e(0)).await;
+    pet_row(&pool, "o2", Some(4), "dog", "mnv2", &e(0)).await;
+    exec(&pool, "UPDATE pet_clusters SET photo_count = 2").await;
+
+    let got = pet_suggestions(&pool, U).await.unwrap();
+    let pairs: Vec<(i64, i64)> = got.iter().map(|s| (s.target.id, s.other.id)).collect();
+    assert_eq!(pairs, vec![(1, 2)]);
+    assert_eq!(got[0].target.species, "dog");
+
+    dismiss_pair(&pool, U, Kind::Pet, 2, 1).await.unwrap();
+    assert!(pet_suggestions(&pool, U).await.unwrap().is_empty());
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM cluster_pair_verdicts")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kinds, ["pet"]);
+    // Ids are checked against the pet table, not the people table.
+    assert!(matches!(
+        dismiss_pair(&pool, U, Kind::Pet, 1, 999).await,
         Err(AppError::NotFound)
     ));
 }

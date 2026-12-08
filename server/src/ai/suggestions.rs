@@ -1,4 +1,4 @@
-//! "Same person?" suggestions (TODO.md §1 O2).
+//! "Same person?" / "Same pet?" suggestions (TODO.md §1 O2, O3).
 //!
 //! The automatic clustering stays conservative (owner 12-03): a looser
 //! threshold would also merge siblings. The people it leaves split — chiefly
@@ -30,8 +30,10 @@ use serde::Serialize;
 use sqlx::SqlitePool;
 
 use crate::ai::face_clustering::FaceParams;
-use crate::ai::handlers::{face_cluster_summaries_sql, fetch_face_clusters};
-use crate::ai::models::FaceClusterSummary;
+use crate::ai::handlers::{
+    face_cluster_summaries_sql, fetch_face_clusters, fetch_pet_clusters, pet_cluster_summaries_sql,
+};
+use crate::ai::models::{FaceClusterSummary, PetClusterSummary};
 use crate::ai::people::decode_embedding;
 use crate::error::AppError;
 
@@ -201,26 +203,61 @@ fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+/// What a suggestion card needs from a person or pet summary.
+pub trait ClusterCard: Clone {
+    fn id(&self) -> i64;
+    fn label(&self) -> Option<&str>;
+    fn photo_count(&self) -> i64;
+    /// Whether the two may be the same individual at all (pets: same species).
+    fn compatible(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl ClusterCard for FaceClusterSummary {
+    fn id(&self) -> i64 {
+        self.id
+    }
+    fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+    fn photo_count(&self) -> i64 {
+        self.photo_count
+    }
+}
+
+impl ClusterCard for PetClusterSummary {
+    fn id(&self) -> i64 {
+        self.id
+    }
+    fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+    fn photo_count(&self) -> i64 {
+        self.photo_count
+    }
+    fn compatible(&self, other: &Self) -> bool {
+        self.species == other.species
+    }
+}
+
 /// One suggestion as the clients get it.
 #[derive(Debug, Clone, Serialize)]
-pub struct MergeSuggestion {
-    /// The person that remains if the owner says "Same person" — named first,
-    /// then the one with more photos.
-    pub target: FaceClusterSummary,
-    pub other: FaceClusterSummary,
+pub struct MergeSuggestion<S> {
+    /// The cluster that remains if the owner says "Same" — named first, then
+    /// the one with more photos.
+    pub target: S,
+    pub other: S,
     pub similarity: f32,
 }
 
-fn named(s: &FaceClusterSummary) -> bool {
-    s.label.as_deref().is_some_and(|l| !l.trim().is_empty())
+fn named<S: ClusterCard>(s: &S) -> bool {
+    s.label().is_some_and(|l| !l.trim().is_empty())
 }
 
 /// Order a pair as (target, other).
-pub fn choose_target(
-    a: FaceClusterSummary,
-    b: FaceClusterSummary,
-) -> (FaceClusterSummary, FaceClusterSummary) {
-    let key = |s: &FaceClusterSummary| (named(s), s.photo_count, std::cmp::Reverse(s.id));
+pub fn choose_target<S: ClusterCard>(a: S, b: S) -> (S, S) {
+    let key = |s: &S| (named(s), s.photo_count(), std::cmp::Reverse(s.id()));
     if key(&b) > key(&a) {
         (b, a)
     } else {
@@ -228,8 +265,50 @@ pub fn choose_target(
     }
 }
 
-/// Summaries for `ids` (any photo count), eligible representative only.
-async fn summaries_by_id(
+/// Which clusters a suggestion pass works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Face,
+    Pet,
+}
+
+impl Kind {
+    fn verdict_kind(self) -> &'static str {
+        match self {
+            Kind::Face => "face",
+            Kind::Pet => "pet",
+        }
+    }
+    fn clusters_table(self) -> &'static str {
+        match self {
+            Kind::Face => "face_clusters",
+            Kind::Pet => "pet_clusters",
+        }
+    }
+    fn noun(self) -> &'static str {
+        match self {
+            Kind::Face => "People",
+            Kind::Pet => "Pets",
+        }
+    }
+}
+
+/// Floors for pets (O3, DINOv2-small CLS on the animal's box). Provisional:
+/// set from the spike (same animal 0.78–0.95, two dogs 0.27–0.38) until the
+/// live sweep; they only bound the queue, which is reviewed best-first.
+pub const PET_LISTED_FLOOR: f32 = 0.45;
+pub const PET_FRAGMENT_FLOOR: f32 = 0.55;
+
+pub fn pet_params() -> Params {
+    Params {
+        listed_floor: PET_LISTED_FLOOR,
+        fragment_floor: PET_FRAGMENT_FLOOR,
+        cannot_link_below: crate::ai::pet_pipeline::CANNOT_LINK_BELOW,
+    }
+}
+
+/// Face summaries for `ids` (any photo count), eligible representative only.
+async fn face_summaries_by_id(
     pool: &SqlitePool,
     user_id: &str,
     ids: &[i64],
@@ -250,33 +329,48 @@ async fn summaries_by_id(
     Ok(out)
 }
 
-/// The user's "Same person?" queue.
-pub async fn face_suggestions(
+/// Pet summaries for `ids` (any photo count), eligible representative only.
+async fn pet_summaries_by_id(
     pool: &SqlitePool,
     user_id: &str,
-) -> Result<Vec<MergeSuggestion>, AppError> {
-    let started = Instant::now();
-    let listed_rows = fetch_face_clusters(pool, user_id).await?;
-    let rows: Vec<(i64, String, Vec<u8>)> = sqlx::query_as(
-        "SELECT cluster_id, photo_id, embedding FROM face_detections \
-         WHERE user_id = ?1 AND cluster_id IS NOT NULL AND embedding IS NOT NULL",
+    ids: &[i64],
+) -> sqlx::Result<Vec<PetClusterSummary>> {
+    let mut out = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(500) {
+        let json = serde_json::to_string(chunk).expect("ids serialise");
+        out.extend(
+            sqlx::query_as::<_, PetClusterSummary>(&pet_cluster_summaries_sql(
+                "pc.id IN (SELECT value FROM json_each(?2))",
+            ))
+            .bind(user_id)
+            .bind(json)
+            .fetch_all(pool)
+            .await?,
+        );
+    }
+    Ok(out)
+}
+
+async fn dismissed_pairs(
+    pool: &SqlitePool,
+    user_id: &str,
+    kind: Kind,
+) -> sqlx::Result<HashSet<(i64, i64)>> {
+    Ok(sqlx::query_as::<_, (i64, i64)>(
+        "SELECT a_id, b_id FROM cluster_pair_verdicts WHERE user_id = ?1 AND kind = ?2",
     )
     .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-    let dismissed: HashSet<(i64, i64)> = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT a_id, b_id FROM cluster_pair_verdicts WHERE user_id = ?1 AND kind = 'face'",
-    )
-    .bind(user_id)
+    .bind(kind.verdict_kind())
     .fetch_all(pool)
     .await?
     .into_iter()
-    .collect();
+    .collect())
+}
 
-    let n_faces = rows.len();
+/// Rows `(cluster, photo, embedding)` → the pass's input.
+fn to_sug_faces(rows: Vec<(i64, String, Vec<u8>)>) -> Vec<SugFace> {
     let mut photo_index: HashMap<String, usize> = HashMap::new();
-    let faces: Vec<SugFace> = rows
-        .into_iter()
+    rows.into_iter()
         .map(|(cluster, photo, emb)| {
             let next = photo_index.len();
             SugFace {
@@ -285,17 +379,36 @@ pub async fn face_suggestions(
                 embedding: decode_embedding(&emb),
             }
         })
-        .collect();
-    let listed: HashSet<i64> = listed_rows.iter().map(|s| s.id).collect();
-    let n_dismissed = dismissed.len();
-    let pairs = tokio::task::spawn_blocking(move || {
-        candidate_pairs(&faces, &listed, &dismissed, &Params::default())
-    })
-    .await
-    .map_err(|e| AppError::Internal(format!("suggestion pass panicked: {e}")))?;
+        .collect()
+}
 
-    let mut summary: HashMap<i64, FaceClusterSummary> =
-        listed_rows.into_iter().map(|s| (s.id, s)).collect();
+/// Shared tail of both passes: candidate pairs → cards, best first.
+async fn suggest<S, F, Fut>(
+    kind: Kind,
+    pool: &SqlitePool,
+    user_id: &str,
+    listed_rows: Vec<S>,
+    rows: Vec<(i64, String, Vec<u8>)>,
+    params: Params,
+    summaries_by_id: F,
+) -> Result<Vec<MergeSuggestion<S>>, AppError>
+where
+    S: ClusterCard,
+    F: FnOnce(Vec<i64>) -> Fut,
+    Fut: std::future::Future<Output = sqlx::Result<Vec<S>>>,
+{
+    let started = Instant::now();
+    let dismissed = dismissed_pairs(pool, user_id, kind).await?;
+    let n_rows = rows.len();
+    let n_dismissed = dismissed.len();
+    let faces = to_sug_faces(rows);
+    let listed: HashSet<i64> = listed_rows.iter().map(|s| s.id()).collect();
+    let pairs =
+        tokio::task::spawn_blocking(move || candidate_pairs(&faces, &listed, &dismissed, &params))
+            .await
+            .map_err(|e| AppError::Internal(format!("suggestion pass panicked: {e}")))?;
+
+    let mut summary: HashMap<i64, S> = listed_rows.into_iter().map(|s| (s.id(), s)).collect();
     let mut wanted: Vec<i64> = pairs
         .iter()
         .flat_map(|p| [p.a, p.b])
@@ -303,20 +416,25 @@ pub async fn face_suggestions(
         .collect();
     wanted.sort_unstable();
     wanted.dedup();
-    for s in summaries_by_id(pool, user_id, &wanted).await? {
-        summary.insert(s.id, s);
+    for s in summaries_by_id(wanted).await? {
+        summary.insert(s.id(), s);
     }
 
     let candidates = pairs.len();
     let mut unrenderable = 0usize;
+    let mut incompatible = 0usize;
     let mut out = Vec::new();
     for p in pairs {
         // A fragment with no eligible photo (all in the Secure Gallery) must not
-        // be shown — the People list hides it for the same reason (§4i d4).
+        // be shown — the lists hide it for the same reason (§4i d4).
         let (Some(a), Some(b)) = (summary.get(&p.a), summary.get(&p.b)) else {
             unrenderable += 1;
             continue;
         };
+        if !a.compatible(b) {
+            incompatible += 1;
+            continue;
+        }
         let (target, other) = choose_target(a.clone(), b.clone());
         out.push(MergeSuggestion {
             target,
@@ -329,34 +447,91 @@ pub async fn face_suggestions(
     }
     tracing::info!(
         user_id = %user_id,
-        faces = n_faces,
+        detections = n_rows,
         candidates,
         unrenderable,
+        incompatible,
         dismissed = n_dismissed,
         returned = out.len(),
         elapsed_ms = started.elapsed().as_millis() as u64,
-        "People merge suggestions computed"
+        "{} merge suggestions computed",
+        kind.noun()
     );
     Ok(out)
 }
 
-/// Record "Not the same" for a pair of the user's people.
-pub async fn dismiss_face_pair(
+/// The user's "Same person?" queue.
+pub async fn face_suggestions(
     pool: &SqlitePool,
     user_id: &str,
+) -> Result<Vec<MergeSuggestion<FaceClusterSummary>>, AppError> {
+    let listed_rows = fetch_face_clusters(pool, user_id).await?;
+    let rows: Vec<(i64, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT cluster_id, photo_id, embedding FROM face_detections \
+         WHERE user_id = ?1 AND cluster_id IS NOT NULL AND embedding IS NOT NULL",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    suggest(
+        Kind::Face,
+        pool,
+        user_id,
+        listed_rows,
+        rows,
+        Params::default(),
+        |ids| async move { face_summaries_by_id(pool, user_id, &ids).await },
+    )
+    .await
+}
+
+/// The user's "Same pet?" queue (O3). Only new-model detections: the old
+/// MobileNet logits are not comparable, so a library still on its old pets
+/// gets no suggestions until `/ai/pets/rebuild` switches it.
+pub async fn pet_suggestions(
+    pool: &SqlitePool,
+    user_id: &str,
+) -> Result<Vec<MergeSuggestion<PetClusterSummary>>, AppError> {
+    let listed_rows = fetch_pet_clusters(pool, user_id).await?;
+    let rows: Vec<(i64, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT cluster_id, photo_id, embedding FROM pet_detections \
+         WHERE user_id = ?1 AND cluster_id IS NOT NULL AND embedding IS NOT NULL AND model = ?2",
+    )
+    .bind(user_id)
+    .bind(crate::ai::animal::MODEL)
+    .fetch_all(pool)
+    .await?;
+    suggest(
+        Kind::Pet,
+        pool,
+        user_id,
+        listed_rows,
+        rows,
+        pet_params(),
+        |ids| async move { pet_summaries_by_id(pool, user_id, &ids).await },
+    )
+    .await
+}
+
+/// Record "Not the same" for a pair of the user's people or pets.
+pub async fn dismiss_pair(
+    pool: &SqlitePool,
+    user_id: &str,
+    kind: Kind,
     a: i64,
     b: i64,
 ) -> Result<(), AppError> {
     if a == b {
         return Err(AppError::BadRequest(
-            "A person cannot differ from itself".into(),
+            "A cluster cannot differ from itself".into(),
         ));
     }
     let (lo, hi) = (a.min(b), a.max(b));
     let mut tx = crate::db::begin_write(pool).await?;
-    let owned: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM face_clusters WHERE user_id = ?1 AND id IN (?2, ?3)",
-    )
+    let owned: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM {} WHERE user_id = ?1 AND id IN (?2, ?3)",
+        kind.clusters_table()
+    ))
     .bind(user_id)
     .bind(lo)
     .bind(hi)
@@ -367,16 +542,27 @@ pub async fn dismiss_face_pair(
     }
     sqlx::query(
         "INSERT OR IGNORE INTO cluster_pair_verdicts (user_id, kind, a_id, b_id, verdict, created_at) \
-         VALUES (?1, 'face', ?2, ?3, 'different', datetime('now'))",
+         VALUES (?1, ?2, ?3, ?4, 'different', datetime('now'))",
     )
     .bind(user_id)
+    .bind(kind.verdict_kind())
     .bind(lo)
     .bind(hi)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    tracing::info!(user_id = %user_id, a = lo, b = hi, "People suggestion dismissed: not the same");
+    tracing::info!(user_id = %user_id, a = lo, b = hi, "{} suggestion dismissed: not the same", kind.noun());
     Ok(())
+}
+
+/// Record "Not the same" for a pair of the user's people.
+pub async fn dismiss_face_pair(
+    pool: &SqlitePool,
+    user_id: &str,
+    a: i64,
+    b: i64,
+) -> Result<(), AppError> {
+    dismiss_pair(pool, user_id, Kind::Face, a, b).await
 }
 
 #[cfg(test)]

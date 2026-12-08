@@ -115,7 +115,7 @@ pub struct PhotoFaceRecord {
 /// can frame its tile instead of centre-cropping it. `None` until the photo has
 /// been processed by a build that stores the box, or when migration 039 could
 /// not recover one (additive — old clients ignore them).
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct PetClusterSummary {
     pub id: i64,
     pub label: Option<String>,

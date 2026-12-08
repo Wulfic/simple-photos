@@ -929,6 +929,14 @@ fn ai_routes() -> Router<AppState> {
             post(crate::ai::handlers::dismiss_face_suggestion),
         )
         .route(
+            "/ai/pets/suggestions",
+            get(crate::ai::handlers::pet_merge_suggestions),
+        )
+        .route(
+            "/ai/pets/suggestions/dismiss",
+            post(crate::ai::handlers::dismiss_pet_suggestion),
+        )
+        .route(
             "/ai/faces/split",
             post(crate::ai::handlers::split_face_cluster),
         )
