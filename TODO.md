@@ -301,6 +301,28 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     copies; Name sort stays a pure name sort (`Copy of …` under C is what Name means).
   - **Rollback:** server — previous image (`rollback-<head>`); clients — previous APK / web build.
     No migration, no data rewrite.
+  - **Done 12-07 (session 19), all on `dev`:** server tie-break `21ca0a4`; web sorters `262a792`;
+    Android sorters `f02a964`; web id tolerance `08fbf44`; Android id tolerance `23073c4`; web Save
+    Copy → albums `ef718c2`; Android Save Copy → albums `875a681`. Server unit 798 (+5), web 546, Android
+    635 (+lint 0 errors). Targeted E2E (02/03/06/89/105/106/111): only pre-existing reds — test_106 ×4
+    also red on `e1d5f24`; test_06 `decryptable_primary` flaky (sleep(3) race). Not live-proven: no
+    Save Copy has been made since 08-05.
+  - **Deploy O9 (session 19).** Box `43f23f0` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe
+    -SkipAssets` (server + web + APK). **No migration** (still 50), no boot repair, no data rewrite.
+    **Blast radius:** read order changes only inside a date tie where a filename starts with `Copy of `
+    (2 such rows live); album manifests change only when a user saves a copy (client-side, one
+    manifest upload per album holding the original).
+    **Backup first** `/root/sp-deploy-backups/s19-o9-<ts>/` (keyed DB export + APK + web-dist.tgz +
+    GIT_HEAD + SHA256SUMS), image tag `rollback-43f23f0`.
+    **Rollback — code:** `docker tag simple-photos-server:rollback-43f23f0 simple-photos-server:latest`
+    · `git reset --hard 43f23f0` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk
+    downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. Data rollback not needed
+    (nothing written by the deploy); the backup DB is there if it were.
+    **Verify:** HEAD + clean, image Created ≈ now, health 200, restarts 0, migr 50, counts = backup,
+    served APK sha = local, ERROR/WARN census; `/api/photos` order spot-check on the 2 live copies.
+  - **Backup 12-08 00:13Z** `/root/sp-deploy-backups/s19-o9-20261208-001352/` (CT132): keyed DB export
+    (quick_check ok, migr 50, 17,604 photos / 22,608 secure items / 54,273 blobs = live), APK, web-dist.tgz,
+    GIT_HEAD `43f23f0`, SHA256SUMS ok; image `rollback-43f23f0` (`a33a22d54684`).
 - [x] **O11 Video loading is extremely slow** (owner 12-03). LAN and disks are fast, so serving
       media over the LAN should be quick. Measure before planning: time-to-first-frame per client
       (web/Android) and per path (regular vs Secure Gallery, original vs #49 ladder rung), server
