@@ -10,7 +10,7 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 18:01Z):** CT132 runs `b460592` (migr 52; /api 404 fix). Rollback image `rollback-cb95f67`, backup `s25-404-20261208-174737`. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
+**Box state (2026-12-08 21:57Z):** CT132 runs `8a8fe54` (migr 52; Q1 APK). Rollback image `rollback-b460592`, backup `s26-q1-20261208-215543`; before that `rollback-cb95f67` / `s25-404-20261208-174737`. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
 `s25-o3apply-20261208-172354`). Rollback image `rollback-71b45aa` / `rollback-6d547a4` (pre-O3) — procedure in TODO-completed §4j O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
@@ -84,7 +84,7 @@ the O7 > 1 h rule); Q8 = phone AND browser; Q4 = both clients, Slideshow on ever
 Delete only on user albums; Q6 = measure from the DB, show the owner examples before changing. Found: Q2 = Android
 only (web already has the day circle); Q5 = Android only (item is disabled but labelled "(limit reached)"). Client named where the owner
 named it; "both?" = check web too. Prior notes to read first are in brackets.
-- [ ] **Q1 Android: Back inside a secure album leaves the Secure Gallery.** Phone Back from a secure album goes
+- [x] **Q1 Android: Back inside a secure album leaves the Secure Gallery.** Phone Back from a secure album goes
       to the normal gallery; it should return to the Secure Gallery screen. [L3 Secure screen, nav back stack]
       **Cause (session 26):** an open secure album, its pickers, its selection and the secure viewer are all
       in-screen STATE of the one `secure_gallery` route, and nothing in `securegallery/` registers a `BackHandler`
@@ -104,6 +104,9 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       simple-photos-server:rollback-b460592 simple-photos-server:latest` · `git reset --hard b460592` ·
       `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker compose up -d
       --force-recreate`. Verify: HEAD, `/health`, restarts 0, served APK sha = local build, census.
+      **DEPLOYED 2026-12-08 21:57Z** box `8a8fe54` (backup `s26-q1-20261208-215543`, image `rollback-b460592` =
+      `25e7bf927660`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404 JSON, served APK sha `5f3300a5…` = local build = downloaded, census 0 ERROR / 0 WARN.
 - [ ] **Q2 Android: per-day select is a "Select" label.** Should be a bubble (circle check) on the day header
       that selects every item of that day in one tap.
 - [ ] **Q3 Justified grid makes portrait photos tiny.** Rows are built, columns aren't — a row with a pano or
@@ -124,7 +127,11 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**O items (APK from the O3 deploy, `cb95f67`; install once, then):**
+**Q items (APK `5f3300a5…` from the Q1 deploy, box `8a8fe54` — supersedes the O3 APK):**
+- Q1 open a secure album → phone Back = Secure Gallery list (still unlocked); in the viewer Back = the album; in
+  Edit Back = leave edit; picker / selection close first.
+
+**O items (install the Q1 APK above, then):**
 - O2/O3 People + Pets: answer some "Same person?" / "Same pet?" pairs (Pets: dog #76 vs Henry first), try
   Select → Merge → Undo on both clients, name the big unnamed cat. Android pet review not device-checked.
 - O4 covers: People/Pets pages, Albums-page rows, web face chip — faces not stretched, crop on the face.
