@@ -229,6 +229,9 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     `pet_similarity_threshold` config key removed. Unit 822/822 (+1 model test `--ignored`, passes on
     the real models); guard test watched RED with `active_link` forced on. E2E test_50/51/59/60/78/99/116:
     89 passed, 5 skipped.
+  - **DONE step 3:** `/ai/pets/rebuild` (+ `/undo`), audit `pet_rebuild`. Unit 827/827; stale
+    `expect_changed` test watched RED with the guard removed. Undo restores rows, pets, names, covers
+    and tags exactly (test).
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).

@@ -499,4 +499,4 @@ pub async fn assign_new_pets(pool: &SqlitePool, user_id: &str) -> anyhow::Result
 
 #[cfg(test)]
 #[path = "pet_pipeline_tests.rs"]
-mod tests;
+pub(crate) mod tests;

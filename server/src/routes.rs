@@ -945,6 +945,11 @@ fn ai_routes() -> Router<AppState> {
             "/ai/faces/recluster/undo",
             post(crate::ai::recluster::recluster_undo),
         )
+        .route("/ai/pets/rebuild", post(crate::ai::pets_rebuild::rebuild))
+        .route(
+            "/ai/pets/rebuild/undo",
+            post(crate::ai::pets_rebuild::rebuild_undo),
+        )
         .route(
             "/ai/faces/{cluster_id}/photos",
             get(crate::ai::handlers::list_cluster_photos),

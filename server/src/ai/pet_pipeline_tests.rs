@@ -5,11 +5,11 @@ use super::*;
 use crate::ai::models::BoundingBox;
 use crate::ai::people::tests::{axis, memory_pool, U};
 
-async fn exec(pool: &SqlitePool, sql: &str) {
+pub(crate) async fn exec(pool: &SqlitePool, sql: &str) {
     sqlx::query(sql).execute(pool).await.unwrap();
 }
 
-async fn photo(pool: &SqlitePool, id: &str) {
+pub(crate) async fn photo(pool: &SqlitePool, id: &str) {
     sqlx::query(
         "INSERT OR IGNORE INTO photos (id, user_id, filename, mime_type, width, height, created_at) \
          VALUES (?1, ?2, ?1, 'image/jpeg', 1000, 1000, datetime('now'))",
@@ -21,7 +21,7 @@ async fn photo(pool: &SqlitePool, id: &str) {
     .unwrap();
 }
 
-async fn pet_cluster(pool: &SqlitePool, id: i64, species: &str, label: Option<&str>) {
+pub(crate) async fn pet_cluster(pool: &SqlitePool, id: i64, species: &str, label: Option<&str>) {
     sqlx::query(
         "INSERT INTO pet_clusters (id, user_id, label, species, photo_count, created_at, updated_at) \
          VALUES (?1, ?2, ?3, ?4, 0, 'x', 'x')",
@@ -36,7 +36,7 @@ async fn pet_cluster(pool: &SqlitePool, id: i64, species: &str, label: Option<&s
 }
 
 /// A pet row on `photo` (created 1000×1000) with a 0.2 box ⇒ 200 px.
-async fn pet_row(
+pub(crate) async fn pet_row(
     pool: &SqlitePool,
     photo_id: &str,
     cluster: Option<i64>,
@@ -62,7 +62,7 @@ async fn pet_row(
     .last_insert_rowid()
 }
 
-async fn cluster_of(pool: &SqlitePool, det: i64) -> Option<i64> {
+pub(crate) async fn cluster_of(pool: &SqlitePool, det: i64) -> Option<i64> {
     sqlx::query_scalar("SELECT cluster_id FROM pet_detections WHERE id = ?1")
         .bind(det)
         .fetch_one(pool)
@@ -70,7 +70,9 @@ async fn cluster_of(pool: &SqlitePool, det: i64) -> Option<i64> {
         .unwrap()
 }
 
-async fn snapshot(pool: &SqlitePool) -> (Vec<(i64, Option<i64>)>, Vec<(i64, Option<String>, i64)>) {
+pub(crate) async fn snapshot(
+    pool: &SqlitePool,
+) -> (Vec<(i64, Option<i64>)>, Vec<(i64, Option<String>, i64)>) {
     let dets = sqlx::query_as("SELECT id, cluster_id FROM pet_detections ORDER BY id")
         .fetch_all(pool)
         .await
@@ -97,7 +99,7 @@ fn found(species: &'static str, emb: Vec<f32>) -> PetDetection {
 }
 
 /// Mix of two axes: cosine with `axis(a)` is `cos`.
-fn near(a: usize, b: usize, cos: f32) -> Vec<f32> {
+pub(crate) fn near(a: usize, b: usize, cos: f32) -> Vec<f32> {
     let mut v = axis(a);
     v[b] = (1.0 - cos * cos).sqrt();
     v[a] = cos;
