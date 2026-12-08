@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -135,6 +136,12 @@ internal fun SecurePhotoViewer(
     var showChrome by remember { mutableStateOf(true) }
     // The regular viewer's edit session (V5, shared ViewerEditState.kt).
     val edit = rememberViewerEditState()
+    // Q1: system Back leaves the edit first, then closes the viewer back to its
+    // album — never pops the Secure Gallery route (that landed in the regular
+    // gallery). The info sheet and dialogs are windows with their own Back.
+    BackHandler {
+        if (edit.editMode) edit.editMode = false else onBack()
+    }
     // Intrinsic size of the active page's image, for the crop overlay; -1 = unknown.
     var activeMediaW by remember { mutableFloatStateOf(-1f) }
     var activeMediaH by remember { mutableFloatStateOf(-1f) }

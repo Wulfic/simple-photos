@@ -1,6 +1,7 @@
 package com.simplephotos.ui.screens.securegallery
 
 import com.simplephotos.ui.navigation.Screen
+import androidx.activity.compose.BackHandler
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -97,6 +98,24 @@ internal fun GalleryDetailView(
     // Exiting selection mode whenever the album's items change keeps the bar
     // honest (e.g. after a delete the selection is gone).
     fun exitSelection() { selectionMode = false; selectedItemIds = emptySet() }
+
+    // Q1: system Back peels one layer; only the last closes the album (to the
+    // Secure Gallery list). Without this the route popped → regular gallery.
+    // Registered before the viewer's early return; the viewer has its own.
+    BackHandler(enabled = viewerIndex == null) {
+        when (SecureBack.detailBackStep(
+            addPickerOpen = showAddPhotos,
+            pickerAlbumOpen = browsingAlbumId != null,
+            libraryPickerOpen = showMovePicker,
+            selecting = selectionMode,
+        )) {
+            SecureBackStep.CLOSE_PICKER_ALBUM -> browsingAlbumId = null
+            SecureBackStep.CLOSE_ADD_PICKER -> { showAddPhotos = false; selectedBlobIds = emptySet() }
+            SecureBackStep.CLOSE_LIBRARY_PICKER -> { showMovePicker = false; moveSelectedIds = emptySet() }
+            SecureBackStep.EXIT_SELECTION -> exitSelection()
+            SecureBackStep.CLOSE_ALBUM -> onBack()
+        }
+    }
 
     // Picker source: full library ("all") or a specific album / smart album.
     val pickerPhotos = viewModel.pickerPhotos
