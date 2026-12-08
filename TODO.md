@@ -843,10 +843,13 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     HTML (RED on HEAD: 200 html); E2E — unknown GET/POST under `/api` ⇒ 404 JSON (RED on HEAD: empty body).
   - **DONE (not deployed):** unit 831/831 (spa test watched RED: 200 html with the fallback removed); E2E
     `test_118` 6/6, watched 5/6 RED on a release build without the fallback; test_116/117 green; fmt + clippy 0.
-- [ ] **Log census grep was blind** (12-07): `docker logs` lines carry ANSI colour codes, so
-      `grep -c ' WARN '` counts 0 even when WARNs exist. Strip codes first
-      (`sed -E 's/\x1b\[[0-9;]*m//g'`). Earlier "0 ERROR / 0 WARN" deploy claims (O7, O4) may have
-      used the blind form — re-census those boots only if a problem is suspected.
+- [x] **Log census grep was blind** (12-07): `docker logs` lines carry ANSI colour codes, so
+      `grep -c ' WARN '` counted 0. **Fixed (session 25):** the box tooling is now committed in `scripts/box/`
+      (`box.ps1` runner with `-Vars`, `census.sh` strips codes, `backup-db.sh NAME=… [ROLLBACK_TAG=…]` refuses a
+      missing/unsafe name) — no more scratchpad copies lost on reboot. `tests/test_119_box_scripts.py` (6/6;
+      the coloured-levels test watched RED as `ERROR: 0  WARN: 0` with the strip removed). Live census of the
+      17:19Z boot: 0 ERROR, 1 WARN (sqlx slow statement, `SELECT p.encrypted_blob_id, p.encrypted_thumb_blob_id
+      FROM …`) — watch, not chased. Earlier O7/O4 "0 WARN" claims: re-census only if a problem is suspected.
 - [ ] **N2 Server stops answering until restarted** (browser spins then times out; process alive).
       N2a watchdog deployed 11-26 (`af5ffca`), diagnostics only. **On the next death:** grep
       "N2 watchdog" in `docker logs` and match the fingerprint to suspicions S1–S4 (archive §4,
