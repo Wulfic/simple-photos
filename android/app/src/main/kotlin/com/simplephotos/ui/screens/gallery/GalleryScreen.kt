@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as lazyItems
@@ -37,6 +38,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -391,7 +395,6 @@ fun GalleryScreen(
                                 DayHeader(
                                     dateLabel = header.dateLabel,
                                     shortLabel = header.shortLabel,
-                                    isSelectionMode = viewModel.isSelectionMode,
                                     allSelected = header.photoIds.all { it in viewModel.selectedIds },
                                     onSelectDay = { viewModel.selectDay(header.photoIds) }
                                 )
@@ -458,18 +461,23 @@ fun GalleryScreen(
 
 // ── Day Header ──────────────────────────────────────────────────────────────
 
+/**
+ * Day header with a select-all-for-day circle (Q2, port of the web Gallery's
+ * day circle). The circle is always shown — one tap selects every item of the
+ * day and enters selection mode; tapping a fully-selected day deselects it
+ * (both via [onSelectDay] → `SelectionState.toggleGroup`).
+ */
 @Composable
-private fun DayHeader(
+internal fun DayHeader(
     dateLabel: String,
     shortLabel: String,
-    isSelectionMode: Boolean,
     allSelected: Boolean,
     onSelectDay: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -480,31 +488,49 @@ private fun DayHeader(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f)
         )
-        // Day select bubble
-        if (isSelectionMode) {
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(onClick = onSelectDay),
-                color = if (allSelected)
-                    Color(0xFF22C55E).copy(alpha = 0.15f)
-                else
-                    MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text(
-                    // Name the day in the chip so it's clear which day is being
-                    // selected mid-scroll (todo1 #2).
-                    if (allSelected) "Selected" else "Select $shortLabel",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (allSelected) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        // Name the day so a screen reader (and the test) knows which day the
+        // circle selects mid-scroll — same labels as the web aria-label.
+        val description = if (allSelected) "Deselect all on $shortLabel" else "Select all on $shortLabel"
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .toggleable(
+                    value = allSelected,
+                    role = Role.Checkbox,
+                    onValueChange = { onSelectDay() }
                 )
+                .semantics { contentDescription = description },
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (allSelected) DaySelectGreen else Color.Transparent)
+                    .border(
+                        width = 2.dp,
+                        color = if (allSelected) DaySelectGreen
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (allSelected) {
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
     }
 }
+
+/** Same green as the tile selection circle / web accent. */
+private val DaySelectGreen = Color(0xFF22C55E)
 
 /**
  * Visual (width/height) aspect ratio of a photo, accounting for a saved crop and
