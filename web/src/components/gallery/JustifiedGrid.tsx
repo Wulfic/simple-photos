@@ -2,7 +2,8 @@
  * Justified flex-row grid — Google-Photos-style layout where photos maintain
  * their natural aspect ratios.  Each row is a flex container whose children
  * grow proportional to their aspect ratio so the row fills the container width
- * exactly.  The last (incomplete) row uses the target height without stretching.
+ * exactly.  The last (incomplete) row keeps natural widths without stretching.
+ * Packing rules (incl. the Q3 minimum row height) live in `justifiedLayout.ts`.
  *
  * The grid is **virtualized** (#51): only rows intersecting the viewport (plus
  * an overscan band) are mounted, with spacer divs standing in for the rest.
@@ -22,12 +23,8 @@ import {
 } from "react";
 import { useThumbnailSizeStore } from "../../store/thumbnailSize";
 import { clampTileAspect } from "../../utils/thumbnailCss";
-import {
-  computeRowOffsets,
-  computeGridWindow,
-  type LayoutRow,
-  type GridWindow,
-} from "./gridWindow";
+import { computeRowOffsets, computeGridWindow, type GridWindow } from "./gridWindow";
+import { computeRows } from "./justifiedLayout";
 
 export interface JustifiedGridProps<T> {
   /** Items to lay out. */
@@ -58,102 +55,6 @@ function sameWindow(a: GridWindow, b: GridWindow): boolean {
     a.padTop === b.padTop &&
     a.padBottom === b.padBottom
   );
-}
-
-/** Row height for a run of items that must fill `containerWidth` exactly. */
-function fittedRowHeight(
-  aspectSum: number,
-  itemCount: number,
-  containerWidth: number,
-  gap: number,
-): number {
-  const availableWidth = containerWidth - (itemCount - 1) * gap;
-  return availableWidth / aspectSum;
-}
-
-/**
- * Compute justified rows using a greedy algorithm with look-back.
- *
- * For each row the total "natural width at targetHeight" of accumulated items
- * is tracked.  Once it exceeds `containerWidth` the row is closed and its
- * actual height shrunk so everything fits exactly.
- *
- * When the item that overshoots is very wide (e.g. a panorama, clamped to
- * {@link clampTileAspect}'s max), naively including it would collapse the row
- * height — `rowHeight = availableWidth / rowAspectSum` — and crush every other
- * photo on the row down to a sliver.  To avoid that we compare the resulting
- * row height *with* vs *without* the overshooting item and keep whichever lands
- * closer to `targetRowHeight`.  A superwide shot therefore drops onto its own
- * (or a sparser) row at a sensible height instead of shrinking its neighbours.
- * The last row keeps the target height and is left-aligned.
- */
-function computeRows(
-  aspectRatios: number[],
-  containerWidth: number,
-  targetRowHeight: number,
-  gap: number,
-): LayoutRow[] {
-  if (containerWidth <= 0 || aspectRatios.length === 0) return [];
-
-  const rows: LayoutRow[] = [];
-  let rowStart = 0;
-  let rowAspectSum = 0;
-
-  for (let i = 0; i < aspectRatios.length; i++) {
-    rowAspectSum += aspectRatios[i];
-    const itemCount = i - rowStart + 1;
-    const totalGap = (itemCount - 1) * gap;
-    const naturalWidth = rowAspectSum * targetRowHeight + totalGap;
-
-    if (naturalWidth >= containerWidth) {
-      // Adding item i overshot the container width. With more than one item on
-      // the row, decide whether to include i or defer it to the next row by
-      // whichever choice yields a row height closest to the target — this keeps
-      // a wide panorama from collapsing the height of its neighbours.
-      const heightWith = fittedRowHeight(rowAspectSum, itemCount, containerWidth, gap);
-      const sumWithout = rowAspectSum - aspectRatios[i];
-      const heightWithout =
-        itemCount > 1
-          ? fittedRowHeight(sumWithout, itemCount - 1, containerWidth, gap)
-          : Infinity;
-
-      if (
-        itemCount > 1 &&
-        Math.abs(heightWithout - targetRowHeight) <= Math.abs(heightWith - targetRowHeight)
-      ) {
-        // Close the row before i; i becomes the start of the next row.
-        rows.push({ startIdx: rowStart, count: itemCount - 1, height: heightWithout });
-        rowStart = i;
-        rowAspectSum = aspectRatios[i];
-      } else {
-        // Include i and close the row.
-        rows.push({ startIdx: rowStart, count: itemCount, height: heightWith });
-        rowStart = i + 1;
-        rowAspectSum = 0;
-      }
-    }
-  }
-
-  // Last incomplete row — increase height when items would be very narrow
-  // (e.g. a single portrait photo), capped at 2× target to keep it balanced.
-  if (rowStart < aspectRatios.length) {
-    const count = aspectRatios.length - rowStart;
-    const lastAspects = aspectRatios.slice(rowStart);
-    const aspectSum = lastAspects.reduce((s, a) => s + a, 0);
-    const gapTotal = (count - 1) * gap;
-    // Items should collectively span at least 35 % of the container
-    const minWidth = containerWidth * 0.35;
-    const desiredHeight = (minWidth - gapTotal) / aspectSum;
-    const maxHeight = targetRowHeight * 2;
-    const rowHeight = Math.min(Math.max(desiredHeight, targetRowHeight), maxHeight);
-    rows.push({
-      startIdx: rowStart,
-      count,
-      height: rowHeight,
-    });
-  }
-
-  return rows;
 }
 
 export default function JustifiedGrid<T>({
@@ -271,12 +172,11 @@ export default function JustifiedGrid<T>({
       {visibleRows.map((row) => {
         const rowItems = items.slice(row.startIdx, row.startIdx + row.count);
         const rowAspects = aspectRatios.slice(row.startIdx, row.startIdx + row.count);
-        const isLastRow = row.startIdx + row.count >= items.length;
         // Only rows whose height was computed to exactly fill the container
-        // width should use flex-grow. The last incomplete row must use fixed
-        // widths so items keep their natural proportions and aren't stretched
-        // (which causes photos/video previews to be cut off).
-        const isFullRow = !isLastRow;
+        // width use flex-grow. The rest (the last row, a lone portrait left
+        // behind) use fixed widths so items keep their natural proportions and
+        // aren't stretched (which cuts off photos/video previews).
+        const isFullRow = row.isFull;
 
         return (
           <div
