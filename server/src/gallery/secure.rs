@@ -493,9 +493,10 @@ pub async fn list_secure_galleries(
 
 /// The album list with each album's cover (N3a). One ranked pass over the
 /// user's memberships instead of one full item list per album: the cover is the
-/// row `ROW_NUMBER() = 1` under [`SECURE_ITEM_ORDER`] — the first item of that
-/// album's own feed — and its ids are the feed's own expressions, so a cover and
-/// the album's first tile can never disagree.
+/// row `ROW_NUMBER() = 1` — the album's chosen cover (`cover_item_id`, Q4) while
+/// that row is still one of its items, else the first item of the album's own
+/// feed under [`SECURE_ITEM_ORDER`]. Its ids are the feed's own expressions, so
+/// a cover and the album's tile for that item can never disagree.
 ///
 /// Ids only: the bytes behind them stay behind `require_secure_access` and the
 /// unlock token, exactly like the item feeds.
@@ -507,7 +508,8 @@ fn secure_gallery_list_sql() -> String {
                    COALESCE(gi.encrypted_thumb_blob_id, p.encrypted_thumb_blob_id, op.encrypted_thumb_blob_id) AS cover_thumb_blob_id, \
                    COALESCE(p.media_type, op.media_type) AS cover_media_type, \
                    gi.crop_metadata AS cover_crop_metadata, \
-                   ROW_NUMBER() OVER (PARTITION BY gi.gallery_id ORDER BY {SECURE_ITEM_ORDER}) AS rn \
+                   ROW_NUMBER() OVER (PARTITION BY gi.gallery_id \
+                       ORDER BY (gi.id IS og.cover_item_id) DESC, {SECURE_ITEM_ORDER}) AS rn \
             FROM encrypted_gallery_items gi \
             JOIN encrypted_galleries og ON og.id = gi.gallery_id AND og.user_id = ?1 \
             {SECURE_ITEM_CLONE_JOIN} \
@@ -670,6 +672,139 @@ pub async fn delete_secure_gallery(
     );
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `Some(x)` for a present field (`x` may be `None` for JSON `null`), `None`
+/// for an absent one — so `{"cover_item_id": null}` clears the cover while a
+/// body without the field leaves it alone.
+fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(d).map(Some)
+}
+
+/// Request body for `PATCH /api/galleries/secure/{id}` (Q4). Every field is
+/// optional; an absent field is left unchanged.
+#[derive(Debug, Deserialize)]
+pub struct UpdateSecureGalleryRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// A membership row of THIS album to show as its cover, or `null` to go
+    /// back to the first item.
+    #[serde(default, deserialize_with = "present")]
+    pub cover_item_id: Option<Option<String>>,
+}
+
+/// What [`update_secure_gallery`] changed, for the response and the log.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SecureGalleryUpdate {
+    pub name: Option<String>,
+    pub cover_item_id: Option<Option<String>>,
+}
+
+/// Rename an album and/or choose its cover (Q4). Owner-scoped (NotFound for
+/// another user's id — no existence leak); the Secure Gallery itself is
+/// refused like delete (it is not a user album); a cover must be an item of
+/// THIS album, so a client cannot point one album's cover at another's photo.
+/// An empty request is refused rather than treated as a no-op success.
+pub async fn update_secure_gallery(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    gallery_id: &str,
+    req: UpdateSecureGalleryRequest,
+) -> Result<SecureGalleryUpdate, AppError> {
+    if req.name.is_none() && req.cover_item_id.is_none() {
+        return Err(AppError::BadRequest("Nothing to update".into()));
+    }
+    let kind = gallery_kind(pool, user_id, gallery_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if kind == KIND_LIBRARY {
+        return Err(AppError::Conflict(
+            "The Secure Gallery can't be renamed or given a cover".into(),
+        ));
+    }
+
+    let name = match &req.name {
+        Some(raw) => Some(
+            sanitize::sanitize_display_name(raw, 100)
+                .map_err(|reason| AppError::BadRequest(reason.into()))?,
+        ),
+        None => None,
+    };
+    if let Some(Some(item_id)) = &req.cover_item_id {
+        let member: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM encrypted_gallery_items WHERE id = ? AND gallery_id = ?",
+        )
+        .bind(item_id)
+        .bind(gallery_id)
+        .fetch_one(pool)
+        .await?;
+        if member == 0 {
+            return Err(AppError::BadRequest(
+                "The cover must be a photo in this album".into(),
+            ));
+        }
+    }
+
+    let mut tx = crate::db::begin_write(pool).await?;
+    if let Some(name) = &name {
+        sqlx::query("UPDATE encrypted_galleries SET name = ? WHERE id = ? AND user_id = ?")
+            .bind(name)
+            .bind(gallery_id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(cover) = &req.cover_item_id {
+        sqlx::query(
+            "UPDATE encrypted_galleries SET cover_item_id = ? WHERE id = ? AND user_id = ?",
+        )
+        .bind(cover)
+        .bind(gallery_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    Ok(SecureGalleryUpdate {
+        name,
+        cover_item_id: req.cover_item_id,
+    })
+}
+
+/// PATCH /api/galleries/secure/:id
+/// Rename a secure album and/or set its cover (Q4). See [`update_secure_gallery`].
+pub async fn patch_secure_gallery(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(gallery_id): Path<String>,
+    Json(req): Json<UpdateSecureGalleryRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let update = match update_secure_gallery(&state.pool, &auth.user_id, &gallery_id, req).await {
+        Ok(u) => u,
+        Err(e) => {
+            tracing::warn!(gallery_id = %gallery_id, error = %e, "[DIAG:SECURE_ALBUM] Update refused");
+            return Err(e);
+        }
+    };
+    tracing::info!(
+        gallery_id = %gallery_id,
+        renamed = update.name.is_some(),
+        cover = ?update.cover_item_id,
+        "[DIAG:SECURE_ALBUM] Updated secure album"
+    );
+    let mut body = serde_json::json!({ "gallery_id": gallery_id });
+    if let Some(name) = update.name {
+        body["name"] = name.into();
+    }
+    if let Some(cover) = update.cover_item_id {
+        body["cover_item_id"] = cover.into();
+    }
+    Ok(Json(body))
 }
 
 /// DELETE /api/galleries/secure/:gallery_id/items/:item_id
@@ -2982,5 +3117,152 @@ mod tests {
             list[0].cover_crop_metadata.as_deref(),
             Some("{\"rotate\":90}")
         );
+    }
+
+    // ── Q4: rename + chosen cover ───────────────────────────────────────────
+
+    fn req(name: Option<&str>, cover: Option<Option<&str>>) -> UpdateSecureGalleryRequest {
+        UpdateSecureGalleryRequest {
+            name: name.map(str::to_string),
+            cover_item_id: cover.map(|c| c.map(str::to_string)),
+        }
+    }
+
+    /// g1 (u1) holds an old and a new photo — feed order puts "i-new" first.
+    async fn two_photo_album(pool: &SqlitePool) {
+        insert_gallery(pool, "g1", "u1").await;
+        insert_dated_photo(pool, "old", "2019-01-01T00:00:00Z", "photo").await;
+        insert_dated_photo(pool, "new", "2025-06-01T00:00:00Z", "photo").await;
+        insert_member(pool, "i-new", "g1", "new", STORAGE_MOVED).await;
+        insert_member(pool, "i-old", "g1", "old", STORAGE_MOVED).await;
+    }
+
+    async fn cover_of(pool: &SqlitePool, gallery: &str) -> Option<String> {
+        gallery_list(pool, "u1")
+            .await
+            .into_iter()
+            .find(|g| g.id == gallery)
+            .unwrap()
+            .cover_blob_id
+    }
+
+    #[tokio::test]
+    async fn a_chosen_cover_is_published_until_it_leaves_the_album() {
+        let pool = mem_pool().await;
+        two_photo_album(&pool).await;
+        assert_eq!(cover_of(&pool, "g1").await.as_deref(), Some("enc-new"));
+
+        update_secure_gallery(&pool, "u1", "g1", req(None, Some(Some("i-old"))))
+            .await
+            .unwrap();
+        assert_eq!(cover_of(&pool, "g1").await.as_deref(), Some("enc-old"));
+        // The feed itself is untouched: the cover is a list concern only.
+        assert_eq!(feed_order(&pool, "g1").await[0], "i-new");
+
+        // Removing the cover's row falls back to the first item — no dangling
+        // cover, and nothing blocked the removal.
+        sqlx::query("DELETE FROM encrypted_gallery_items WHERE id = 'i-old'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(cover_of(&pool, "g1").await.as_deref(), Some("enc-new"));
+    }
+
+    #[tokio::test]
+    async fn null_cover_goes_back_to_the_first_item_and_absent_leaves_it() {
+        let pool = mem_pool().await;
+        two_photo_album(&pool).await;
+        update_secure_gallery(&pool, "u1", "g1", req(None, Some(Some("i-old"))))
+            .await
+            .unwrap();
+        // A rename alone keeps the chosen cover.
+        let u = update_secure_gallery(&pool, "u1", "g1", req(Some("  Trip  "), None))
+            .await
+            .unwrap();
+        assert_eq!(u.cover_item_id, None);
+        assert_eq!(cover_of(&pool, "g1").await.as_deref(), Some("enc-old"));
+        let list = gallery_list(&pool, "u1").await;
+        assert_eq!(list[0].name, u.name.unwrap(), "stored name = returned name");
+
+        update_secure_gallery(&pool, "u1", "g1", req(None, Some(None)))
+            .await
+            .unwrap();
+        assert_eq!(cover_of(&pool, "g1").await.as_deref(), Some("enc-new"));
+    }
+
+    #[tokio::test]
+    async fn a_cover_from_another_album_is_refused_and_nothing_changes() {
+        let pool = mem_pool().await;
+        two_photo_album(&pool).await;
+        insert_gallery(&pool, "g2", "u1").await;
+        insert_member(&pool, "i-g2", "g2", "old", STORAGE_MOVED).await;
+
+        let err = update_secure_gallery(&pool, "u1", "g1", req(Some("New"), Some(Some("i-g2"))))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::BadRequest(_)), "{err:?}");
+        let list = gallery_list(&pool, "u1").await;
+        let g1 = list.iter().find(|g| g.id == "g1").unwrap();
+        assert_eq!(g1.name, "gallery-g1", "a refused request renames nothing");
+        assert_eq!(g1.cover_blob_id.as_deref(), Some("enc-new"));
+    }
+
+    #[tokio::test]
+    async fn another_users_album_the_library_and_an_empty_request_are_refused() {
+        let pool = mem_pool().await;
+        two_photo_album(&pool).await;
+        let err = update_secure_gallery(&pool, "u2", "g1", req(Some("Mine"), None))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::NotFound), "{err:?}");
+
+        let lib = ensure_library(&pool, "u1").await.unwrap();
+        let err = update_secure_gallery(&pool, "u1", &lib, req(Some("Renamed"), None))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Conflict(_)), "{err:?}");
+
+        let err = update_secure_gallery(&pool, "u1", "g1", req(None, None))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::BadRequest(_)), "{err:?}");
+
+        let err = update_secure_gallery(&pool, "u1", "g1", req(Some("   "), None))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, AppError::BadRequest(_)),
+            "blank name: {err:?}"
+        );
+
+        let names: Vec<String> = gallery_list(&pool, "u1")
+            .await
+            .into_iter()
+            .map(|g| g.name)
+            .collect();
+        assert!(names.contains(&"gallery-g1".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn the_patch_body_tells_null_from_absent() {
+        let r: UpdateSecureGalleryRequest =
+            serde_json::from_str(r#"{"cover_item_id":null}"#).unwrap();
+        assert_eq!(r.cover_item_id, Some(None));
+        let r: UpdateSecureGalleryRequest = serde_json::from_str(r#"{"name":"x"}"#).unwrap();
+        assert_eq!(r.cover_item_id, None);
+        let r: UpdateSecureGalleryRequest =
+            serde_json::from_str(r#"{"cover_item_id":"i"}"#).unwrap();
+        assert_eq!(r.cover_item_id, Some(Some("i".into())));
+    }
+
+    #[tokio::test]
+    async fn migration_053_documented_reverse_runs() {
+        let pool = fk_pool().await;
+        sqlx::query("ALTER TABLE encrypted_galleries DROP COLUMN cover_item_id")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The pre-053 album insert still works.
+        insert_gallery(&pool, "g1", "u1").await;
     }
 }

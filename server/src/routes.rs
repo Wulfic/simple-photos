@@ -539,7 +539,8 @@ fn gallery_routes() -> Router<AppState> {
         )
         .route(
             "/galleries/secure/{id}",
-            delete(crate::gallery::secure::delete_secure_gallery),
+            delete(crate::gallery::secure::delete_secure_gallery)
+                .patch(crate::gallery::secure::patch_secure_gallery),
         )
         .route(
             "/galleries/secure/{id}/items",
