@@ -26,6 +26,7 @@ import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_BIOMETRIC_ENABL
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_DIAGNOSTIC_LOGGING
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_SERVER_URL
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_THUMBNAIL_SIZE
+import com.simplephotos.ui.components.ThumbnailSize
 import com.simplephotos.ui.screens.viewer.KEY_CELLULAR_DATA_SAVER
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_USERNAME
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_WIFI_ONLY_BACKUP
@@ -94,8 +95,8 @@ class SettingsViewModel @Inject constructor(
     private var freeUpDeleted = 0
     private var freeUpSkipped = 0
 
-    // Thumbnail size ("normal" or "large")
-    var thumbnailSize by mutableStateOf("normal")
+    // Thumbnail size (O6: Small / Normal / Large / Huge)
+    var thumbnailSize by mutableStateOf(ThumbnailSize.DEFAULT)
         private set
 
     // 2FA status
@@ -137,7 +138,7 @@ class SettingsViewModel @Inject constructor(
             username = prefs[KEY_USERNAME] ?: ""
             diagnosticLogging = prefs[KEY_DIAGNOSTIC_LOGGING] ?: false
             biometricEnabled = prefs[KEY_BIOMETRIC_ENABLED] ?: false
-            thumbnailSize = prefs[KEY_THUMBNAIL_SIZE] ?: "normal"
+            thumbnailSize = ThumbnailSize.fromStored(prefs[KEY_THUMBNAIL_SIZE])
             // Defaults ON — see KEY_CELLULAR_DATA_SAVER for why the asymmetry
             // favours not spending someone's mobile data by surprise.
             cellularDataSaver = prefs[KEY_CELLULAR_DATA_SAVER] ?: true
@@ -281,11 +282,15 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun toggleThumbnailSize() {
-        val next = if (thumbnailSize == "normal") "large" else "normal"
-        thumbnailSize = next
+    fun chooseThumbnailSize(size: ThumbnailSize) {
+        thumbnailSize = size
         viewModelScope.launch {
-            dataStore.edit { it[KEY_THUMBNAIL_SIZE] = next }
+            try {
+                dataStore.edit { it[KEY_THUMBNAIL_SIZE] = size.stored }
+            } catch (e: Exception) {
+                android.util.Log.e("SettingsViewModel", "could not save thumbnail size = ${size.stored}", e)
+                error = "Could not save the thumbnail size: ${e.message}"
+            }
         }
     }
 

@@ -41,6 +41,7 @@ import com.simplephotos.data.remote.dto.*
 import com.simplephotos.R
 import com.simplephotos.ui.components.SpButton
 import com.simplephotos.ui.components.SpButtonVariant
+import com.simplephotos.ui.components.ThumbnailSizeMenu
 import androidx.compose.ui.res.painterResource
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -403,38 +404,15 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp)) {
                         Text("Thumbnail Size")
                         Text(
-                            if (viewModel.thumbnailSize == "large") "Large — fewer, bigger thumbnails"
-                            else "Normal — more thumbnails per row",
+                            viewModel.thumbnailSize.description,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Row(
-                        modifier = Modifier.wrapContentWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            "Normal",
-                            style = MaterialTheme.typography.labelSmall,
-                            softWrap = false,
-                            maxLines = 1,
-                            color = if (viewModel.thumbnailSize == "normal") MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Switch(
-                            checked = viewModel.thumbnailSize == "large",
-                            onCheckedChange = { viewModel.toggleThumbnailSize() }
-                        )
-                        Text(
-                            "Large",
-                            style = MaterialTheme.typography.labelSmall,
-                            softWrap = false,
-                            maxLines = 1,
-                            color = if (viewModel.thumbnailSize == "large") MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    ThumbnailSizeMenu(
+                        selected = viewModel.thumbnailSize,
+                        onSelect = viewModel::chooseThumbnailSize,
+                    )
                 }
                 Spacer(Modifier.height(16.dp))
                 // ── Cellular data saver (#49) ────────────────────────────

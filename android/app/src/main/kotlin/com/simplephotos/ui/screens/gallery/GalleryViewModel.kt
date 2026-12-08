@@ -27,7 +27,6 @@ import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.data.repository.SecureGalleryRepository
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_DIAGNOSTIC_LOGGING
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_USERNAME
-import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_THUMBNAIL_SIZE
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -118,10 +117,6 @@ class GalleryViewModel @Inject constructor(
     var username by mutableStateOf("")
         private set
 
-    // Thumbnail size preference ("normal" or "large")
-    var thumbnailSize by mutableStateOf("normal")
-        private set
-
     // Blob IDs that belong to secure galleries — filtered from the main gallery
     var secureBlobIds by mutableStateOf(emptySet<String>())
         private set
@@ -167,7 +162,6 @@ class GalleryViewModel @Inject constructor(
                 val prefs = dataStore.data.first()
                 serverBaseUrl = url
                 username = prefs[KEY_USERNAME] ?: ""
-                thumbnailSize = prefs[KEY_THUMBNAIL_SIZE] ?: "normal"
             } catch (e: Exception) {
                 error = "Init failed: ${e.message}"
             }
