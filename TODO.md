@@ -10,8 +10,8 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-07 22:27Z):** CT132 runs `43f23f0` (migr 50; O1 + O11). Rollback image
-`rollback-04e7a7a`, backup `/root/sp-deploy-backups/s18-o1o11-20261207-222233/` — procedure in §1 O11.
+**Box state (2026-12-08 00:18Z):** CT132 runs `9e1fd07` (migr 50; O9). Rollback image
+`rollback-43f23f0`, backup `/root/sp-deploy-backups/s19-o9-20261208-001352/` — procedure in §1 O9.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
 ---
@@ -256,7 +256,7 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
 - [ ] **O8 Scroll position lost after adding items to an album** (and similar actions). The grid
       should return to where the user was, not the top — users have to scroll through thousands of
       items to get back.
-- [ ] **O9 Save Copy lands in the wrong place.** The copy must appear wherever it was made: saved
+- [x] **O9 Save Copy lands in the wrong place.** The copy must appear wherever it was made: saved
       from inside an album ⇒ also in that album. And it must sort directly next to the original in
       scroll order, so the two appear side by side.
   - **Measured 12-07 (live snapshot, session 19):** only **2** Save Copy rows exist (both 08-05), and
@@ -323,6 +323,14 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
   - **Backup 12-08 00:13Z** `/root/sp-deploy-backups/s19-o9-20261208-001352/` (CT132): keyed DB export
     (quick_check ok, migr 50, 17,604 photos / 22,608 secure items / 54,273 blobs = live), APK, web-dist.tgz,
     GIT_HEAD `43f23f0`, SHA256SUMS ok; image `rollback-43f23f0` (`a33a22d54684`).
+  - **DEPLOYED 2026-12-08 00:18Z** box `9e1fd07` (server + web + APK) via `deploy-fresh.ps1 -Branch dev
+    -NoWipe -SkipAssets`. Verified: HEAD clean, image `dea7908a1552` started 00:18:06Z, restarts 0, health
+    200, `/api/photos` + `/blobs/x/stream` unauth 401, migr 50, counts = backup (17,604 / 22,608 / 54,273),
+    served APK `7f5e04ab…` = local build, census since boot (ANSI stripped) **0 ERROR / 0 WARN**.
+  - **Owed (owner):** install the APK; Save Copy on a photo that is in an album, on phone AND browser:
+    the copy sits right beside the original in the main grid and in the album, and appears in every
+    album holding the original on BOTH clients. Same in a secure album. A photo added to an album on
+    the browser now also shows in that album on the phone (and vice versa).
 - [x] **O11 Video loading is extremely slow** (owner 12-03). LAN and disks are fast, so serving
       media over the LAN should be quick. Measure before planning: time-to-first-frame per client
       (web/Android) and per path (regular vs Secure Gallery, original vs #49 ladder rung), server
