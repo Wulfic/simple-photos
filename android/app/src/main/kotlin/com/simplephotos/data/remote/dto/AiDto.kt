@@ -61,10 +61,44 @@ data class FaceCluster(
     @SerializedName("updated_at") val updatedAt: String? = null,
 )
 
-// Server `MergeFacesRequest { cluster_ids: [i64] }`.
+// Server `MergeFacesRequest { cluster_ids: [i64], label? }`: ids[0] remains.
+// `label` only when the user picked between two names (O2); Gson omits null.
 data class FaceClusterMergeRequest(
     @SerializedName("cluster_ids") val clusterIds: List<Long>,
+    val label: String? = null,
 )
+
+// Server `ai::merge::MergeOutcome` — people and pets.
+data class ClusterMergeResult(
+    @SerializedName("merged_into") val mergedInto: Long,
+    @SerializedName("photo_count") val photoCount: Int,
+    @SerializedName("merge_id") val mergeId: String,
+    val label: String? = null,
+    @SerializedName("faces_moved") val facesMoved: Int = 0,
+)
+
+// Server `MergeUndoRequest { merge_id }`.
+data class ClusterMergeUndoRequest(@SerializedName("merge_id") val mergeId: String)
+
+// Server `ai::merge::UndoOutcome`.
+data class ClusterMergeUndoResult(
+    @SerializedName("merge_id") val mergeId: String,
+    @SerializedName("restored_clusters") val restoredClusters: Int,
+    @SerializedName("restored_faces") val restoredFaces: Int,
+    /** Faces moved elsewhere after the merge — left where they are. */
+    @SerializedName("skipped_faces") val skippedFaces: Int,
+    @SerializedName("target_label_restored") val targetLabelRestored: Boolean,
+)
+
+// Server `ai::suggestions::MergeSuggestion`: `target` remains on "Same person".
+data class FaceSuggestion(
+    val target: FaceCluster,
+    val other: FaceCluster,
+    val similarity: Double,
+)
+
+// Server `DismissPairRequest { a, b }` — "Not the same".
+data class FaceSuggestionDismissRequest(val a: Long, val b: Long)
 
 // Server `SplitFacesRequest { detection_ids: [i64] }`.
 data class FaceClusterSplitRequest(
@@ -152,6 +186,7 @@ data class PetCluster(
 // Pet merge shares the server `MergeFacesRequest { cluster_ids: [i64] }` shape.
 data class PetClusterMergeRequest(
     @SerializedName("cluster_ids") val clusterIds: List<Long>,
+    val label: String? = null,
 )
 
 data class PetClusterRenameRequest(val name: String)

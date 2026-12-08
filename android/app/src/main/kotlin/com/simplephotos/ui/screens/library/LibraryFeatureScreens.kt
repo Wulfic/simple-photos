@@ -11,8 +11,12 @@ package com.simplephotos.ui.screens.library
 import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -22,7 +26,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.*
@@ -37,6 +44,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -70,7 +78,7 @@ private const val TAG = "LibraryFeatures"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> GridScaffold(
+internal fun <T> GridScaffold(
     title: String,
     onBack: () -> Unit,
     loading: Boolean,
@@ -87,17 +95,53 @@ private fun <T> GridScaffold(
     /** Circular portrait tiles for person/pet clusters, matching web's
      *  `variant="avatar"` (#48c). Trips and Memories stay rectangular. */
     circular: Boolean = false,
+    /** O2: enables selection (long-press a tile, or "Select") → "Merge", which
+     *  hands the selected items (≥ 2) here. A new [items] list ends selection. */
+    onMergeSelected: ((List<T>) -> Unit)? = null,
+    /** Makes [banner] a button with this trailing label (e.g. "Review"). */
+    bannerActionLabel: String? = null,
+    onBannerClick: (() -> Unit)? = null,
+    snackbarHostState: SnackbarHostState? = null,
 ) {
+    // null = not selecting. Keys, not items: a reload must not keep stale ones.
+    var selected by remember { mutableStateOf<Set<Any>?>(null) }
+    LaunchedEffect(items) { selected = null }
+    val selecting = selected != null && onMergeSelected != null
+    BackHandler(enabled = selecting) { selected = null }
     Scaffold(
+        snackbarHost = { snackbarHostState?.let { SnackbarHost(it) } },
         topBar = {
             Column {
                 // Persistent main navbar across the albums/library section (#35).
                 DetailNavBar()
                 TopAppBar(
-                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    title = {
+                        Text(
+                            if (selecting) "${selected?.size ?: 0} selected" else title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        if (selecting) {
+                            IconButton(onClick = { selected = null }) {
+                                Icon(Icons.Default.Close, contentDescription = "Cancel selection")
+                            }
+                        } else {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            }
+                        }
+                    },
+                    actions = {
+                        if (selecting) {
+                            val sel = selected.orEmpty()
+                            TextButton(
+                                enabled = sel.size >= 2,
+                                onClick = { onMergeSelected?.invoke(items.filter { keyOf(it) in sel }) },
+                            ) { Text("Merge") }
+                        } else if (onMergeSelected != null && items.size > 1) {
+                            TextButton(onClick = { selected = emptySet() }) { Text("Select") }
                         }
                     },
                     // AppHeader above already consumed the status-bar inset.
@@ -107,16 +151,37 @@ private fun <T> GridScaffold(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-        if (banner != null) {
+        if (selecting) {
             Text(
-                banner,
+                "Tap the ones that are the same, then Merge.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        } else if (banner != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .then(if (onBannerClick != null) Modifier.clickable(onClick = onBannerClick) else Modifier)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+            ) {
+                Text(
+                    banner,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (bannerActionLabel != null) {
+                    Text(
+                        bannerActionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 12.dp),
+                    )
+                }
+            }
         }
         Box(modifier = Modifier.fillMaxSize()) {
             when {
@@ -141,13 +206,25 @@ private fun <T> GridScaffold(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(items, key = { keyOf(it) }) { item ->
+                        val key = keyOf(item)
+                        val sel = selected
                         ClusterTile(
                             label = label(item),
                             subtitle = subtitle(item),
                             thumbUrl = thumbUrl(item),
                             faceBox = faceBox(item),
                             circular = circular,
-                            onClick = { onItemClick(item) },
+                            selected = if (selecting) sel?.contains(key) == true else null,
+                            onClick = {
+                                if (selecting && sel != null) {
+                                    selected = if (key in sel) sel - key else sel + key
+                                } else {
+                                    onItemClick(item)
+                                }
+                            },
+                            onLongClick = if (onMergeSelected != null && !selecting) {
+                                { selected = setOf(key) }
+                            } else null,
                         )
                     }
                 }
@@ -157,21 +234,43 @@ private fun <T> GridScaffold(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ClusterTile(
+internal fun ClusterTile(
     label: String,
     subtitle: String,
     thumbUrl: String?,
     onClick: () -> Unit,
     faceBox: TileFaceBox? = null,
     circular: Boolean = false,
+    /** null = not in selection mode; otherwise whether this tile is selected. */
+    selected: Boolean? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .then(
+                if (selected == true) {
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                } else Modifier
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(12.dp),
     ) {
+        Box {
+        if (selected != null) {
+            Icon(
+                if (selected) Icons.Default.CheckCircle else Icons.Outlined.Circle,
+                contentDescription = if (selected) "Selected" else "Not selected",
+                tint = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(24.dp)
+                    .zIndex(1f),
+            )
+        }
         Column {
             Box(
                 modifier = Modifier
@@ -251,6 +350,7 @@ private fun ClusterTile(
                     maxLines = 1,
                 )
             }
+        }
         }
     }
 }
@@ -378,23 +478,51 @@ private suspend fun PhotoRepository.gridFor(serverIds: List<String>): GridPhotoI
 class PeopleViewModel @Inject constructor(
     private val repo: AiRepository,
     private val photoRepo: PhotoRepository,
+    private val diagnosticRepository: DiagnosticRepository,
+    private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
     var loading by mutableStateOf(true); private set
     var error by mutableStateOf<String?>(null); private set
     var clusters by mutableStateOf<List<FaceCluster>>(emptyList()); private set
     var serverBaseUrl by mutableStateOf(""); private set
+    /** O2: size of the "Same person?" queue, for the banner. */
+    var suggestionCount by mutableIntStateOf(0); private set
+
+    val merge = ClusterMergeController(
+        PEOPLE_NOUN,
+        merge = { ids, label -> withContext(Dispatchers.IO) { repo.mergeFaceClusters(ids, label) } },
+        undoMerge = { id -> withContext(Dispatchers.IO) { repo.undoFaceMerge(id) } },
+        report = { event, fields -> reportClusterFailure(diagnosticRepository, dataStore, "face $event", fields) },
+    )
 
     init { reload() }
 
     fun reload() {
         viewModelScope.launch {
-            loading = true; error = null
+            // Only the first load shows the spinner; a reload after a merge swaps
+            // the list in place.
+            if (clusters.isEmpty()) loading = true
+            error = null
             try {
                 serverBaseUrl = withContext(Dispatchers.IO) { photoRepo.getServerBaseUrl() }
                 clusters = repo.listFaceClusters()
             } catch (e: Exception) { error = e.message }
             loading = false
+            suggestionCount = try {
+                withContext(Dispatchers.IO) { repo.listFaceSuggestions() }.size
+            } catch (e: Exception) {
+                Log.w(TAG, "People suggestions unavailable: ${e.message}")
+                0
+            }
         }
+    }
+
+    fun confirmMerge() {
+        viewModelScope.launch { if (merge.confirm() != null) reload() }
+    }
+
+    fun undoMerge(mergeId: String) {
+        viewModelScope.launch { if (merge.undo(mergeId)) reload() }
     }
 
     /** Reassign a face detection to the chosen person, then invoke [onDone]. */
@@ -416,10 +544,23 @@ fun PeopleScreen(
     onPersonClick: (Long) -> Unit,
     assignDetectionId: Long? = null,
     onAssigned: () -> Unit = {},
+    onReviewSuggestions: () -> Unit = {},
     vm: PeopleViewModel = hiltViewModel(),
 ) {
     val assigning = assignDetectionId != null
+    val snackbar = remember { SnackbarHostState() }
+    MergeMessages(vm.merge, snackbar, onUndo = vm::undoMerge)
+    ClusterMergeDialog(vm.merge, PEOPLE_NOUN, onConfirm = vm::confirmMerge)
+    // Coming back from the review screen: its merges changed the list.
+    LifecycleResumeReload(vm::reload)
+    val suggestions = vm.suggestionCount
     GridScaffold(
+        snackbarHostState = snackbar,
+        onMergeSelected = if (assigning) null else { picked ->
+            vm.merge.start(picked.map { MergeCandidate(it.id, it.label, it.photoCount) })
+        },
+        bannerActionLabel = if (!assigning && suggestions > 0) "Review" else null,
+        onBannerClick = if (!assigning && suggestions > 0) onReviewSuggestions else null,
         title = if (assigning) "Assign to person" else "People",
         onBack = onBack,
         loading = vm.loading,
@@ -442,7 +583,12 @@ fun PeopleScreen(
             }
         },
         emptyHint = "No face clusters yet. Enable AI in Settings to begin scanning.",
-        banner = if (assigning) "Choose the correct person for this face." else null,
+        banner = when {
+            assigning -> "Choose the correct person for this face."
+            suggestions > 0 ->
+                "$suggestions possible ${if (suggestions == 1) "match" else "matches"} — the same person may be listed more than once."
+            else -> null
+        },
         circular = true,
     )
 }
@@ -600,20 +746,41 @@ private suspend fun reportRenameFailure(
 class PetsViewModel @Inject constructor(
     private val repo: AiRepository,
     private val photoRepo: PhotoRepository,
+    private val diagnosticRepository: DiagnosticRepository,
+    private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
     var loading by mutableStateOf(true); private set
     var error by mutableStateOf<String?>(null); private set
     var clusters by mutableStateOf<List<PetCluster>>(emptyList()); private set
     var serverBaseUrl by mutableStateOf(""); private set
 
-    init {
+    /** O2: Select → Merge (pet suggestions wait for O3's embedding). */
+    val merge = ClusterMergeController(
+        PETS_NOUN,
+        merge = { ids, label -> withContext(Dispatchers.IO) { repo.mergePetClusters(ids, label) } },
+        undoMerge = { id -> withContext(Dispatchers.IO) { repo.undoPetMerge(id) } },
+        report = { event, fields -> reportClusterFailure(diagnosticRepository, dataStore, "pet $event", fields) },
+    )
+
+    init { reload() }
+
+    fun reload() {
         viewModelScope.launch {
+            error = null
             try {
                 serverBaseUrl = withContext(Dispatchers.IO) { photoRepo.getServerBaseUrl() }
                 clusters = repo.listPetClusters()
             } catch (e: Exception) { error = e.message }
             loading = false
         }
+    }
+
+    fun confirmMerge() {
+        viewModelScope.launch { if (merge.confirm() != null) reload() }
+    }
+
+    fun undoMerge(mergeId: String) {
+        viewModelScope.launch { if (merge.undo(mergeId)) reload() }
     }
 }
 
@@ -623,7 +790,14 @@ fun PetsScreen(
     onPetClick: (Long) -> Unit,
     vm: PetsViewModel = hiltViewModel(),
 ) {
+    val snackbar = remember { SnackbarHostState() }
+    MergeMessages(vm.merge, snackbar, onUndo = vm::undoMerge)
+    ClusterMergeDialog(vm.merge, PETS_NOUN, onConfirm = vm::confirmMerge)
     GridScaffold(
+        snackbarHostState = snackbar,
+        onMergeSelected = { picked ->
+            vm.merge.start(picked.map { MergeCandidate(it.id, it.label, it.photoCount) })
+        },
         title = "Pets",
         onBack = onBack,
         loading = vm.loading,

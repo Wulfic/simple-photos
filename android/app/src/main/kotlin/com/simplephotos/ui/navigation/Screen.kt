@@ -45,6 +45,9 @@ sealed class Screen(val route: String) {
         fun createAssignRoute(photoId: String, detectionId: Long) =
             "library/people?assignPhoto=$photoId&assignDetection=$detectionId"
     }
+    /** O2 "Same person?" review. Not under `library/people/` — that is
+     *  `PersonDetail`'s `{clusterId}` pattern. */
+    data object PeopleSuggestions : Screen("library/people-suggestions")
     data object Pets : Screen("library/pets")
     data object Memories : Screen("library/memories")
     data object Trips : Screen("library/trips")

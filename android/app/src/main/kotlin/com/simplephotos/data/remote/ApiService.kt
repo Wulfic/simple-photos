@@ -454,7 +454,16 @@ interface ApiService {
     suspend fun listFaceClusters(): List<FaceCluster>
 
     @POST("api/ai/faces/merge")
-    suspend fun mergeFaceClusters(@Body request: FaceClusterMergeRequest): Response<Unit>
+    suspend fun mergeFaceClusters(@Body request: FaceClusterMergeRequest): Response<ClusterMergeResult>
+
+    @POST("api/ai/faces/merge/undo")
+    suspend fun undoFaceMerge(@Body request: ClusterMergeUndoRequest): Response<ClusterMergeUndoResult>
+
+    @GET("api/ai/faces/suggestions")
+    suspend fun listFaceSuggestions(): Response<List<FaceSuggestion>>
+
+    @POST("api/ai/faces/suggestions/dismiss")
+    suspend fun dismissFaceSuggestion(@Body request: FaceSuggestionDismissRequest): Response<Unit>
 
     @POST("api/ai/faces/split")
     suspend fun splitFaceCluster(@Body request: FaceClusterSplitRequest): Response<Unit>
@@ -484,7 +493,10 @@ interface ApiService {
     suspend fun listPetClusters(): List<PetCluster>
 
     @POST("api/ai/pets/merge")
-    suspend fun mergePetClusters(@Body request: PetClusterMergeRequest): Response<Unit>
+    suspend fun mergePetClusters(@Body request: PetClusterMergeRequest): Response<ClusterMergeResult>
+
+    @POST("api/ai/pets/merge/undo")
+    suspend fun undoPetMerge(@Body request: ClusterMergeUndoRequest): Response<ClusterMergeUndoResult>
 
     @GET("api/ai/pets/{cluster_id}/photos")
     suspend fun listPetClusterPhotos(@Path("cluster_id") clusterId: String): List<PetClusterPhotoEntry>
