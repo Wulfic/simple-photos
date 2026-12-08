@@ -289,6 +289,10 @@ is the photo's name, for a client-side Name sort (N9).
 | `GET` | `/api/ai/pets` | Bearer | — | `[{ id, label, species, photo_count, representative, rep_bbox_x, rep_bbox_y, rep_bbox_w, rep_bbox_h, created_at, updated_at }]` |
 | `POST` | `/api/ai/pets/merge` | Bearer | `{ cluster_ids: [i64], label?: string }` (as faces) | as faces |
 | `POST` | `/api/ai/pets/merge/undo` | Bearer | `{ merge_id }` | as faces |
+| `GET` | `/api/ai/pets/suggestions` | Bearer | — | `[{ target: <pet cluster>, other: <pet cluster>, similarity }]` — "Same pet?" pairs, same species, best first; empty until the library is rebuilt (O3) |
+| `POST` | `/api/ai/pets/suggestions/dismiss` | Bearer | `{ a, b }` | **204** — "Not the same"; never suggested again |
+| `POST` | `/api/ai/pets/rebuild` | Admin | `{ dry_run?: bool (default true), expect_changed?: usize, threshold?: f32 (0.30–0.95, default 0.60) }` — acts on the caller's library | `{ dry_run, batch_id, summary: { threshold, new_detections, old_detections, changed, photos_with_pets_before/after, pets_before/after, largest_before/after, new_pets, pets_removed, named: [{ id, label, species, photos_before, photos_after, shared_photos }], names_lost, top_groups: [{ species, photos, label }], backfill_remaining } }` · **400** apply without `expect_changed` / bad threshold · **409** count changed, backfill unfinished, or already rebuilt |
+| `POST` | `/api/ai/pets/rebuild/undo` | Admin | `{ batch_id, dry_run?: bool (default true) }` | `{ dry_run, restored, unplaced, pets_restored, names_dropped }` · **404** unknown / already undone · **409** a pet merge was made after the rebuild (undo it first) |
 | `GET` | `/api/ai/pets/{cluster_id}/photos` | Bearer | — | `[{ id, photo_id, cluster_id, species, confidence, created_at }]` |
 | `PUT` | `/api/ai/pets/{cluster_id}/name` | Bearer | `{ name }` | **200** |
 

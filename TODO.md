@@ -243,6 +243,9 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
   - **DONE step 6 (Android):** `ClusterSuggestionsViewModel` base + People/Pet subclasses, one
     `ClusterSuggestionsScreen`, `ReviewKind` copy (pure, tested), Pets banner → `library/pet-suggestions`.
     JVM 683/683, lint 0 errors. Not device-checked (no device here) — owner check owed.
+  - **DONE step 7a:** E2E `test_117_pet_rebuild.py` (dry run writes nothing; 400/409/403 guards; apply →
+    Henry + lilly carried, suggestion → dismiss, undo preview + undo → list as before, second undo 404).
+    test_117/116/60: 20 passed, 5 skipped. API_REFERENCE updated. Next: deploy + models + backfill + sweep.
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).
