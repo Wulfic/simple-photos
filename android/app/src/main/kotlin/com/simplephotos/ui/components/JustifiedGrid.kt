@@ -19,7 +19,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -108,6 +112,68 @@ internal fun computeRows(
     return rows
 }
 
+/** One LazyColumn slot: a day header or a row of photos. */
+internal data class RenderEntry(
+    val isHeader: Boolean,
+    val headerItemIndex: Int = 0,
+    val row: LayoutRow? = null,
+    val rowAspects: List<Float> = emptyList()
+) {
+    /** Index of the photo this slot starts with (a header's first photo). */
+    val itemIndex: Int get() = if (isHeader) headerItemIndex else row!!.startIdx
+}
+
+/**
+ * The LazyColumn slot to restore [anchor] into (O8): the row holding the
+ * anchored photo — or its header, when the header was what sat at the top —
+ * found by key; when that photo is gone, the row now at its old item index,
+ * so a deleted photo lands on its neighbour rather than the top.
+ * Returns the slot and the pixel offset to apply within it.
+ */
+internal fun anchorSlot(
+    entries: List<RenderEntry>,
+    itemCount: Int,
+    indexOfKey: (Any?) -> Int,
+    anchor: ScrollAnchor,
+): Pair<Int, Int> {
+    if (entries.isEmpty() || itemCount == 0) return 0 to 0
+    val found = indexOfKey(anchor.key)
+    val itemIdx = if (found >= 0) found else anchor.index.coerceIn(0, itemCount - 1)
+    val rowSlot = entries.indexOfFirst { e ->
+        val row = e.row
+        !e.isHeader && row != null && itemIdx >= row.startIdx && itemIdx < row.startIdx + row.count
+    }
+    if (rowSlot < 0) return 0 to 0
+    // A header sits directly before the row it labels.
+    val header = entries.getOrNull(rowSlot - 1)
+    val slot = if (anchor.onHeader && header?.isHeader == true && header.headerItemIndex == entries[rowSlot].itemIndex) {
+        rowSlot - 1
+    } else rowSlot
+    // The offset only means something inside the same photo's slot.
+    return slot to (if (found >= 0) anchor.offset else 0)
+}
+
+/**
+ * LazyColumn keys for [entries], by each slot's first PHOTO rather than its
+ * position (O8): a delete above the viewport renames no later row, so Compose
+ * keeps the same row at the top. Strings, because LazyColumn keys must be
+ * Bundle-saveable. A photo key seen twice (a data bug — e.g. one photo listed
+ * under both of its ids) is logged and made unique by its slot, since a
+ * repeated key crashes the LazyColumn.
+ */
+internal fun slotKeys(entries: List<RenderEntry>, keyOfItem: (Int) -> Any): List<String> {
+    val seen = HashSet<String>(entries.size * 2)
+    var duplicates = 0
+    val keys = entries.mapIndexed { slot, e ->
+        val base = (if (e.isHeader) "h:" else "r:") + keyOfItem(e.itemIndex)
+        if (seen.add(base)) base else { duplicates++; "$base#$slot" }
+    }
+    if (duplicates > 0) {
+        android.util.Log.w("JustifiedGrid", "$duplicates grid slots share a photo key; keyed by slot instead")
+    }
+    return keys
+}
+
 /**
  * Compute a boosted row height for incomplete rows so items span at least
  * 35 % of the container width, capped at 2× the target height.
@@ -156,6 +222,7 @@ fun <T> JustifiedGrid(
     breakBefore: Set<Int> = emptySet(),
     headerBefore: (@Composable (itemIndex: Int) -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
+    anchor: ScrollAnchor? = null,
     fastScroll: Boolean = true,
     scrollLabel: ((item: T) -> String?)? = null,
     scrollbarBottomInset: Dp = 0.dp,
@@ -184,13 +251,6 @@ fun <T> JustifiedGrid(
 
         // Build a flat list of "render entries" so headers and rows each get a
         // LazyColumn slot.  This collapses to O(rows + headers).
-        data class RenderEntry(
-            val isHeader: Boolean,
-            val headerItemIndex: Int = 0,
-            val row: LayoutRow? = null,
-            val rowAspects: List<Float> = emptyList()
-        )
-
         val renderEntries = remember(rows, aspectRatios, breakBefore) {
             val entries = mutableListOf<RenderEntry>()
             for (row in rows) {
@@ -207,17 +267,49 @@ fun <T> JustifiedGrid(
             entries
         }
 
+        val slotKeys = remember(renderEntries, items) { slotKeys(renderEntries) { getKey(items[it]) } }
+
+        if (anchor != null) {
+            val currentEntries = rememberUpdatedState(renderEntries)
+            val currentItems = rememberUpdatedState(items)
+            val currentGetKey = rememberUpdatedState(getKey)
+            LaunchedEffect(listState, anchor) {
+                // 1. Restore — once there is a layout to restore into. Until
+                //    this is done nothing is recorded, so the fresh state's
+                //    (0, 0) can't overwrite the saved place.
+                if (anchor.key != null) {
+                    val entries = snapshotFlow { currentEntries.value }.first { it.isNotEmpty() }
+                    val list = currentItems.value
+                    val keyOf = currentGetKey.value
+                    val (slot, offset) = anchorSlot(entries, list.size, { k -> list.indexOfFirst { keyOf(it) == k } }, anchor)
+                    listState.scrollToItem(slot, offset)
+                } else if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                    // A view never scrolled (e.g. a picker switched to another
+                    // source) starts at its top, not at the last view's offset.
+                    listState.scrollToItem(0)
+                }
+                // 2. Record the first visible photo from here on.
+                snapshotFlow {
+                    Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, currentEntries.value)
+                }.collect { (slot, offset, entries) ->
+                    val entry = entries.getOrNull(slot) ?: return@collect
+                    val item = currentItems.value.getOrNull(entry.itemIndex) ?: return@collect
+                    anchor.record(currentGetKey.value(item), entry.itemIndex, offset, entry.isHeader)
+                }
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxWidth()
         ) {
             items(
                 count = renderEntries.size,
-                key = { idx ->
-                    val entry = renderEntries[idx]
-                    if (entry.isHeader) "header_${entry.headerItemIndex}"
-                    else "row_${entry.row!!.startIdx}"
-                }
+                // Keyed by the slot's first PHOTO, not its position (O8): a
+                // delete above the viewport renames no later row, so Compose
+                // keeps the same row at the top. Always a String — LazyColumn
+                // keys must be Bundle-saveable.
+                key = { idx -> slotKeys[idx] }
             ) { idx ->
                 val entry = renderEntries[idx]
                 if (entry.isHeader && headerBefore != null) {

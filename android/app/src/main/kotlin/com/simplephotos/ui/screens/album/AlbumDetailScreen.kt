@@ -226,7 +226,9 @@ fun AlbumDetailScreen(
     ) { padding ->
         Box(modifier = Modifier.padding(padding).fillMaxSize()) {
             when {
-                viewModel.loading -> {
+                // Spinner only for a first, empty load: a reload after an add
+                // or remove keeps the grid on screen, and its place (O8).
+                viewModel.loading && viewModel.photos.isEmpty() -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
                 viewModel.showAddPanel && !viewModel.isSmartAlbum -> {
@@ -294,6 +296,11 @@ fun AlbumDetailScreen(
                             }
                         } else {
                             val pickerGrid = rememberLazyGridState()
+                            com.simplephotos.ui.components.AnchoredGridEffect(
+                                state = pickerGrid,
+                                anchor = viewModel.pickerAnchor,
+                                keys = remember(viewModel.allPhotos) { viewModel.allPhotos.map { it.localId } },
+                            )
                             Box(modifier = Modifier.fillMaxSize()) {
                                 LazyVerticalGrid(
                                     columns = GridCells.Adaptive(100.dp),
@@ -368,6 +375,7 @@ fun AlbumDetailScreen(
                                 else 1f
                             },
                             getKey = { it.localId },
+                            anchor = viewModel.gridAnchor,
                             targetRowHeight = com.simplephotos.ui.components.rememberGalleryRowHeight(),
                             gap = 2.dp,
                             scrollLabel = { p -> fastScrollLabel(viewModel.displaySort, p.takenAt, p.filename) },

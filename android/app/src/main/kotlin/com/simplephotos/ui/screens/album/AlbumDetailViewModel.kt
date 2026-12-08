@@ -77,6 +77,12 @@ class AlbumDetailViewModel @Inject constructor(
 
     var error by mutableStateOf<String?>(null)
     var showAddPanel by mutableStateOf(false)
+
+    /** Album grid and + picker positions, kept here so they outlive the grids'
+     *  composition: the picker replaces the album grid while open, and the
+     *  picker itself is rebuilt each time it opens (O8). */
+    val gridAnchor = com.simplephotos.ui.components.ScrollAnchor()
+    val pickerAnchor = com.simplephotos.ui.components.ScrollAnchor()
     var selectedToAdd by mutableStateOf<Set<String>>(emptySet())
     var showDeleteConfirm by mutableStateOf(false)
     var showRenameDialog by mutableStateOf(false)

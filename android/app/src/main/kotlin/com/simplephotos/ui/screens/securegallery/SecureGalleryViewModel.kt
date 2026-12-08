@@ -141,6 +141,18 @@ class SecureGalleryViewModel @Inject constructor(
     var itemsLoading by mutableStateOf(false)
         private set
 
+    /**
+     * Which view [items] were loaded for ("album:<id>", "smart:<id>"), set in
+     * the same step as [items]. Grid anchors are keyed on it rather than on
+     * [selectedGallery], which switches before the new album's items arrive —
+     * else one album's photos would be recorded as another's position (O8).
+     */
+    var itemsView by mutableStateOf<String?>(null)
+        private set
+
+    /** Grid and picker positions per view / picker source (O8). */
+    val anchors = com.simplephotos.ui.components.ScrollAnchors()
+
     // ── Secure smart albums (built-in, media-type derived) ──────────────────
     // The Secure Gallery's feed (L1) — one row per secured photo — fetched after
     // unlock and refreshed on every mutation. Smart albums filter it and an
@@ -257,6 +269,11 @@ class SecureGalleryViewModel @Inject constructor(
     var pickerSourceId by mutableStateOf("all")
         private set
     var pickerPhotos by mutableStateOf<List<PhotoEntity>>(emptyList())
+        private set
+
+    /** The source [pickerPhotos] was loaded from — set with it, unlike
+     *  [pickerSourceId], which changes before the load lands (O8). */
+    var pickerPhotosSource by mutableStateOf("all")
         private set
 
     // Blob/photo/encrypted IDs that already live in ANY secure gallery. The
@@ -486,6 +503,7 @@ class SecureGalleryViewModel @Inject constructor(
         selectedSmartAlbumId = id
         loadSecureSort(id)
         items = SecureSmartAlbums.filter(allItems, id)
+        itemsView = "smart:$id"
     }
 
     fun deselectGallery() {
@@ -495,6 +513,7 @@ class SecureGalleryViewModel @Inject constructor(
         selectedGallery = null
         selectedSmartAlbumId = null
         items = emptyList()
+        itemsView = null
     }
 
     private fun loadItems(galleryId: String) {
@@ -505,6 +524,7 @@ class SecureGalleryViewModel @Inject constructor(
                     secureGalleryRepository.listItems(galleryId, galleryToken)
                 }
                 items = res.items
+                itemsView = "album:$galleryId"
                 // One line, not one per item: the main album is 11k+ items and
                 // logged every one of them on every open (N3).
                 Log.d(TAG, "Loaded ${items.size} items for gallery $galleryId")
@@ -526,6 +546,7 @@ class SecureGalleryViewModel @Inject constructor(
                 // Default the picker to the full library each time an album opens.
                 pickerSourceId = "all"
                 pickerPhotos = all
+                pickerPhotosSource = "all"
                 Log.d(TAG, "Loaded ${all.size} photos for picker")
 
                 // Photos already in ANY secure gallery must not be offered for
@@ -586,10 +607,12 @@ class SecureGalleryViewModel @Inject constructor(
                     if (sourceId == "all") photoRepository.getLibraryPhotos().first()
                     else photoRepository.getAlbumPhotos(sourceId)
                 }
+                pickerPhotosSource = sourceId
                 Log.d(TAG, "Picker source '$sourceId' → ${pickerPhotos.size} photos")
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to load picker source $sourceId", e)
                 pickerPhotos = emptyList()
+                pickerPhotosSource = sourceId
             }
         }
     }
@@ -636,6 +659,7 @@ class SecureGalleryViewModel @Inject constructor(
                 if (selectedGallery?.id == gallery.id) {
                     selectedGallery = null
                     items = emptyList()
+                    itemsView = null
                 }
                 loadGalleries()
                 loadAllItems()

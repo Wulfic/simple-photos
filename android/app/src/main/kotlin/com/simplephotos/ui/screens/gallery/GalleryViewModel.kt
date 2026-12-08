@@ -126,6 +126,9 @@ class GalleryViewModel @Inject constructor(
     var secureBlobIds by mutableStateOf(emptySet<String>())
         private set
 
+    /** Grid position, kept here so it outlives the grid's composition (O8). */
+    val gridAnchor = com.simplephotos.ui.components.ScrollAnchor()
+
     /**
      * True once [secureBlobIds] is a real answer rather than its initial empty
      * placeholder (B5).

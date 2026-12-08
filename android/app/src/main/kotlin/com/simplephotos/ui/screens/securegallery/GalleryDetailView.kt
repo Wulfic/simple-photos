@@ -424,6 +424,7 @@ internal fun GalleryDetailView(
                     pickerTab = pickerTab,
                     browsingAlbumId = browsingAlbumId,
                     selectedBlobIds = selectedBlobIds,
+                    anchor = viewModel.anchors.of("import:${viewModel.pickerPhotosSource}"),
                     onSelectTab = { tab ->
                         pickerTab = tab
                         browsingAlbumId = null
@@ -516,6 +517,9 @@ internal fun GalleryDetailView(
                             secureEffectiveAspect(it.width, it.height, it.cropMetadata)
                         },
                         getKey = { it.id },
+                        // Outlives the grid: the viewer and the pickers are
+                        // drawn in its place (O8).
+                        anchor = viewModel.itemsView?.let { viewModel.anchors.of("grid:$it") },
                         targetRowHeight = com.simplephotos.ui.components.rememberGalleryRowHeight(),
                         gap = 2.dp,
                         scrollLabel = {
@@ -595,6 +599,7 @@ private fun ColumnScope.AddPhotosPanel(
     pickerTab: PickerTab,
     browsingAlbumId: String?,
     selectedBlobIds: Set<String>,
+    anchor: com.simplephotos.ui.components.ScrollAnchor,
     onSelectTab: (PickerTab) -> Unit,
     onOpenAlbum: (String) -> Unit,
     onCloseAlbum: () -> Unit,
@@ -716,6 +721,7 @@ private fun ColumnScope.AddPhotosPanel(
                     if (p.width > 0 && p.height > 0) p.width.toFloat() / p.height.toFloat() else 1f
                 },
                 getKey = { it.localId },
+                anchor = anchor,
                 targetRowHeight = com.simplephotos.ui.components.rememberGalleryRowHeight(),
                 gap = 2.dp,
                 scrollLabel = { p -> fastScrollLabel(null, p.takenAt, p.filename) },
@@ -821,6 +827,7 @@ private fun ColumnScope.AddFromLibraryPanel(
             items = display,
             getAspectRatio = { secureEffectiveAspect(it.width, it.height, it.cropMetadata) },
             getKey = { it.id },
+            anchor = viewModel.itemsView?.let { viewModel.anchors.of("library-picker:$it") },
             targetRowHeight = com.simplephotos.ui.components.rememberGalleryRowHeight(),
             gap = 2.dp,
             scrollLabel = { fastScrollLabel(null, secureTakenAtMillis(it.takenAt), it.filename) },

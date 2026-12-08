@@ -377,6 +377,7 @@ fun GalleryScreen(
                         // The grid clamps to [0.3, 4] internally.
                         getAspectRatio = { p -> effectiveAspectRatio(p) },
                         getKey = { it.localId },
+                        anchor = viewModel.gridAnchor,
                         targetRowHeight = targetRowHeight,
                         gap = 2.dp,
                         breakBefore = dayBreakIndices,
