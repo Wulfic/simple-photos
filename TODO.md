@@ -133,6 +133,38 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
 - [ ] **Q3 Justified grid makes portrait photos tiny.** Rows are built, columns aren't — a row with a pano or
       several landscapes shrinks portraits until they're hard to see. Grid needs reworking (both?).
       [justified-grid-pano-lookback 06-19, A3/#51 virtualization, N6 scroller]
+      **Measured (session 28)** on the live library (6,181 gallery photos, 1,047 days, 3,930 portraits, only 8 wider
+      than 2.5:1) by simulating each packer per day group (scratchpad `q3_sim.mjs`). Phone 411 dp, Normal 180: Android
+      puts **304 rows (14.4 %) below 70 % of the target**, smallest 68 dp, 90 portraits shrunk; Large 240: 688 rows
+      (34 %). Web at the same width: 45 rows (2.3 %); desktop 1400 px: 0 at Normal, unaffected. **Cause:** it is the
+      "several landscapes" case, not panos — Android's `computeRows` always keeps the photo that overflows the row
+      (P+L+L ⇒ 118 dp); the web has had a closest-to-target look-back since 06-19, Android never got it, and
+      `JustifiedGridLayoutTest` tests a private COPY of the algorithm, so nothing noticed. Web's look-back still
+      picks the crushed row when the alternative is a very tall one.
+      **Plan:** one rule on both clients — a multi-photo row may never be fitted below `0.7 × target`
+      (MIN_ROW_FRACTION; 0.8 doubled the mid-grid gap rows and +11 % scroll for little gain); when it would be, the
+      overflowing photo starts the next row. Otherwise the existing closest-to-target look-back (now on Android too).
+      A row left behind whose fitted height exceeds `2 × target` (a lone portrait) is not stretched to full width:
+      it renders like the last row (natural widths, left-aligned, same 35 % / 2× rule) — 3 such rows in the whole
+      library at Normal. Single-photo rows (a pano alone) stay exempt. Web: `computeRows` moves to a pure
+      `justifiedLayout.ts` with an `isFull` flag per row (replaces "is last row"); Android: `computeRows` in
+      JustifiedGrid.kt gets the same rule, and the mirror-copy test is replaced by tests of the real function.
+      Same test vectors on both sides (P+L+L at 411/180, P+P+pano, lone portrait + pano ⇒ non-full row, and a
+      property sweep: every multi-photo row ≥ 0.7 T, full rows fill the width, order preserved). Watch RED first.
+      Not doing: a DP/optimal line-break layout (greedy + floor already reaches 0 small rows on real data),
+      changing the 0.3–4 aspect clamp, per-screen tuning. Rollback: revert the commit(s); deploy = APK + web.
+      **Done `23d0635` (web) + `e178361` (Android).** Also fixed on both: a non-full row is never taller than fits the
+      width — a panorama last row rendered 720 px wide on a 411 px phone (found by the pano vector). Web 6 tests
+      (3 RED on the old packer: squeezed rows + pano overflow), full vitest 581/0, `tsc -b` 0. Android: the mirror-copy
+      test replaced by 9 tests of the real `computeRows` (6 RED on the old one), JVM 688/0 (691 − 12 old + 9), lint 0
+      errors. Shipped web module over the live library: 0 squeezed, 0 overflowing rows at every size (phone + desktop);
+      lone-portrait left-aligned rows: phone 3 / 17 / 41 at Normal / Large / Huge, desktop 0.
+      **Deploy (session 28):** box `894f96a` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets`
+      (APK built locally + staged; web rebuilt; no server change, no migration). Before: `backup-db.sh` NAME=s28-q3
+      ROLLBACK_TAG=rollback-894f96a. **Undo:** `docker tag simple-photos-server:rollback-894f96a
+      simple-photos-server:latest` · `git reset --hard 894f96a` · `tar -C web -xzf <B>/web-dist.tgz` ·
+      `cp <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
+      restarts 0, served APK sha = local build, census.
 - [ ] **Q4 Album ⋮ menu everywhere, with Slideshow.** Every opened album gets a top-right 3-dot menu with options
       such as Delete; **Slideshow is the big missing one** (both?). [burst-secure-search-slideshow 06-22]
 - [ ] **Q5 Multi-window: grey out "New window" at the limit** instead of saying "limit reached". [#21 todo2]
