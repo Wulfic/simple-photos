@@ -97,7 +97,14 @@ data class FaceSuggestion(
     val similarity: Double,
 )
 
-// Server `DismissPairRequest { a, b }` — "Not the same".
+// Same, for pets (O3): one species, new-model detections only.
+data class PetSuggestion(
+    val target: PetCluster,
+    val other: PetCluster,
+    val similarity: Double,
+)
+
+// Server `DismissPairRequest { a, b }` — "Not the same" (people and pets).
 data class FaceSuggestionDismissRequest(val a: Long, val b: Long)
 
 // Server `SplitFacesRequest { detection_ids: [i64] }`.

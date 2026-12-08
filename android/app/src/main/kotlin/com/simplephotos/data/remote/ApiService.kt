@@ -465,6 +465,12 @@ interface ApiService {
     @POST("api/ai/faces/suggestions/dismiss")
     suspend fun dismissFaceSuggestion(@Body request: FaceSuggestionDismissRequest): Response<Unit>
 
+    @GET("api/ai/pets/suggestions")
+    suspend fun listPetSuggestions(): Response<List<PetSuggestion>>
+
+    @POST("api/ai/pets/suggestions/dismiss")
+    suspend fun dismissPetSuggestion(@Body request: FaceSuggestionDismissRequest): Response<Unit>
+
     @POST("api/ai/faces/split")
     suspend fun splitFaceCluster(@Body request: FaceClusterSplitRequest): Response<Unit>
 

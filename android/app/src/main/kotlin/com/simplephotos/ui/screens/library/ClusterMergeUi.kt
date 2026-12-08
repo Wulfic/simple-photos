@@ -58,8 +58,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.simplephotos.data.remote.dto.ClusterMergeResult
+import com.simplephotos.data.remote.dto.ClusterMergeUndoResult
 import com.simplephotos.data.remote.dto.FaceCluster
-import com.simplephotos.data.remote.dto.FaceSuggestion
+import com.simplephotos.data.remote.dto.PetCluster
 import com.simplephotos.data.repository.AiRepository
 import com.simplephotos.data.repository.DiagnosticRepository
 import com.simplephotos.data.repository.PhotoRepository
@@ -173,33 +175,58 @@ internal fun ClusterMergeDialog(ctl: ClusterMergeController, noun: MergeNoun, on
     )
 }
 
-// ── "Same person?" review ────────────────────────────────────────────────────
+// ── "Same person?" / "Same pet?" review ──────────────────────────────────────
 
-/** A suggestion as the review queue sees it. */
-data class SuggestionItem(val s: FaceSuggestion) : SuggestionPair {
-    override val targetId: Long get() = s.target.id
-    override val otherId: Long get() = s.other.id
+/** One side of a suggestion as the review screen draws it (person or pet). */
+data class SuggestionCard(
+    val id: Long,
+    val label: String?,
+    val species: String?,
+    val photoCount: Int,
+    val representative: String?,
+    val repBboxX: Double?,
+    val repBboxY: Double?,
+    val repBboxW: Double?,
+    val repBboxH: Double?,
+) {
+    fun candidate() = MergeCandidate(id, label, photoCount)
 }
 
-private fun FaceCluster.candidate() = MergeCandidate(id, label, photoCount)
+private fun FaceCluster.card() =
+    SuggestionCard(id, label, null, photoCount, representative, repBboxX, repBboxY, repBboxW, repBboxH)
 
-@HiltViewModel
-class PeopleSuggestionsViewModel @Inject constructor(
-    private val repo: AiRepository,
+private fun PetCluster.card() =
+    SuggestionCard(id, label, species, photoCount, representative, repBboxX, repBboxY, repBboxW, repBboxH)
+
+/** A suggestion as the review queue sees it. */
+data class SuggestionItem(val target: SuggestionCard, val other: SuggestionCard) : SuggestionPair {
+    override val targetId: Long get() = target.id
+    override val otherId: Long get() = other.id
+}
+
+/** The review queue for one [kind]; subclasses only supply the endpoints. */
+abstract class ClusterSuggestionsViewModel(
+    val kind: ReviewKind,
+    noun: MergeNoun,
+    private val list: suspend () -> List<SuggestionItem>,
+    private val dismiss: suspend (Long, Long) -> Unit,
+    mergeCall: suspend (List<Long>, String?) -> ClusterMergeResult,
+    undoCall: suspend (String) -> ClusterMergeUndoResult,
     private val photoRepo: PhotoRepository,
     private val diagnosticRepository: DiagnosticRepository,
     private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
+    private val tag = if (kind == ReviewKind.FACE) "face" else "pet"
     var loading by mutableStateOf(true); private set
     var working by mutableStateOf(false); private set
     var queue by mutableStateOf(ReviewQueue<SuggestionItem>(emptyList())); private set
     var serverBaseUrl by mutableStateOf(""); private set
 
     val merge = ClusterMergeController(
-        PEOPLE_NOUN,
-        merge = { ids, label -> withContext(Dispatchers.IO) { repo.mergeFaceClusters(ids, label) } },
-        undoMerge = { id -> withContext(Dispatchers.IO) { repo.undoFaceMerge(id) } },
-        report = { event, fields -> reportClusterFailure(diagnosticRepository, dataStore, "face $event", fields) },
+        noun,
+        merge = { ids, label -> withContext(Dispatchers.IO) { mergeCall(ids, label) } },
+        undoMerge = { id -> withContext(Dispatchers.IO) { undoCall(id) } },
+        report = { event, fields -> reportClusterFailure(diagnosticRepository, dataStore, "$tag $event", fields) },
     )
 
     init { load() }
@@ -209,9 +236,9 @@ class PeopleSuggestionsViewModel @Inject constructor(
             loading = true
             try {
                 serverBaseUrl = withContext(Dispatchers.IO) { photoRepo.getServerBaseUrl() }
-                queue = ReviewQueue(withContext(Dispatchers.IO) { repo.listFaceSuggestions() }.map(::SuggestionItem))
+                queue = ReviewQueue(withContext(Dispatchers.IO) { list() })
             } catch (e: Exception) {
-                reportClusterFailure(diagnosticRepository, dataStore, "suggestions load failed", mapOf("error" to (e.message ?: "")))
+                reportClusterFailure(diagnosticRepository, dataStore, "$tag suggestions load failed", mapOf("error" to (e.message ?: "")))
                 queue = ReviewQueue(emptyList())
             }
             loading = false
@@ -222,7 +249,7 @@ class PeopleSuggestionsViewModel @Inject constructor(
         val p = queue.current ?: return
         viewModelScope.launch {
             working = true
-            merge.mergeNow(listOf(p.s.target.candidate(), p.s.other.candidate()))?.let { gone ->
+            merge.mergeNow(listOf(p.target.candidate(), p.other.candidate()))?.let { gone ->
                 queue = queue.withoutClusters(gone)
             }
             working = false
@@ -241,11 +268,11 @@ class PeopleSuggestionsViewModel @Inject constructor(
         viewModelScope.launch {
             working = true
             try {
-                withContext(Dispatchers.IO) { repo.dismissFaceSuggestion(p.targetId, p.otherId) }
+                withContext(Dispatchers.IO) { dismiss(p.targetId, p.otherId) }
                 queue = queue.dismissed(p)
             } catch (e: Exception) {
                 reportClusterFailure(
-                    diagnosticRepository, dataStore, "suggestion dismiss failed",
+                    diagnosticRepository, dataStore, "$tag suggestion dismiss failed",
                     mapOf("a" to p.targetId.toString(), "b" to p.otherId.toString(), "error" to (e.message ?: "")),
                 )
             }
@@ -255,21 +282,63 @@ class PeopleSuggestionsViewModel @Inject constructor(
 
     fun skip() { queue = queue.skip() }
 
-    /** After an undo the merged-away people exist again: ask the server afresh. */
+    /** After an undo the merged-away clusters exist again: ask the server afresh. */
     fun undoMerge(mergeId: String) {
         viewModelScope.launch { if (merge.undo(mergeId)) load() }
     }
 }
 
+@HiltViewModel
+class PeopleSuggestionsViewModel @Inject constructor(
+    repo: AiRepository,
+    photoRepo: PhotoRepository,
+    diagnosticRepository: DiagnosticRepository,
+    dataStore: DataStore<Preferences>,
+) : ClusterSuggestionsViewModel(
+    ReviewKind.FACE,
+    PEOPLE_NOUN,
+    list = { repo.listFaceSuggestions().map { SuggestionItem(it.target.card(), it.other.card()) } },
+    dismiss = repo::dismissFaceSuggestion,
+    mergeCall = repo::mergeFaceClusters,
+    undoCall = repo::undoFaceMerge,
+    photoRepo, diagnosticRepository, dataStore,
+)
+
+@HiltViewModel
+class PetSuggestionsViewModel @Inject constructor(
+    repo: AiRepository,
+    photoRepo: PhotoRepository,
+    diagnosticRepository: DiagnosticRepository,
+    dataStore: DataStore<Preferences>,
+) : ClusterSuggestionsViewModel(
+    ReviewKind.PET,
+    PETS_NOUN,
+    list = { repo.listPetSuggestions().map { SuggestionItem(it.target.card(), it.other.card()) } },
+    dismiss = repo::dismissPetSuggestion,
+    mergeCall = repo::mergePetClusters,
+    undoCall = repo::undoPetMerge,
+    photoRepo, diagnosticRepository, dataStore,
+)
+
+@Composable
+fun PeopleSuggestionsScreen(onBack: () -> Unit, vm: PeopleSuggestionsViewModel = hiltViewModel()) =
+    ClusterSuggestionsScreen(onBack, vm, PEOPLE_NOUN)
+
+@Composable
+fun PetSuggestionsScreen(onBack: () -> Unit, vm: PetSuggestionsViewModel = hiltViewModel()) =
+    ClusterSuggestionsScreen(onBack, vm, PETS_NOUN)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PeopleSuggestionsScreen(
+fun ClusterSuggestionsScreen(
     onBack: () -> Unit,
-    vm: PeopleSuggestionsViewModel = hiltViewModel(),
+    vm: ClusterSuggestionsViewModel,
+    noun: MergeNoun,
 ) {
+    val kind = vm.kind
     val snackbar = remember { SnackbarHostState() }
     MergeMessages(vm.merge, snackbar, onUndo = vm::undoMerge)
-    ClusterMergeDialog(vm.merge, PEOPLE_NOUN, onConfirm = vm::confirmMerge)
+    ClusterMergeDialog(vm.merge, noun, onConfirm = vm::confirmMerge)
     val pair = vm.queue.current
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -278,7 +347,7 @@ fun PeopleSuggestionsScreen(
                 DetailNavBar()
                 TopAppBar(
                     title = {
-                        Text(if (!vm.loading && pair != null) "Same person? · ${vm.queue.remaining} left" else "Same person?")
+                        Text(if (!vm.loading && pair != null) "${kind.title} · ${vm.queue.remaining} left" else kind.title)
                     },
                     navigationIcon = {
                         IconButton(onClick = onBack) {
@@ -301,7 +370,7 @@ fun PeopleSuggestionsScreen(
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = vm::load) { Text("Check again") }
-                        Button(onClick = onBack) { Text("Back to People") }
+                        Button(onClick = onBack) { Text("Back to ${kind.listName}") }
                     }
                 }
                 else -> Column(
@@ -309,18 +378,18 @@ fun PeopleSuggestionsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        "Are these the same person? Saying yes puts all their photos under one person.",
+                        kind.question,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        listOf(pair.s.target, pair.s.other).forEach { c ->
+                        listOf(pair.target, pair.other).forEach { c ->
                             Box(Modifier.weight(1f)) {
                                 ClusterTile(
-                                    label = c.label ?: "Unknown person",
+                                    label = kind.cardName(c.label, c.species),
                                     subtitle = "${c.photoCount} photo${if (c.photoCount == 1) "" else "s"}" +
-                                        if (c.photoCount < 2) " · not shown in People" else "",
+                                        if (c.photoCount < 2) " · not shown in ${kind.listName}" else "",
                                     thumbUrl = c.representative?.let { id ->
                                         if (vm.serverBaseUrl.isNotEmpty()) "${vm.serverBaseUrl}/api/photos/$id/thumb" else null
                                     },
@@ -333,7 +402,7 @@ fun PeopleSuggestionsScreen(
                     Spacer(Modifier.height(20.dp))
                     val busy = vm.working || vm.merge.busy
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = vm::same, enabled = !busy) { Text("Same person") }
+                        Button(onClick = vm::same, enabled = !busy) { Text(kind.sameLabel) }
                         OutlinedButton(onClick = vm::different, enabled = !busy) { Text("Not the same") }
                         TextButton(onClick = vm::skip, enabled = !busy) { Text("Skip") }
                     }

@@ -48,6 +48,8 @@ sealed class Screen(val route: String) {
     /** O2 "Same person?" review. Not under `library/people/` — that is
      *  `PersonDetail`'s `{clusterId}` pattern. */
     data object PeopleSuggestions : Screen("library/people-suggestions")
+    /** O3 "Same pet?" review (not under `library/pets/` — `PetDetail`'s pattern). */
+    data object PetSuggestions : Screen("library/pet-suggestions")
     data object Pets : Screen("library/pets")
     data object Memories : Screen("library/memories")
     data object Trips : Screen("library/trips")

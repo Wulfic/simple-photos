@@ -585,8 +585,7 @@ fun PeopleScreen(
         emptyHint = "No face clusters yet. Enable AI in Settings to begin scanning.",
         banner = when {
             assigning -> "Choose the correct person for this face."
-            suggestions > 0 ->
-                "$suggestions possible ${if (suggestions == 1) "match" else "matches"} — the same person may be listed more than once."
+            suggestions > 0 -> ReviewKind.FACE.bannerText(suggestions)
             else -> null
         },
         circular = true,
@@ -754,7 +753,10 @@ class PetsViewModel @Inject constructor(
     var clusters by mutableStateOf<List<PetCluster>>(emptyList()); private set
     var serverBaseUrl by mutableStateOf(""); private set
 
-    /** O2: Select → Merge (pet suggestions wait for O3's embedding). */
+    /** O3: size of the "Same pet?" queue, for the banner. */
+    var suggestionCount by mutableIntStateOf(0); private set
+
+    /** O2: Select → Merge. */
     val merge = ClusterMergeController(
         PETS_NOUN,
         merge = { ids, label -> withContext(Dispatchers.IO) { repo.mergePetClusters(ids, label) } },
@@ -772,6 +774,12 @@ class PetsViewModel @Inject constructor(
                 clusters = repo.listPetClusters()
             } catch (e: Exception) { error = e.message }
             loading = false
+            suggestionCount = try {
+                withContext(Dispatchers.IO) { repo.listPetSuggestions() }.size
+            } catch (e: Exception) {
+                Log.w(TAG, "Pet suggestions unavailable: ${e.message}")
+                0
+            }
         }
     }
 
@@ -788,12 +796,19 @@ class PetsViewModel @Inject constructor(
 fun PetsScreen(
     onBack: () -> Unit,
     onPetClick: (Long) -> Unit,
+    onReviewSuggestions: () -> Unit = {},
     vm: PetsViewModel = hiltViewModel(),
 ) {
     val snackbar = remember { SnackbarHostState() }
     MergeMessages(vm.merge, snackbar, onUndo = vm::undoMerge)
     ClusterMergeDialog(vm.merge, PETS_NOUN, onConfirm = vm::confirmMerge)
+    // Coming back from the review screen: its merges changed the list.
+    LifecycleResumeReload(vm::reload)
+    val suggestions = vm.suggestionCount
     GridScaffold(
+        bannerActionLabel = if (suggestions > 0) "Review" else null,
+        onBannerClick = if (suggestions > 0) onReviewSuggestions else null,
+        banner = if (suggestions > 0) ReviewKind.PET.bannerText(suggestions) else null,
         snackbarHostState = snackbar,
         onMergeSelected = { picked ->
             vm.merge.start(picked.map { MergeCandidate(it.id, it.label, it.photoCount) })

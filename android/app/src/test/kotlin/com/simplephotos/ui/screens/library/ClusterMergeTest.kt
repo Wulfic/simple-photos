@@ -75,4 +75,22 @@ class ClusterMergeTest {
         val q = ReviewQueue(listOf(P(1, 2), P(2, 3), P(4, 2), P(1, 5), P(6, 7))).skip().withoutClusters(listOf(2L, 7L))
         assertEquals(listOf(P(1, 5)), q.pending + q.skipped)
     }
+
+    @Test
+    fun `pets screens speak of pets, people screens of people`() {
+        assertEquals("Same pet?", ReviewKind.PET.title)
+        assertEquals("Same pet", ReviewKind.PET.sameLabel)
+        assertTrue("person" !in ReviewKind.PET.question)
+        assertEquals("1 possible match — the same pet may be listed more than once.", ReviewKind.PET.bannerText(1))
+        assertTrue(ReviewKind.FACE.bannerText(3).startsWith("3 possible matches — the same person"))
+    }
+
+    @Test
+    fun `an unnamed pet is named by its species`() {
+        assertEquals("Unknown dog", ReviewKind.PET.cardName(null, "dog"))
+        assertEquals("Unknown cat", ReviewKind.PET.cardName(" ", "cat"))
+        assertEquals("Unknown pet", ReviewKind.PET.cardName(null, ""))
+        assertEquals("Henry", ReviewKind.PET.cardName("Henry", "dog"))
+        assertEquals("Unknown person", ReviewKind.FACE.cardName(null, null))
+    }
 }

@@ -42,6 +42,16 @@ class AiRepository @Inject constructor(private val api: ApiService) {
         if (!resp.isSuccessful) throw ClusterRequestException("dismiss", resp.code(), resp.errorBody()?.string())
     }
 
+    /** "Same pet?" pairs, best first (O3; empty until the library is rebuilt). */
+    suspend fun listPetSuggestions(): List<PetSuggestion> =
+        api.listPetSuggestions().requireBody("suggestions")
+
+    /** "Not the same" for two pets. */
+    suspend fun dismissPetSuggestion(a: Long, b: Long) {
+        val resp = api.dismissPetSuggestion(FaceSuggestionDismissRequest(a, b))
+        if (!resp.isSuccessful) throw ClusterRequestException("dismiss", resp.code(), resp.errorBody()?.string())
+    }
+
     suspend fun splitFaceCluster(detectionIds: List<Long>) {
         api.splitFaceCluster(FaceClusterSplitRequest(detectionIds))
     }

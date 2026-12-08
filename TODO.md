@@ -240,6 +240,9 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     vitest 575/575, tsc 0. **Browser-checked** (seeded local release server, Playwright): Pets banner
     "2 possible matches" → fragment first → Not the same → Same pet → toast "Merged 2 pets into “Henry”
     Undo" → list Henry + cat, banner gone; the 0.95 look-alike cat never offered.
+  - **DONE step 6 (Android):** `ClusterSuggestionsViewModel` base + People/Pet subclasses, one
+    `ClusterSuggestionsScreen`, `ReviewKind` copy (pure, tested), Pets banner → `library/pet-suggestions`.
+    JVM 683/683, lint 0 errors. Not device-checked (no device here) — owner check owed.
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).

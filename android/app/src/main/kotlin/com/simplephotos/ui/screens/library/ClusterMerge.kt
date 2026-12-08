@@ -106,3 +106,40 @@ data class ReviewQueue<P : SuggestionPair>(val pending: List<P>, val skipped: Li
         return ReviewQueue(pending.filter(keep), skipped.filter(keep))
     }
 }
+
+// ── Review screen copy, People vs Pets (O3) ──────────────────────────────────
+
+enum class ReviewKind(
+    val title: String,
+    val question: String,
+    val sameLabel: String,
+    val listName: String,
+    private val who: String,
+) {
+    FACE(
+        "Same person?",
+        "Are these the same person? Saying yes puts all their photos under one person.",
+        "Same person",
+        "People",
+        "person",
+    ),
+    PET(
+        "Same pet?",
+        "Are these the same pet? Saying yes puts all their photos under one pet.",
+        "Same pet",
+        "Pets",
+        "pet",
+    ),
+    ;
+
+    /** The list-screen banner for [n] pending pairs. */
+    fun bannerText(n: Int): String =
+        "$n possible ${if (n == 1) "match" else "matches"} — the same $who may be listed more than once."
+
+    /** A card's name: the label, else "Unknown person" / "Unknown dog". */
+    fun cardName(label: String?, species: String?): String = when {
+        !label.isNullOrBlank() -> label
+        this == FACE -> "Unknown person"
+        else -> "Unknown ${species?.ifBlank { null } ?: "pet"}"
+    }
+}

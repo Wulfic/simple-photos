@@ -39,6 +39,7 @@ import com.simplephotos.ui.screens.securegallery.SecureGalleryScreen
 import com.simplephotos.ui.screens.sharing.SharedAlbumsScreen
 import com.simplephotos.ui.screens.library.PeopleScreen
 import com.simplephotos.ui.screens.library.PeopleSuggestionsScreen
+import com.simplephotos.ui.screens.library.PetSuggestionsScreen
 import com.simplephotos.ui.screens.library.PetsScreen
 import com.simplephotos.ui.screens.library.MemoriesScreen
 import com.simplephotos.ui.screens.library.TripsScreen
@@ -312,7 +313,11 @@ fun NavGraph(startRoute: String? = null) {
             PetsScreen(
                 onBack = { navController.popBackStack() },
                 onPetClick = { id -> navController.navigate(Screen.PetDetail.createRoute(id)) },
+                onReviewSuggestions = { navController.navigate(Screen.PetSuggestions.route) },
             )
+        }
+        composable(Screen.PetSuggestions.route) {
+            PetSuggestionsScreen(onBack = { navController.popBackStack() })
         }
         composable(Screen.Memories.route) {
             MemoriesScreen(
