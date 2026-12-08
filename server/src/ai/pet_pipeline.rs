@@ -30,8 +30,11 @@ use crate::ai::people::{cluster_blocking, decode_embedding, to_inputs, LoadedFac
 pub const SCAN_FAILED: i64 = -1;
 
 /// Link similarity for a library with no approved rebuild (a fresh library
-/// with no old pets). Provisional until the live dry-run sweep (TODO O3).
-pub const DEFAULT_LINK: f32 = 0.60;
+/// with no old pets), and the rebuild's default. Live study 12-08 (895
+/// detections): burst pairs (same animal) link 76 %, two same-species pets of
+/// one photo 31 %; 0.60 links 59 % of the latter. Errs toward splits: a split
+/// is one "Same pet?" tap, a wrong merge has no split UI.
+pub const DEFAULT_LINK: f32 = 0.70;
 /// A pet box must be at least this long (source px) to start or bridge a pet.
 /// Smaller animals only join their nearest pet.
 pub const MIN_LINK_PX: f32 = 64.0;
@@ -187,8 +190,11 @@ async fn backfill_candidates(
 
 /// How many processed photos still wait for the pet detector (progress log).
 async fn backfill_remaining(pool: &SqlitePool) -> sqlx::Result<i64> {
+    // Joined to `photos`: a processed row can outlive its photo (no FK) and
+    // could never be scanned (live 12-08: 33 such rows).
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM ai_processed_photos ap \
+         JOIN photos p ON p.id = ap.photo_id AND p.user_id = ap.user_id \
          WHERE NOT EXISTS (SELECT 1 FROM pet_scans s WHERE s.photo_id = ap.photo_id AND s.model = ?1)",
     )
     .bind(animal::MODEL)

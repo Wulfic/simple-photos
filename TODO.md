@@ -265,6 +265,20 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     unauth 401, index 200, **migr 52 + 4 tables + `model` column**, counts = backup, O3 string in served
     `AlbumDetail-Cz6MU9Yu.js`, served APK `f51848ea…` = local build, log "pet models loaded (YOLOX-s +
     DINOv2-small)", 0 ERROR / 0 WARN. Old pets untouched (113 `mnv2` rows, 18 pets).
+  - **Backfill done 17:04Z (71 min, 0 ERROR/WARN):** 17,611 photos scanned → **895 animals (512 cat,
+    383 dog) in 791 photos** (was 113 photos); 4 unreadable (recorded, not retried). Recall on the old
+    pipeline's pet photos **106/113** (Henry 51/55, lilly 42/42; misses = 5 dogs + 2 birds, out of scope).
+    Hit rate: photos 722/13,380, videos 37/662, GIFs 32/3,569.
+  - **Threshold study (export, offline):** burst pairs ≤ 2 min apart (same-animal proxy, n=394) median
+    0.84; two same-species pets in one photo (different-animal proxy, n=111) median 0.64. Linked at
+    0.60 / 0.65 / 0.70 / 0.75: bursts 86/81/76/70 %, same-photo 59/46/31/21 %.
+  - **Dry-run sweep (live, read-only, 30–150 ms each):** three dominant animals at every threshold —
+    Henry (dog), lilly (cat) and an UNNAMED cat as big as Henry. listed pets / Henry / lilly / big cat:
+    0.60 → 39 / 229 / 125 / 241 · 0.65 → 51 / 202 / 69 / 216 · **0.70 → 65 / 138 / 54 / 148** ·
+    0.75 → 94 / 90 / 24 / 132. No name lost at any threshold. **Recommended 0.70** (now `DEFAULT_LINK`):
+    errs toward splits — a split is one "Same pet?" tap, a wrong merge has no split UI.
+  - **Bug found live:** 33 `ai_processed_photos` rows outlived their photos (no FK) ⇒ "backfill left 33"
+    forever ⇒ apply refused. Both counts now join `photos` (tests watched RED first).
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).

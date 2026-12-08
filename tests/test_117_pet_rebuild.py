@@ -40,7 +40,7 @@ def library(primary_admin, primary_server):
     """A fresh ADMIN (the rebuild acts on the caller's own library) with:
     old pets Henry (dog, photos 0-2) and lilly (cat, photo 3);
     new rows: a dog on photos 0-2, a cat on photos 3 and 5, and a one-photo
-    dog on photo 4 that looks like Henry (0.58: below the 0.60 link, above
+    dog on photo 4 that looks like Henry (0.58: below the 0.70 link, above
     the 0.55 fragment floor ⇒ suggested, not merged)."""
     username = random_username("o3_")
     user_id = primary_admin.admin_create_user(username, USER_PASSWORD, role="admin")["user_id"]

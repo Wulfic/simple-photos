@@ -353,3 +353,16 @@ async fn undo_is_refused_while_a_later_pet_merge_is_live() {
     ));
     assert_eq!((snapshot(&pool).await, pets(&pool).await), before);
 }
+
+/// Live 12-08: 33 `ai_processed_photos` rows outlived their photos (the table
+/// has no FK). They can never be scanned, so they must not count as "backfill
+/// left" — otherwise apply is refused forever.
+#[tokio::test]
+async fn an_orphaned_processed_row_does_not_block_apply() {
+    let pool = memory_pool().await;
+    library(&pool).await;
+    exec(&pool, "INSERT INTO ai_processed_photos (photo_id, user_id, processed_at) VALUES ('gone', 'u1', 'x')").await;
+    let s = dry(&pool, 0.6).await;
+    assert_eq!(s.backfill_remaining, 0);
+    apply(&pool, U, 0.6, s.changed).await.unwrap();
+}

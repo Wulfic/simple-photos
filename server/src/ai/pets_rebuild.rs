@@ -293,8 +293,11 @@ pub fn plan(
 }
 
 async fn backfill_remaining(conn: &mut SqliteConnection, user_id: &str) -> sqlx::Result<i64> {
+    // Joined to `photos`: an orphaned processed row (no FK) is never scanned
+    // and must not block apply forever (live 12-08: 33 such rows).
     sqlx::query_scalar(
         "SELECT COUNT(*) FROM ai_processed_photos ap \
+         JOIN photos p ON p.id = ap.photo_id AND p.user_id = ap.user_id \
          WHERE ap.user_id = ?1 \
            AND NOT EXISTS (SELECT 1 FROM pet_scans s WHERE s.photo_id = ap.photo_id AND s.model = ?2)",
     )

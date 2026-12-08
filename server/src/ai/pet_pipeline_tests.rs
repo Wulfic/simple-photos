@@ -172,6 +172,8 @@ async fn backfill_picks_processed_unscanned_photos_of_ai_users_only() {
     store_pets(&pool, U, "done", &[]).await.unwrap();
     record_scan(&pool, U, "failed", SCAN_FAILED).await.unwrap();
 
+    // A processed row whose photo is gone (no FK) can never be scanned.
+    exec(&pool, "INSERT INTO ai_processed_photos (photo_id, user_id, processed_at) VALUES ('gone', 'u1', 'x')").await;
     let got = backfill_candidates(&pool, 10, true).await.unwrap();
     assert_eq!(got, vec![("todo".to_string(), U.to_string())]);
     assert_eq!(backfill_remaining(&pool).await.unwrap(), 1);
