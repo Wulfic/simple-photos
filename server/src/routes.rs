@@ -65,7 +65,22 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
             require_wizard_completed,
         ));
 
-    open.merge(gated)
+    // Outside the wizard gate: an unknown path is 404 whatever the wizard state.
+    open.merge(gated).fallback(api_not_found)
+}
+
+/// Fallback for every unknown `/api/*` path: a JSON 404.
+///
+/// Without it the outer SPA `fallback_service` answered `200 text/html` with
+/// `index.html`, so a client that typoed an endpoint parsed HTML (TODO §2).
+/// Axum 0.8 uses a nested router's own fallback before the outer one. INFO,
+/// not WARN: bots probe `/api/*`, and the deploy census counts WARNs.
+pub async fn api_not_found(
+    method: axum::http::Method,
+    uri: axum::extract::OriginalUri,
+) -> crate::error::AppError {
+    tracing::info!(%method, path = %uri.0.path(), "unknown API route -> 404");
+    crate::error::AppError::NotFound
 }
 
 // ── Setup & first-run ────────────────────────────────────────────────

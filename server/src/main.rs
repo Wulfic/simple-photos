@@ -313,9 +313,7 @@ async fn main() -> anyhow::Result<()> {
         let static_path = std::path::PathBuf::from(&config.web.static_root);
         if static_path.exists() {
             tracing::info!("Serving web frontend from {:?}", static_path);
-            app = app.fallback_service(tower_http::services::ServeDir::new(&static_path).fallback(
-                tower_http::services::ServeFile::new(static_path.join("index.html")),
-            ));
+            app = app.fallback_service(http_utils::spa_service(&static_path));
         } else {
             tracing::warn!(
                 "Web static root {:?} does not exist, skipping static file serving",

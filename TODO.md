@@ -832,9 +832,17 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     transcoding; changing ExoPlayer buffer sizes without a measurement.
 
 ## 2. Open engineering items (carried)
-- [ ] **Unknown `/api/...` GET returns 200 `text/html`** (the SPA fallback serves `index.html`), found
+- [x] **Unknown `/api/...` GET returns 200 `text/html`** (the SPA fallback serves `index.html`), found
       12-07 verifying O11. Pre-existing, not from the deploy. An API client that typos a path gets HTML
       instead of a 404 — unknown `/api/*` should 404 JSON. Small server fix + E2E test.
+  - **Plan (session 25):** `routes::api_not_found` = the `/api` router's own `.fallback` (axum 0.8 uses a
+    nested router's fallback before the outer `fallback_service`) → `AppError::NotFound` JSON
+    `{"error":"Not found"}`, logged at INFO (method + path; bots probe `/api/*`, WARN would pollute the
+    census). Outside the wizard gate (unknown path ⇒ 404 even mid-wizard). Tests: unit — real `api_routes`
+    nested under a `ServeDir` SPA fallback with a temp `index.html` ⇒ `/api/nope` 404 JSON, `/albums` still
+    HTML (RED on HEAD: 200 html); E2E — unknown GET/POST under `/api` ⇒ 404 JSON (RED on HEAD: empty body).
+  - **DONE (not deployed):** unit 831/831 (spa test watched RED: 200 html with the fallback removed); E2E
+    `test_118` 6/6, watched 5/6 RED on a release build without the fallback; test_116/117 green; fmt + clippy 0.
 - [ ] **Log census grep was blind** (12-07): `docker logs` lines carry ANSI colour codes, so
       `grep -c ' WARN '` counts 0 even when WARNs exist. Strip codes first
       (`sed -E 's/\x1b\[[0-9;]*m//g'`). Earlier "0 ERROR / 0 WARN" deploy claims (O7, O4) may have

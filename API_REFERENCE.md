@@ -574,3 +574,5 @@ All errors return JSON:
 ```
 
 Common status codes: `400` (bad request), `401` (unauthorized), `403` (forbidden/admin required), `404` (not found), `409` (conflict), `429` (rate limited), `500` (internal).
+
+An unknown path under `/api` (any method, with or without a token) is `404 {"error": "Not found"}` — never the web app's `index.html`.
