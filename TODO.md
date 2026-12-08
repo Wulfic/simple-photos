@@ -10,8 +10,8 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 01:30Z):** CT132 runs `f654f63` (migr 50; O8). Rollback image
-`rollback-9e1fd07`, backup `/root/sp-deploy-backups/s20-o8-20261208-012731/` — procedure in §1 O8.
+**Box state (2026-12-08 01:46Z):** CT132 runs `3e5c7f8` (migr 50; O5). Rollback image
+`rollback-f654f63`, backup `/root/sp-deploy-backups/s21-o5-20261208-014507/` — procedure in §1 O5.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
 ---
@@ -183,7 +183,7 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
   - **Owed (owner):** install the APK, log out + back in: no secured photos and no duplicate tiles
     in the grid while the pass runs; the banner shows at most once (or not at all — nothing new to
     encrypt). Box-side proof after that re-login: client_logs "Local DB photo status" + no flicker.
-- [ ] **O5 Videos don't autoplay when swiping in the photo viewer.** Swiping onto a video page
+- [x] **O5 Videos don't autoplay when swiping in the photo viewer.** Swiping onto a video page
       should start playback. Confirm which clients. **Owner 12-03: Android only.**
   - **Session 21 (12-08) diagnosis, from the code** (O11 telemetry records ready/stall, not
     play state, so client_logs cannot show it; no device on this PC ⇒ Robolectric is the measurement):
@@ -220,6 +220,14 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
     downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. No data rollback needed.
     **Verify:** HEAD + clean, health 200, restarts 0, migr 50, counts = backup, served APK sha =
     local build, ERROR/WARN census.
+  - **DEPLOYED 2026-12-08 01:46Z** box `3e5c7f8` (= origin/dev) via `deploy-fresh.ps1 -Branch dev
+    -NoWipe -SkipAssets`. Verified: HEAD clean, image `ffcc6463521a` started 01:46:42Z, restarts 0,
+    health 200, `/api/photos` unauth 401, migr 50, counts = backup, served APK `a9680986…` = local
+    build, census since boot (ANSI stripped) **0 ERROR / 0 WARN** (2,357 lines).
+  - **Owed (owner):** install the APK. Main viewer: swipe between two videos both ways, and pause one,
+    swipe away and back — each video starts on its own. Secure Gallery: open a video (it plays),
+    swipe to another video (it plays; the first one's sound stops at once). Pause stays paused until
+    you swipe away.
 - [ ] **O6 Settings: photo-size toggle → dropdown** (Android + web). Options: Small, **Normal
       (default)**, Large, Huge. Built so more options can be added later. Existing saved toggle values
       must map onto the new setting.
