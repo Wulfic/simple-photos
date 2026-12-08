@@ -491,6 +491,7 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
           photos={availablePhotos}
           onAdd={addPhotos}
           onCancel={() => setShowAddPhotos(false)}
+          scrollKey={`album-picker:${albumId}`}
         />
       )}
 

@@ -10,7 +10,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useAppNavigate } from "../hooks/useAppNavigate";
-import { useScrollMemory } from "../hooks/useScrollMemory";
+import { useElementScrollMemory, useScrollMemory } from "../hooks/useScrollMemory";
 import { usePhotoSelection } from "../hooks/usePhotoSelection";
 import { api } from "../api/client";
 import { db } from "../db";
@@ -508,6 +508,16 @@ export default function SecureGallery() {
   // secure grid (S5); the add expands a picked tile back to its whole stack.
   const addableItems = viewKind === "album" ? addableToAlbum(allItems, items) : [];
   const addableTiles = collapseBurstStacks(addableItems);
+
+  // The "Add from your Secure Gallery" picker scrolls in its own box and
+  // reopens where it was left (O8). It used to scroll the page above the
+  // album, so closing it dropped the page at an arbitrary spot.
+  const movePickerRef = useRef<HTMLDivElement>(null);
+  useElementScrollMemory(
+    movePickerRef,
+    `secure-move-picker:${selectedGallery?.id ?? ""}`,
+    showMovePicker && addableTiles.length > 0,
+  );
   const addableStackSizes = new Map<string, number>();
   for (const it of addableItems) {
     if (it.burst_id) {
@@ -869,7 +879,10 @@ export default function SecureGallery() {
                   photos into the Secure Gallery first.
                 </p>
               )}
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2">
+              <div
+                ref={movePickerRef}
+                className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2 max-h-[60vh] overflow-y-auto"
+              >
                 {addableTiles.map((it) => {
                   const selected = moveSelected.has(it.id);
                   return (
