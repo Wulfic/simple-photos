@@ -246,6 +246,20 @@ clustering, A2 secure-add batch, web secure token, scroll restoration, F9 Save C
   - **DONE step 7a:** E2E `test_117_pet_rebuild.py` (dry run writes nothing; 400/409/403 guards; apply →
     Henry + lilly carried, suggestion → dismiss, undo preview + undo → list as before, second undo 404).
     test_117/116/60: 20 passed, 5 skipped. API_REFERENCE updated. Next: deploy + models + backfill + sweep.
+  - **Deploy O3 (session 24).** Box `6d547a4` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe
+    -SkipAssets`. **Migration 052** (column + 4 tables, additive). Models `yolox_s.onnx` +
+    `dinov2_small.onnx` copied into host `/opt/simple-photos/server/models` (sha verified 15:48Z;
+    additive — the old binary ignores them). **No user-visible change on deploy:** the backfill writes new
+    rows that wait unclustered; the Pets list stays the old one until `/ai/pets/rebuild` is applied
+    (owner OK first). **Blast radius:** AI CPU for the backfill (~hours, 4 cores), pet tags of scanned photos
+    gain `pet:dog`/`pet:cat` species tags.
+    **Rollback — code:** `docker tag simple-photos-server:rollback-6d547a4 simple-photos-server:latest`
+    · `git reset --hard 6d547a4` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk
+    downloads/simple-photos.apk` · `docker compose up -d --force-recreate`. 052 stays (old binary never
+    names it). **Data:** before apply nothing to undo; after apply `/ai/pets/rebuild/undo`; floor = backup DB.
+    **Backup 12-08 15:48Z** `/root/sp-deploy-backups/s24-o3-20261208-154834/` (keyed export, quick_check ok,
+    migr 51, 17,605 / 22,730 / 54,275 = live, APK, web-dist.tgz, GIT_HEAD, SHA256SUMS) + image
+    `rollback-6d547a4` (`2759818905f5`).
 - [x] **O4 People cover photos are stretched / wrongly cropped.** The cover should be a crop around
       the person's face, at the correct aspect ratio — not a stretched image or an off-face crop.
       Owner 12-03: still wrong on the updated APK (so not fixed by #48 / §4i d1–d4).
