@@ -320,7 +320,7 @@ step "Verify"
 printf "Waiting for server on :%s" "$HOST_PORT"
 ready=false
 for _ in $(seq 1 60); do
-    if curl -sf "http://127.0.0.1:${HOST_PORT}/api/health" >/dev/null 2>&1; then ready=true; break; fi
+    if curl -sf "http://127.0.0.1:${HOST_PORT}/health" >/dev/null 2>&1; then ready=true; break; fi
     printf "."; sleep 1
 done
 echo
@@ -330,7 +330,7 @@ if $ready; then
     # Surface AI/geo init + APK availability from the boot logs.
     sleep 2
     docker logs "$INSTANCE" 2>&1 | grep -iE "AI engine initialized|model loaded|geo|APK" | tail -6 || true
-    if curl -sfI "http://127.0.0.1:${HOST_PORT}/downloads/android" >/dev/null 2>&1; then ok "APK download endpoint OK (/downloads/android)"; else warn "APK endpoint not serving a file"; fi
+    if curl -sfI "http://127.0.0.1:${HOST_PORT}/api/downloads/android" >/dev/null 2>&1; then ok "APK download endpoint OK (/api/downloads/android)"; else warn "APK endpoint not serving a file"; fi
 else
     warn "Did not become healthy in time. Recent logs:"
     docker compose logs --tail=40

@@ -35,6 +35,18 @@ def test_unknown_api_path_is_404_without_auth(primary_server):
     assert r.json() == {"error": "Not found"}
 
 
+def test_api_health_alias_stays_healthy(primary_server):
+    """Compose files written by install.sh / install.ps1 health-check `/api/health`.
+
+    It was never a route — it passed only through the SPA fallback — so the JSON
+    404 fallback turned the 12-08 deploy's health poll red. It is a real alias now.
+    """
+    r = requests.get(f"{primary_server.base_url}/api/health", timeout=10)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "ok"
+    assert r.json() == requests.get(f"{primary_server.base_url}/health", timeout=10).json()
+
+
 def test_known_routes_unaffected(primary_server, primary_admin):
     assert requests.get(f"{primary_server.base_url}/health", timeout=10).status_code == 200
     assert primary_admin.get("/api/ai/pets").status_code == 200

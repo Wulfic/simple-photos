@@ -357,7 +357,7 @@ if [[ -d "$BACKUP_DIR" ]]; then
         echo -n "Waiting for backup on :${BACKUP_PORT}"
         BK_READY=false
         for attempt in $(seq 1 30); do
-            if curl -sf "http://localhost:${BACKUP_PORT}/api/health" >/dev/null 2>&1 \
+            if curl -sf "http://localhost:${BACKUP_PORT}/health" >/dev/null 2>&1 \
                 || curl -sf "http://localhost:${BACKUP_PORT}/api/setup/status" >/dev/null 2>&1; then
                 echo " ready!"
                 BK_READY=true

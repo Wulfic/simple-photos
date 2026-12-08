@@ -262,6 +262,11 @@ async fn main() -> anyhow::Result<()> {
 
     let mut app = Router::new()
         .route("/health", get(health::handlers::health))
+        // Legacy alias: compose files written by install.sh / install.ps1 health-check
+        // `/api/health`. It only ever "worked" through the SPA fallback (200 html);
+        // once unknown `/api/*` became a JSON 404 those instances would turn
+        // unhealthy, so the alias is the real handler now (TODO §2).
+        .route("/api/health", get(health::handlers::health))
         .route("/api/discover/info", get(health::handlers::discover_info))
         .nest("/api", routes::api_routes(state.clone()))
         // Security headers on all responses

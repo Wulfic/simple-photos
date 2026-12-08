@@ -16,7 +16,7 @@
         4. Posh-SSH into Proxmox (192.168.86.87) and, via `pct exec 132`:
              - stage the locally-built APK into <repo>/downloads/simple-photos.apk
              - run deploy-fresh.sh --branch <branch> --yes [flags]
-        5. poll the container's /api/health + /api/setup/status from Windows
+        5. poll the container's /health + /api/setup/status from Windows
 
     Topology / secrets are read from .env (SUDO_PASSWORD / PROXMOX_PASSWORD /
     ROOT_PASSWORD for the PVE root login). Nothing here bypasses the box-side
@@ -332,7 +332,7 @@ finally {
 Step 'Verify (from Windows)'
 if ($DryRun) { Info 'DryRun — skipping health check.'; exit 0 }
 
-$healthUrl = "http://${ServerHost}:$Port/api/health"
+$healthUrl = "http://${ServerHost}:$Port/health"
 $statusUrl = "http://${ServerHost}:$Port/api/setup/status"
 Write-Host -NoNewline "Waiting for $healthUrl "
 $ready = $false

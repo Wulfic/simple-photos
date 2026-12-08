@@ -9,6 +9,7 @@ All endpoints are prefixed with `/api` unless noted. Auth = `Authorization: Bear
 | Method | Path | Auth | Request Body | Response |
 |--------|------|------|-------------|----------|
 | `GET` | `/health` | None | — | `{ status: "ok", service: "simple-photos", version }` |
+| `GET` | `/api/health` | None | — | same as `/health` — legacy alias kept for compose files written by `install.sh` / `install.ps1` |
 
 ---
 

@@ -36,6 +36,11 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
       simple-photos-server:rollback-cb95f67 simple-photos-server:latest` · `git reset --hard cb95f67` ·
       `tar -C web -xzf <B>/web-dist.tgz` · `docker compose up -d --force-recreate`. Verify: HEAD, health,
       `/api/nope` → 404 JSON, `/albums` → html, restarts 0, census.
+      **Deploy #1 17:51Z ABORTED at the script's health poll** — `deploy-fresh.sh` polled `/api/health`, never a route
+      (it passed via the SPA fallback; so did its `/downloads/android` APK check). The container was up and correct
+      (verified: HEAD `bb6b9a1`, `/health` 200, `/api/nope` 404 JSON, `/albums` html, APK sha unchanged, restarts 0).
+      The install.sh/ps1 compose healthchecks use `/api/health` too ⇒ **fix:** `/api/health` is a real alias of
+      `/health` (E2E `test_118`), scripts poll `/health` + `/api/downloads/android`. Redeploy with the fix.
 - [x] **Log census grep was blind** — fixed `a368656`: box tooling committed in `scripts/box/` (`box.ps1`,
       `census.sh` strips ANSI, `backup-db.sh NAME=…`), `tests/test_119_box_scripts.py` (watched RED as 0/0).
       Live census 17:19Z boot: 0 ERROR, 1 WARN (sqlx slow statement on a blob-id SELECT) — watch.

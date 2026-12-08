@@ -408,7 +408,7 @@ function Reset-BackupContainer([int]$BackupPort) {
         Write-Host -NoNewline "Waiting for backup on :$BackupPort"
         $bkReady = $false
         for ($i = 0; $i -lt 30; $i++) {
-            foreach ($path in @('/api/health', '/api/setup/status')) {
+            foreach ($path in @('/health', '/api/setup/status')) {
                 try {
                     $r = Invoke-WebRequest -Uri "http://localhost:$BackupPort$path" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
                     if ($r.StatusCode -eq 200) { $bkReady = $true; break }
