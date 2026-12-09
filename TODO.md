@@ -251,7 +251,7 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       **DEPLOYED 2026-12-09 00:27Z** box `57211e0` (backup `s30-q5-20261209-002504`, image `rollback-a2471c7` =
       `46ddd32b0160`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
       404 JSON, served APK sha `3cbe9473…` = local build = downloaded, census 0 ERROR / 0 WARN.
-- [ ] **Q6 Panoramic photos still misdetected** (both directions? measure). [item07 pano false positives 07-01]
+- [x] **Q6 Panoramic photos still misdetected** (both directions? measure). [item07 pano false positives 07-01]
       **Measured (session 31)** read-only on a DB snapshot + the files (scratchpad `q6_measure.sh`, `q6_probe.sh`):
       38 photos tagged (33 panorama, 5 equirectangular). **28 of the 33 panoramas are phone backups and all 28 are
       wrong:** 22 Samsung S21+ `4032x1816` (20:9 camera mode, ordinary photos) and 6 tall Tumblr images in the Secure
@@ -303,6 +303,12 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       --force-recreate` (the old binary ignores the latch; it would NOT re-tag). Verify: HEAD, `/health`, restarts 0,
       served APK sha = local, census, log line `[pano-repair] … committed` with untagged=28 to_flat_panorama=3, DB:
       0 phone panoramas below 2.5:1, 2 equirectangular, `pano_repair_v2_undo` has 31 entries.
+      **DEPLOYED 2026-12-09 01:00Z** box `943ec79` (backup `s31-q6-20261209-005644`, image `rollback-57211e0` =
+      `372ba9038a88`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404, served APK sha `d705eb0e…` = local build, census 0 ERROR / 0 WARN. Repair log: planned 31, committed
+      untagged=28 to_flat_panorama=3, 0 unreadable. DB: 8 panorama + 2 equirectangular (the two full spheres), 0 phone
+      panoramas below 2.5:1, latch set, undo 31 (28 panorama→NULL, 3 equirectangular→panorama), 31 change-log rows ⇒
+      both clients refresh on their next delta sync.
 - [ ] **Q7 Viewer zoom-out drifts off screen forever.** Zooming out should stay snapped to the photo (min scale
       = fit, re-centre on release) (both?).
 - [ ] **Q8 Secure Gallery: a "Recently added" section** like the main library.
@@ -314,7 +320,10 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `3cbe9473…` from the Q5 deploy, box `57211e0` — supersedes the Q1–Q4 / O3 APKs):**
+**Q items (APK `d705eb0e…` from the Q6 deploy, box `943ec79` — supersedes the Q1–Q5 / O3 APKs):**
+- Q6 phone + browser: 20261019_173733.jpg (Oct 19) and 20261201_225817.jpg (Dec 2) show no PANO badge and open in
+  the normal viewer; PANO_20190504_172740.vr.jpg (May 4 2019) opens in the flat panorama viewer (pans, no sphere);
+  PANO_20171219_212900.jpg (Dec 2017) still opens as 360°. A new 20:9 photo backed up from the phone stays untagged.
 - Q5 phone: open a second window (profile menu → New Window), then in either window the profile menu shows
   "New Window" greyed out (no "limit reached"); close one window → it is tappable again.
 - Q4 phone + browser: every album (yours, Favorites/Videos…, a Person, a Memory, a Trip, the Secure Gallery, a
