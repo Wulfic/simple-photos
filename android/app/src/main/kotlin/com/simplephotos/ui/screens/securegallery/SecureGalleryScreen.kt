@@ -21,9 +21,18 @@ fun SecureGalleryScreen(
     // the password gate below — see SecureDeepLink.
     openAlbumId: String? = null,
     openItemId: String? = null,
+    // Q11: the screen went off and the gallery locked — leave for the regular
+    // gallery (the nav graph shows the "locked · Unlock" bar there).
+    onLocked: () -> Unit,
     viewModel: SecureGalleryViewModel = hiltViewModel()
 ) {
     LaunchedEffect(Unit) { viewModel.setDeepLink(openAlbumId, openItemId) }
+
+    // Q11: ANY screen-off locks at once (owner). Repeats for one screen-off are
+    // no-ops in the view-model, so this leaves once.
+    LockOnScreenOff { reason ->
+        if (viewModel.lockForScreenOff(reason)) onLocked()
+    }
 
     // O7: the unlock token is renewed only while this screen (gallery, album or
     // viewer — all drawn here) is STARTED. Stopped, it ages out: ~1 h unused
@@ -97,6 +106,10 @@ fun SecureGalleryScreen(
             Log.w("SecureGalleryBio", "Biometric requested but not offered (activity=$activity offered=$biometricOffered toggle=${viewModel.biometricToggleOn} canUseBiometric=$canUseBiometric)")
         }
     }
+
+    // Q11: locked by a screen-off and leaving — draw nothing, never the gate
+    // (its auto fingerprint prompt would pop up over the gallery).
+    if (viewModel.lockedForScreenOff) return
 
     // ── Password Gate ─────────────────────────────────
     if (!viewModel.isAuthenticated) {

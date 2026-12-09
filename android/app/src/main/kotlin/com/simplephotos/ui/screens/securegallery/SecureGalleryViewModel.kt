@@ -321,10 +321,15 @@ class SecureGalleryViewModel @Inject constructor(
         viewModelScope.launch {
             authLoading = true
             authError = null
+            val epoch = lockEpoch
             try {
                 Log.d(TAG, "Unlocking secure galleries…")
                 val res = withContext(Dispatchers.IO) {
                     secureGalleryRepository.unlock(password)
+                }
+                if (epoch != lockEpoch) {
+                    Log.i(TAG, "Unlock answered after a screen-off lock — dropping the token (Q11)")
+                    return@launch
                 }
                 // Published to the network holder too, so the auth interceptor
                 // attaches X-Gallery-Token to secure-album media requests.
@@ -425,15 +430,61 @@ class SecureGalleryViewModel @Inject constructor(
     private fun lockExpired() {
         if (!isAuthenticated) return
         Log.i(TAG, "Secure session expired — back to the unlock gate")
+        forgetUnlock()
+        authError = "Your secure session expired. Unlock to continue."
+    }
+
+    /**
+     * Bumped by every lock. An unlock captures it before asking the server and
+     * drops the answer if it moved — otherwise an unlock still in flight when
+     * the screen went off would land afterwards and re-open the gallery (Q11).
+     */
+    private var lockEpoch = 0
+
+    /**
+     * Q11: the screen went off — lock at once (owner: ANY screen-off, not the
+     * phone's own lock delay). Same reset as an expiry, without the error text:
+     * the caller leaves for the regular gallery, which says what happened.
+     *
+     * @return whether anything was unlocked or unlocking. Repeats for the same
+     *   screen-off (broadcast + pause + stop) return false, so the caller
+     *   leaves once.
+     */
+    fun lockForScreenOff(reason: String): Boolean {
+        lockEpoch++
+        val wasOpen = isAuthenticated || authLoading
+        if (!wasOpen) return false
+        Log.i(TAG, "Screen off ($reason) — locking the Secure Gallery; token and decrypted caches dropped")
+        forgetUnlock()
+        authLoading = false
+        authError = null
+        lockedForScreenOff = true
+        return true
+    }
+
+    /**
+     * Set by [lockForScreenOff]: this screen is on its way out. It draws nothing
+     * rather than the gate — the outgoing route still composes during the nav
+     * exit transition, and the gate would auto-launch the fingerprint prompt
+     * over the gallery. Never cleared: the route (and this view-model) is gone.
+     */
+    var lockedForScreenOff by mutableStateOf(false)
+        private set
+
+    /**
+     * Forgets everything an unlock gave us: the token (here and on the network
+     * holder, unless another window published its own), decrypted thumbnails
+     * (N3), and the open album — the same reset the web's `lock()` does.
+     */
+    private fun forgetUnlock() {
         renewJob?.cancel()
         renewJob = null
-        GalleryTokenHolder.clearIfCurrent(galleryToken)
+        GalleryTokenHolder.clearIfCurrent(galleryToken.ifEmpty { null })
         galleryToken = ""
         isAuthenticated = false
         thumbCache.clear()
         fullGifCache.clear()
         deselectGallery()
-        authError = "Your secure session expired. Unlock to continue."
     }
 
     fun loadGalleries() {

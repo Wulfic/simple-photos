@@ -10,6 +10,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.remember
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.simplephotos.ui.components.HeaderNavigation
@@ -35,6 +41,7 @@ import com.simplephotos.ui.screens.viewer.PhotoViewerScreen
 import com.simplephotos.ui.screens.search.SearchScreen
 import com.simplephotos.ui.screens.diagnostics.DiagnosticsScreen
 import com.simplephotos.ui.screens.securegallery.SecureGalleryScreen
+import com.simplephotos.ui.screens.securegallery.SecureLockedBar
 import com.simplephotos.ui.screens.sharing.SharedAlbumsScreen
 import com.simplephotos.ui.screens.library.PeopleScreen
 import com.simplephotos.ui.screens.library.PeopleSuggestionsScreen
@@ -109,7 +116,20 @@ fun NavGraph(startRoute: String? = null) {
         )
     }
 
+    // Q11: a screen-off lock lands on the regular gallery with a short-lived
+    // "Secure Gallery locked · Unlock" bar (owner, session 37). Cleared as soon
+    // as the user is anywhere but the gallery.
+    var secureLockedNotice by remember { mutableStateOf(false) }
+    val onSecureLocked: () -> Unit = {
+        navController.navigateHome()
+        secureLockedNotice = true
+    }
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != null && currentRoute != Screen.Gallery.route) secureLockedNotice = false
+    }
+
     CompositionLocalProvider(LocalAppNav provides appNav) {
+    Box(Modifier.fillMaxSize()) {
     NavHost(
         navController = navController,
         startDestination = startDestination!!
@@ -248,7 +268,8 @@ fun NavGraph(startRoute: String? = null) {
         }
         composable(Screen.SecureGallery.route) {
             SecureGalleryScreen(
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onLocked = onSecureLocked,
             )
         }
         // V1: a secure photo opened in a new window. Same screen, same gate —
@@ -264,6 +285,7 @@ fun NavGraph(startRoute: String? = null) {
                 onBack = { navController.popBackStack() },
                 openAlbumId = backStackEntry.arguments?.getString("albumId"),
                 openItemId = backStackEntry.arguments?.getString("itemId"),
+                onLocked = onSecureLocked,
             )
         }
         composable(Screen.SharedAlbums.route) {
@@ -361,6 +383,16 @@ fun NavGraph(startRoute: String? = null) {
             )
         }
     }
+    SecureLockedBar(
+        visible = secureLockedNotice && currentRoute == Screen.Gallery.route,
+        onUnlock = {
+            secureLockedNotice = false
+            navController.navigateTopLevel(Screen.SecureGallery.route)
+        },
+        onDismiss = { secureLockedNotice = false },
+        modifier = Modifier.align(Alignment.BottomCenter),
+    )
+    } // end Box
     } // end CompositionLocalProvider(LocalAppNav)
 
     // A second window's deep-link (#21). Pushed on top of the resolved start
