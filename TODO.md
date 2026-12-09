@@ -10,7 +10,7 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-08 22:52Z):** CT132 runs `bd47dee` (migr 52; Q3 APK + web). Rollback image `rollback-894f96a`, backup `s28-q3-20261208-225103`; before that `rollback-8a8fe54` / `s27-q2-20261208-223124`, `rollback-b460592` / `s26-q1-20261208-215543`. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
+**Box state (2026-12-09 01:15Z):** CT132 runs `966662f` (migr 53; Q6 APK `d705eb0e…` + Q13 web). Rollback image `rollback-943ec79`, backup `s32-q13-20261209-011323`; older per-section rollbacks are listed with each Q item below. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
 `s25-o3apply-20261208-172354`). Rollback image `rollback-71b45aa` / `rollback-6d547a4` (pre-O3) — procedure in TODO-completed §4j O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
@@ -228,7 +228,7 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       blob serving never checks `shared_album_members`; Android's shared album detail lists photo ids as TEXT (no grid,
       no viewer); web shows only plain-photo thumbs. Needs: server member access (security review), Android grid +
       viewer, then the Q4 ⋮ + Slideshow. Box today: 1 user, 0 shared albums — low priority until a second user exists.
-- [ ] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
+- [x] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
       secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
       secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.
       **Measured (session 32):** THREE writers to `db.fullPhotos`, not one: `useViewerMedia` (the photo on screen —
@@ -264,6 +264,11 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       **Undo:** `docker tag simple-photos-server:rollback-943ec79 simple-photos-server:latest` · `git reset --hard
       943ec79` · `tar -C web -xzf <B>/web-dist.tgz` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
       restarts 0, served APK sha unchanged, the served JS bundle contains `FULL_PHOTO_CACHE`, census.
+      **DEPLOYED 2026-12-09 01:15Z** box `966662f` (backup `s32-q13-20261209-011323`, image `rollback-943ec79` =
+      `3d203ce29f0e`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404 JSON, served APK sha `d705eb0e…` unchanged, served `fullPhotoStore-*.js` contains `FULL_PHOTO_CACHE`, 0 dist
+      chunks write `fullPhotos.put` outside it, census 0 ERROR / 0 WARN. **Live purge proof owed:** it runs in the
+      browser — after the owner's next browser visit, `client_logs` shows `Purge: purged N of M`.
 - [x] **Q5 Multi-window: grey out "New window" at the limit** instead of saying "limit reached". [#21 todo2]
       **Measured (session 30):** Android only — the profile menu (`AppHeader.UserMenu`) is already `enabled = false` at
       the cap but relabels itself "New Window (limit reached)"; the viewers' "Open in new window" items already just grey
@@ -353,7 +358,10 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `d705eb0e…` from the Q6 deploy, box `943ec79` — supersedes the Q1–Q5 / O3 APKs):**
+**Q items (APK `d705eb0e…` from the Q6 deploy, box `966662f` — supersedes the Q1–Q5 / O3 APKs):**
+- Q13 browser (hard-refresh once): open the Secure Gallery, view a few photos, then DevTools → Application →
+  IndexedDB → simple-photos → fullPhotos: none of those blob ids appear (main-library photos you open still do).
+  Box proof afterwards: `client_logs` tag `FULL_PHOTO_CACHE` "Purge: purged N of M" from that visit.
 - Q6 phone + browser: 20261019_173733.jpg (Oct 19) and 20261201_225817.jpg (Dec 2) show no PANO badge and open in
   the normal viewer; PANO_20190504_172740.vr.jpg (May 4 2019) opens in the flat panorama viewer (pans, no sphere);
   PANO_20171219_212900.jpg (Dec 2017) still opens as 360°. A new 20:9 photo backed up from the phone stays untagged.
