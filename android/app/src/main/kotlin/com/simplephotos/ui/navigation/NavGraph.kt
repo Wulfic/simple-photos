@@ -205,14 +205,18 @@ fun NavGraph(startRoute: String? = null) {
             val albumId = backStackEntry.arguments?.getString("albumId")
             AlbumDetailScreen(
                 onBack = { navController.popBackStack() },
-                onPhotoClick = { photoId -> navController.navigate(Screen.PhotoViewer.createRoute(photoId, albumId)) }
+                onPhotoClick = { photoId -> navController.navigate(Screen.PhotoViewer.createRoute(photoId, albumId)) },
+                onSlideshow = { photoId ->
+                    navController.navigate(Screen.PhotoViewer.createRoute(photoId, albumId, slideshow = true))
+                },
             )
         }
         composable(
             route = Screen.PhotoViewer.route,
             arguments = listOf(
                 navArgument("photoId") { type = NavType.StringType },
-                navArgument("albumId") { type = NavType.StringType; nullable = true; defaultValue = null }
+                navArgument("albumId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("slideshow") { type = NavType.BoolType; defaultValue = false },
             )
         ) { backStackEntry ->
             // Carry the launching grid's resolved order into this entry's saved
@@ -340,6 +344,7 @@ fun NavGraph(startRoute: String? = null) {
                 clusterId = clusterId,
                 onBack = { navController.popBackStack() },
                 onPhotoClick = { photoId, photoIds -> navController.navigateToViewer(photoId, photoIds) },
+                onSlideshow = { photoIds -> navController.startSlideshow(photoIds) },
             )
         }
         composable(
@@ -351,6 +356,7 @@ fun NavGraph(startRoute: String? = null) {
                 clusterId = clusterId,
                 onBack = { navController.popBackStack() },
                 onPhotoClick = { photoId, photoIds -> navController.navigateToViewer(photoId, photoIds) },
+                onSlideshow = { photoIds -> navController.startSlideshow(photoIds) },
             )
         }
         composable(
@@ -362,6 +368,7 @@ fun NavGraph(startRoute: String? = null) {
                 memoryId = memoryId,
                 onBack = { navController.popBackStack() },
                 onPhotoClick = { photoId, photoIds -> navController.navigateToViewer(photoId, photoIds) },
+                onSlideshow = { photoIds -> navController.startSlideshow(photoIds) },
             )
         }
         composable(
@@ -373,6 +380,7 @@ fun NavGraph(startRoute: String? = null) {
                 tripId = tripId,
                 onBack = { navController.popBackStack() },
                 onPhotoClick = { photoId, photoIds -> navController.navigateToViewer(photoId, photoIds) },
+                onSlideshow = { photoIds -> navController.startSlideshow(photoIds) },
             )
         }
     }
@@ -419,9 +427,19 @@ private fun NavController.navigateTopLevel(route: String) =
  * would give those two surfaces a second path to the same list — the drift this
  * whole workstream exists to remove.
  */
-private fun NavController.navigateToViewer(photoId: String, photoIds: List<String>) {
+private fun NavController.navigateToViewer(
+    photoId: String,
+    photoIds: List<String>,
+    slideshow: Boolean = false,
+) {
     currentBackStackEntry?.savedStateHandle?.set(VIEWER_PHOTO_IDS_KEY, ArrayList(photoIds))
-    navigate(Screen.PhotoViewer.createRoute(photoId))
+    navigate(Screen.PhotoViewer.createRoute(photoId, slideshow = slideshow))
+}
+
+/** An album's ⋮ → Slideshow on a grid that hands its own order over (Q4). */
+private fun NavController.startSlideshow(photoIds: List<String>) {
+    val first = photoIds.firstOrNull() ?: return
+    navigateToViewer(first, photoIds, slideshow = true)
 }
 
 /**

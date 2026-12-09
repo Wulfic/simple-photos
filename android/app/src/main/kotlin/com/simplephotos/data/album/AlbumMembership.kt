@@ -59,6 +59,24 @@ fun membershipAfterRemove(current: List<String>, photos: List<PhotoEntity>): Lis
 }
 
 /**
+ * The album's cover among its [visibleMembers] (Q4): the chosen one
+ * ([coverLocalId]) while it is still a visible member, else the first — what
+ * every album list showed before a cover could be chosen. Web mirrors this in
+ * `gallery/albumCover.ts`.
+ */
+fun albumCover(visibleMembers: List<PhotoEntity>, coverLocalId: String?): PhotoEntity? =
+    visibleMembers.firstOrNull { it.localId == coverLocalId } ?: visibleMembers.firstOrNull()
+
+/**
+ * The id to write as the manifest's `cover_photo_blob_id` for [photo]: the one
+ * [members] already lists it by (a web-made manifest names it by photo id, O9),
+ * else its blob id. Web only shows a cover that appears in the member list
+ * verbatim, so writing the other id would silently lose the choice there.
+ */
+fun coverManifestId(photo: PhotoEntity, members: List<String>): String? =
+    photo.albumKeys().firstOrNull { it in members } ?: photo.serverBlobId
+
+/**
  * The albums whose manifest names [photo] under either id — where a Save Copy
  * of it must also go (O9; owner 12-07: "a copy joins every album holding the
  * original", the rule the Secure Gallery already follows). Sorted by name so

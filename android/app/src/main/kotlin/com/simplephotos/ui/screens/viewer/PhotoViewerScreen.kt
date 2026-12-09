@@ -267,6 +267,15 @@ fun PhotoViewerScreen(
         }
     }
 
+    // ── Slideshow mode (Q4) ─────────────────────────────────────────────
+    // Opened from an album's ⋮ → Slideshow: the pager advances on a timer, the
+    // viewer chrome stays hidden, and a tap shows the slideshow's own controls.
+    val slideshow = if (viewModel.startSlideshow) rememberSlideshowState() else null
+    if (slideshow != null) {
+        val mediaTypes = remember(viewModel.allPhotos) { viewModel.allPhotos.map { it.mediaType } }
+        SlideshowDriver(slideshow, pagerState, mediaTypes)
+    }
+
     // Panorama / 360 live-pan state — hoisted from PanoramaOverlay so we can
     // disable HorizontalPager paging while the user is panning the image.
     var panoLiveActive by remember { mutableStateOf(false) }
@@ -678,7 +687,10 @@ fun PhotoViewerScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 PhotoPageContent(
-                    onToggleControls = { showOverlay = !showOverlay },
+                    onToggleControls = {
+                        if (slideshow != null) slideshow.controlsVisible = !slideshow.controlsVisible
+                        else showOverlay = !showOverlay
+                    },
                     photo = photo,
                     serverBaseUrl = viewModel.serverBaseUrl,
                     viewModel = viewModel,
@@ -1104,6 +1116,15 @@ fun PhotoViewerScreen(
                     albumPickerFor = null
                     viewModel.createAlbumAndAdd(photo, name, added)
                 },
+            )
+        }
+
+        slideshow?.let { ss ->
+            SlideshowControls(
+                state = ss,
+                position = "${pagerState.currentPage + 1} / ${viewModel.allPhotos.size}",
+                onClose = onBack,
+                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
 

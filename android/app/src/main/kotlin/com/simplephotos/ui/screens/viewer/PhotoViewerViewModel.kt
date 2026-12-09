@@ -70,6 +70,9 @@ class PhotoViewerViewModel @Inject constructor(
     /** Album context — non-null when viewer was opened from an album. */
     val albumId: String? = savedStateHandle["albumId"]
 
+    /** Opened from an album's ⋮ → Slideshow (Q4): the viewer runs in slideshow mode. */
+    val startSlideshow: Boolean = savedStateHandle["slideshow"] ?: false
+
     /**
      * The launching grid's own resolved order, when it had one (E3a).
      *

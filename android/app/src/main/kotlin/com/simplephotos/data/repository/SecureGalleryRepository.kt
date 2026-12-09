@@ -15,6 +15,7 @@ import com.simplephotos.data.remote.ApiService
 import com.simplephotos.data.remote.dto.SecureGalleryAddItemRequest
 import com.simplephotos.data.remote.dto.SecureGalleryAddItemResponse
 import com.simplephotos.data.remote.dto.SecureGalleryCreateRequest
+import com.simplephotos.data.remote.dto.SecureGalleryUpdateRequest
 import com.simplephotos.data.remote.dto.SecureGalleryCreateResponse
 import com.simplephotos.data.remote.dto.SecureGalleryDuplicateRequest
 import com.simplephotos.data.remote.dto.SecureGalleryDuplicateResponse
@@ -83,6 +84,18 @@ class SecureGalleryRepository @Inject constructor(
     /** Permanently delete a secure gallery and its item associations. */
     suspend fun deleteGallery(galleryId: String) {
         api.deleteSecureGallery(galleryId)
+    }
+
+    /**
+     * Rename a secure album and/or make one of its items the cover (Q4). Throws
+     * on a non-2xx: a 409 means the Secure Gallery itself, a 400 a cover that
+     * is not in this album — both caller bugs worth surfacing.
+     */
+    suspend fun updateGallery(galleryId: String, name: String? = null, coverItemId: String? = null) {
+        val res = api.updateSecureGallery(galleryId, SecureGalleryUpdateRequest(name, coverItemId))
+        if (!res.isSuccessful) {
+            throw IllegalStateException("update secure album $galleryId failed: HTTP ${res.code()}")
+        }
     }
 
     /** List items inside a secure gallery (requires gallery token from [unlock]). */

@@ -43,6 +43,7 @@ import com.simplephotos.ui.components.fastScrollLabel
 import com.simplephotos.ui.components.TileSelectionCircle
 import com.simplephotos.ui.components.rememberThumbnailRequest
 import com.simplephotos.ui.navigation.DetailNavBar
+import com.simplephotos.ui.screens.viewer.SlideshowPlan
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.local.entities.SyncStatus
 import java.io.File
@@ -56,10 +57,11 @@ import androidx.compose.ui.res.painterResource
 fun AlbumDetailScreen(
     onBack: () -> Unit,
     onPhotoClick: (String) -> Unit = {},
+    /** ⋮ → Slideshow (Q4): open the viewer on [startPhotoId] in slideshow mode. */
+    onSlideshow: (startPhotoId: String) -> Unit = {},
     viewModel: AlbumDetailViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
-    var menuExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -163,8 +165,8 @@ fun AlbumDetailScreen(
                             )
                         }
                     },
-                    // Add-items `+` and a ⋮ overflow menu (Rename · Delete),
-                    // replacing the standalone trashcan (#35).
+                    // Add-items `+` and the shared ⋮ (Q4): Slideshow on every
+                    // album; Rename · Set cover · Delete on the user's own (#35).
                     actions = {
                         // Sort control (#52) — shown for every album kind; shared
                         // with secure albums (N9).
@@ -177,43 +179,23 @@ fun AlbumDetailScreen(
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
-                            Box {
-                                IconButton(onClick = { menuExpanded = true }) {
-                                    Icon(
-                                        Icons.Default.MoreVert,
-                                        contentDescription = "More options",
-                                        modifier = Modifier.size(24.dp)
-                                    )
+                        }
+                        AlbumOverflowMenu(
+                            albumMenuItems(
+                                if (viewModel.isSmartAlbum) AlbumMenuKind.SMART else AlbumMenuKind.USER,
+                                slides = viewModel.photos.count { SlideshowPlan.isSlide(it.mediaType) },
+                                items = viewModel.photos.size,
+                            )
+                        ) { item ->
+                            when (item) {
+                                AlbumMenuItem.SLIDESHOW ->
+                                    viewModel.photos.firstOrNull()?.let { onSlideshow(it.localId) }
+                                AlbumMenuItem.RENAME -> viewModel.showRenameDialog = true
+                                AlbumMenuItem.SET_COVER -> {
+                                    viewModel.clearSelection()
+                                    viewModel.pickingCover = true
                                 }
-                                DropdownMenu(
-                                    expanded = menuExpanded,
-                                    onDismissRequest = { menuExpanded = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Rename") },
-                                        onClick = {
-                                            menuExpanded = false
-                                            viewModel.showRenameDialog = true
-                                        },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Edit, contentDescription = null)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            viewModel.showDeleteConfirm = true
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                            )
-                                        },
-                                    )
-                                }
+                                AlbumMenuItem.DELETE -> viewModel.showDeleteConfirm = true
                             }
                         }
                     },
@@ -365,6 +347,21 @@ fun AlbumDetailScreen(
                     Column(modifier = Modifier.fillMaxSize()) {
                         // #35: the photo-count text and the separate Add-Photos
                         // header row are gone — adding is the header `+`.
+                        if (viewModel.pickingCover) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("Tap a photo to make it the album cover", fontSize = 13.sp)
+                                    TextButton(onClick = { viewModel.pickingCover = false }) { Text("Cancel") }
+                                }
+                            }
+                        }
 
                         // Justified grid matches the main gallery layout so
                         // albums look the same as the Photos page.
@@ -386,8 +383,11 @@ fun AlbumDetailScreen(
                                 isSelectionMode = viewModel.isSelectionMode,
                                 isSelected = photo.localId in viewModel.selectedIds,
                                 onTap = {
-                                    if (viewModel.isSelectionMode) viewModel.toggleSelect(photo.localId)
-                                    else onPhotoClick(photo.localId)
+                                    when {
+                                        viewModel.pickingCover -> viewModel.setCover(photo)
+                                        viewModel.isSelectionMode -> viewModel.toggleSelect(photo.localId)
+                                        else -> onPhotoClick(photo.localId)
+                                    }
                                 },
                                 onLongPress = { viewModel.enterSelectionMode(photo.localId) },
                                 modifier = Modifier.size(widthDp, heightDp),

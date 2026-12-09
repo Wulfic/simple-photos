@@ -13,10 +13,15 @@ sealed class Screen(val route: String) {
     data object AlbumDetail : Screen("album_detail/{albumId}") {
         fun createRoute(albumId: String) = "album_detail/$albumId"
     }
-    data object PhotoViewer : Screen("photo_viewer/{photoId}?albumId={albumId}") {
-        fun createRoute(photoId: String, albumId: String? = null): String {
+    data object PhotoViewer : Screen("photo_viewer/{photoId}?albumId={albumId}&slideshow={slideshow}") {
+        /** [slideshow]: open in slideshow mode (Q4) — the pager advances on a timer. */
+        fun createRoute(photoId: String, albumId: String? = null, slideshow: Boolean = false): String {
+            val params = buildList {
+                if (albumId != null) add("albumId=$albumId")
+                if (slideshow) add("slideshow=true")
+            }
             val base = "photo_viewer/$photoId"
-            return if (albumId != null) "$base?albumId=$albumId" else base
+            return if (params.isEmpty()) base else "$base?${params.joinToString("&")}"
         }
     }
     data object Settings : Screen("settings")

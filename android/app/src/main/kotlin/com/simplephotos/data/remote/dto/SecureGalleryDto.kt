@@ -27,6 +27,16 @@ data class SecureGalleryListResponse(
     val galleries: List<SecureGallery>
 )
 
+/**
+ * `PATCH /api/galleries/secure/{id}` (Q4). Gson omits nulls (no
+ * `serializeNulls()`), so an unset field is left unchanged by the server — a
+ * rename never touches the cover and vice versa.
+ */
+data class SecureGalleryUpdateRequest(
+    val name: String? = null,
+    @SerializedName("cover_item_id") val coverItemId: String? = null,
+)
+
 data class SecureGalleryCreateRequest(
     val name: String
 )

@@ -339,6 +339,13 @@ interface ApiService {
     @DELETE("api/galleries/secure/{id}")
     suspend fun deleteSecureGallery(@Path("id") galleryId: String): retrofit2.Response<Unit>
 
+    /** Q4: rename a secure album and/or choose its cover (a membership id of it). */
+    @PATCH("api/galleries/secure/{id}")
+    suspend fun updateSecureGallery(
+        @Path("id") galleryId: String,
+        @Body request: SecureGalleryUpdateRequest,
+    ): retrofit2.Response<Unit>
+
     @POST("api/galleries/secure/unlock")
     suspend fun unlockSecureGalleries(@Body request: SecureGalleryUnlockRequest): SecureGalleryUnlockResponse
 

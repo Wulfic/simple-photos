@@ -9,6 +9,7 @@ import com.simplephotos.crypto.CryptoManager
 import com.simplephotos.data.album.AlbumMemberIndex
 import com.simplephotos.data.album.albumsHolding
 import com.simplephotos.data.album.byManifestIds
+import com.simplephotos.data.album.coverManifestId
 import com.simplephotos.data.album.membershipAfterAdd
 import com.simplephotos.data.album.membershipAfterRemove
 import com.simplephotos.data.excludeSecure
@@ -104,9 +105,24 @@ class AlbumRepository @Inject constructor(
      */
     suspend fun renameAlbum(album: AlbumEntity, newName: String): AlbumEntity {
         val trimmed = newName.trim()
-        db.albumDao().update(album.copy(name = trimmed, syncStatus = SyncStatus.PENDING))
+        // From the stored row, not the caller's copy: an entity captured before
+        // an add/remove would otherwise write the old membership back.
+        val current = db.albumDao().getById(album.localId) ?: album
+        db.albumDao().update(current.copy(name = trimmed, syncStatus = SyncStatus.PENDING))
         syncAlbum(album)
         return db.albumDao().getById(album.localId) ?: album.copy(name = trimmed)
+    }
+
+    /**
+     * Make [photoLocalId] the album's cover (Q4) and re-upload the manifest so
+     * every device shows it. Same shape as [renameAlbum]; returns the refreshed
+     * entity.
+     */
+    suspend fun setCover(album: AlbumEntity, photoLocalId: String): AlbumEntity {
+        val current = db.albumDao().getById(album.localId) ?: album
+        db.albumDao().update(current.copy(coverPhotoLocalId = photoLocalId, syncStatus = SyncStatus.PENDING))
+        syncAlbum(album)
+        return db.albumDao().getById(album.localId) ?: album.copy(coverPhotoLocalId = photoLocalId)
     }
 
     suspend fun deleteAlbum(album: AlbumEntity) {
@@ -275,8 +291,10 @@ class AlbumRepository @Inject constructor(
     suspend fun syncAlbum(album: AlbumEntity) {
         val current = db.albumDao().getById(album.localId) ?: album
 
+        // Under the id the manifest already lists the photo by (O9, Q4): web
+        // shows a cover only when it appears in the member list verbatim.
         val coverBlobId = current.coverPhotoLocalId?.let { localId ->
-            db.photoDao().getById(localId)?.serverBlobId
+            db.photoDao().getById(localId)?.let { coverManifestId(it, current.photoBlobIds) }
         }
 
         val payload = AlbumManifest.payloadFor(current, coverBlobId)

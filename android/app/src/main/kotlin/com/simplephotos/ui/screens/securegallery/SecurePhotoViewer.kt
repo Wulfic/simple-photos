@@ -53,6 +53,9 @@ import com.simplephotos.data.media.shouldOfferPicker
 import com.simplephotos.data.remote.dto.SecureGalleryItem
 import com.simplephotos.data.remote.dto.toDomain
 import com.simplephotos.ui.screens.viewer.MAX_PANO_DECODE_PX
+import com.simplephotos.ui.screens.viewer.SlideshowControls
+import com.simplephotos.ui.screens.viewer.SlideshowDriver
+import com.simplephotos.ui.screens.viewer.rememberSlideshowState
 import com.simplephotos.ui.screens.viewer.MediaBlobDataSource
 import com.simplephotos.ui.screens.viewer.PanoramaOverlay
 import com.simplephotos.ui.screens.viewer.PlayWhileActive
@@ -109,6 +112,9 @@ internal fun SecurePhotoViewer(
     newWindowRoute: (SecureGalleryItem) -> String? = { null },
     // V2: file the photo into another SECURE album (never a regular one).
     onAddToAlbum: ((SecureGalleryItem) -> Unit)? = null,
+    // Q4: opened from the album's ⋮ → Slideshow — the pager advances on a
+    // timer, the chrome stays hidden, a tap shows the slideshow controls.
+    slideshow: Boolean = false,
 ) {
     val openNewWindow = rememberNewWindowLauncher()
     val canOpenNewWindow = rememberCanOpenNewWindow()
@@ -133,7 +139,12 @@ internal fun SecurePhotoViewer(
     // swipe command (V4, #9). Reported by the active page only.
     var pageZoomed by remember { mutableStateOf(false) }
     // Single tap on a photo hides / shows the chrome, as in the regular viewer.
-    var showChrome by remember { mutableStateOf(true) }
+    var showChrome by remember { mutableStateOf(!slideshow) }
+    val slideshowState = if (slideshow) rememberSlideshowState() else null
+    if (slideshowState != null) {
+        val mediaTypes = remember(items) { items.map { it.mediaType } }
+        SlideshowDriver(slideshowState, pagerState, mediaTypes)
+    }
     // The regular viewer's edit session (V5, shared ViewerEditState.kt).
     val edit = rememberViewerEditState()
     // Q1: system Back leaves the edit first, then closes the viewer back to its
@@ -326,7 +337,10 @@ internal fun SecurePhotoViewer(
                 // Only the active page drives the gate, so an adjacent page
                 // resetting its zoom can't clobber it. (#9)
                 onZoomChange = { z -> if (pagerState.currentPage == page) pageZoomed = z },
-                onTap = { showChrome = !showChrome },
+                onTap = {
+                    if (slideshowState != null) slideshowState.controlsVisible = !slideshowState.controlsVisible
+                    else showChrome = !showChrome
+                },
             )
         }
 
@@ -483,6 +497,15 @@ internal fun SecurePhotoViewer(
                     onSelect = { fid -> burstSelections = burstSelections + (curCover.id to fid) }
                 )
             }
+        }
+
+        slideshowState?.let { ss ->
+            SlideshowControls(
+                state = ss,
+                position = "${pagerState.currentPage + 1} / ${items.size}",
+                onClose = onBack,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
 
         // Edit panel (V5) — the regular viewer's, saving through the secure

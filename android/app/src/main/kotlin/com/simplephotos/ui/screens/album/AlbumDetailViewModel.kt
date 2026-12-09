@@ -86,6 +86,8 @@ class AlbumDetailViewModel @Inject constructor(
     var selectedToAdd by mutableStateOf<Set<String>>(emptySet())
     var showDeleteConfirm by mutableStateOf(false)
     var showRenameDialog by mutableStateOf(false)
+    /** ⋮ → Set cover (Q4): the next tile tap picks the album's cover. */
+    var pickingCover by mutableStateOf(false)
 
     // ── Selection actions (Z1) ────────────────────────────────────────────
     /** Confirm before un-filing the selection. The action sits behind a trash
@@ -247,6 +249,21 @@ class AlbumDetailViewModel @Inject constructor(
                 onDeleted()
             } catch (e: Exception) {
                 error = e.message
+            }
+        }
+    }
+
+    /** Make [photo] this album's cover (Q4) and publish the manifest. */
+    fun setCover(photo: PhotoEntity) {
+        pickingCover = false
+        val a = album ?: return
+        viewModelScope.launch {
+            try {
+                album = albumRepository.setCover(a, photo.localId)
+                android.util.Log.i("AlbumDetailViewModel", "album ${a.localId} cover -> ${photo.localId}")
+            } catch (e: Exception) {
+                error = e.message
+                android.util.Log.e("AlbumDetailViewModel", "set cover failed", e)
             }
         }
     }

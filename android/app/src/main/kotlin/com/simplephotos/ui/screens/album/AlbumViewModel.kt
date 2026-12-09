@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.simplephotos.data.SecureBlobIds
 import com.simplephotos.data.album.AlbumMemberIndex
+import com.simplephotos.data.album.albumCover
 import com.simplephotos.data.collapseBursts
 import com.simplephotos.data.excludeSecure
 import com.simplephotos.data.loadWithRetry
@@ -449,10 +450,12 @@ class AlbumViewModel @Inject constructor(
                 index,
                 secureBlobIds,
             )
-            index.members(album.photoBlobIds)
-                .excludeSecure(secureBlobIds)
-                .firstOrNull()
-                ?.let { covers[album.localId] = it }
+            // The chosen cover while it is still a visible member, else the
+            // first (Q4).
+            albumCover(
+                index.members(album.photoBlobIds).excludeSecure(secureBlobIds),
+                album.coverPhotoLocalId,
+            )?.let { covers[album.localId] = it }
         }
         // `mutableStateOf` compares structurally, so re-publishing an identical
         // map is already a no-op for Compose — no recomposition, no flicker.

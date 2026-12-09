@@ -49,6 +49,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
+import com.simplephotos.ui.screens.album.AlbumMenuItem
+import com.simplephotos.ui.screens.album.AlbumMenuKind
+import com.simplephotos.ui.screens.album.AlbumOverflowMenu
+import com.simplephotos.ui.screens.album.albumMenuItems
 import com.simplephotos.ui.components.FastScroller
 import com.simplephotos.ui.components.asFastScrollTarget
 import com.simplephotos.ui.components.rememberThumbnailRequest
@@ -369,6 +373,8 @@ private fun PhotoIdsGridScaffold(
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
     emptyHint: String,
     actions: @Composable RowScope.() -> Unit = {},
+    /** ⋮ → Slideshow (Q4): the viewer in slideshow mode over the grid's own order. */
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
 ) {
     // Tiles are drawn from SERVER ids (the thumbnail endpoint is keyed on them),
     // but the viewer pages LOCAL ids — see [GridPhotoIds]. Conflating the two is
@@ -387,7 +393,16 @@ private fun PhotoIdsGridScaffold(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
-                    actions = actions,
+                    actions = {
+                        actions()
+                        // The grid has no media types (server ids), so every
+                        // photo counts; the viewer's plan skips videos itself.
+                        AlbumOverflowMenu(
+                            albumMenuItems(AlbumMenuKind.SMART, slides = grid.viewerIds.size, items = grid.viewerIds.size)
+                        ) { item ->
+                            if (item == AlbumMenuItem.SLIDESHOW) onSlideshow(grid.viewerIds)
+                        }
+                    },
                     // AppHeader above already consumed the status-bar inset.
                     windowInsets = WindowInsets(0),
                 )
@@ -644,6 +659,7 @@ fun PersonDetailScreen(
     clusterId: Long,
     onBack: () -> Unit,
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
     vm: PersonDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(clusterId) { vm.load(clusterId) }
@@ -656,6 +672,7 @@ fun PersonDetailScreen(
         grid = vm.grid,
         serverBaseUrl = vm.serverBaseUrl,
         onPhotoClick = onPhotoClick,
+        onSlideshow = onSlideshow,
         emptyHint = "No photos for this person.",
         actions = {
             IconButton(onClick = { showRename = true }) {
@@ -894,6 +911,7 @@ fun PetDetailScreen(
     clusterId: Long,
     onBack: () -> Unit,
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
     vm: PetDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(clusterId) { vm.load(clusterId) }
@@ -906,6 +924,7 @@ fun PetDetailScreen(
         grid = vm.grid,
         serverBaseUrl = vm.serverBaseUrl,
         onPhotoClick = onPhotoClick,
+        onSlideshow = onSlideshow,
         emptyHint = "No photos for this pet.",
         actions = {
             IconButton(onClick = { showRename = true }) {
@@ -1003,6 +1022,7 @@ fun MemoryDetailScreen(
     memoryId: String,
     onBack: () -> Unit,
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
     vm: MemoryDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(memoryId) { vm.load(memoryId) }
@@ -1014,6 +1034,7 @@ fun MemoryDetailScreen(
         grid = vm.grid,
         serverBaseUrl = vm.serverBaseUrl,
         onPhotoClick = onPhotoClick,
+        onSlideshow = onSlideshow,
         emptyHint = "No photos for this memory.",
     )
 }
@@ -1100,6 +1121,7 @@ fun TripDetailScreen(
     tripId: String,
     onBack: () -> Unit,
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
     vm: TripDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(tripId) { vm.load(tripId) }
@@ -1111,6 +1133,7 @@ fun TripDetailScreen(
         grid = vm.grid,
         serverBaseUrl = vm.serverBaseUrl,
         onPhotoClick = onPhotoClick,
+        onSlideshow = onSlideshow,
         emptyHint = "No photos for this trip.",
     )
 }

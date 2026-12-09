@@ -650,6 +650,38 @@ class SecureGalleryViewModel @Inject constructor(
         }
     }
 
+    /** ⋮ → Rename on a custom secure album (Q4). */
+    fun renameGallery(gallery: SecureGallery, newName: String) {
+        val name = newName.trim()
+        if (name.isEmpty() || name == gallery.name) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { secureGalleryRepository.updateGallery(gallery.id, name = name) }
+                Log.i(TAG, "Renamed secure album ${gallery.id}")
+                loadGalleries()
+            } catch (e: Exception) {
+                Log.e(TAG, "Rename secure album failed: ${gallery.id}", e)
+                error = "Rename failed: ${e.message}"
+            }
+        }
+    }
+
+    /** ⋮ → Set cover (Q4): [item] must be a membership of [gallery] (its own row). */
+    fun setGalleryCover(gallery: SecureGallery, item: SecureGalleryItem) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    secureGalleryRepository.updateGallery(gallery.id, coverItemId = item.id)
+                }
+                Log.i(TAG, "Secure album ${gallery.id} cover -> item ${item.id}")
+                loadGalleries()
+            } catch (e: Exception) {
+                Log.e(TAG, "Set cover failed: ${gallery.id} / ${item.id}", e)
+                error = "Set cover failed: ${e.message}"
+            }
+        }
+    }
+
     fun deleteGallery(gallery: SecureGallery) {
         viewModelScope.launch {
             try {

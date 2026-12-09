@@ -34,7 +34,12 @@ import androidx.compose.ui.unit.sp
 import com.simplephotos.data.collapseBursts
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.remote.dto.SecureGalleryItem
+import com.simplephotos.ui.screens.album.AlbumMenuItem
+import com.simplephotos.ui.screens.album.AlbumMenuKind
+import com.simplephotos.ui.screens.album.AlbumOverflowMenu
 import com.simplephotos.ui.screens.album.AlbumRemoval
+import com.simplephotos.ui.screens.album.albumMenuItems
+import com.simplephotos.ui.screens.viewer.SlideshowPlan
 import com.simplephotos.ui.screens.album.SecureRemovalVerdict
 import com.simplephotos.ui.theme.Violet
 import com.simplephotos.ui.components.AlbumSortMenu
@@ -67,6 +72,11 @@ internal fun GalleryDetailView(
     var selectedBlobIds by remember { mutableStateOf(emptySet<String>()) }
     // Internal viewer state — show secure items only, not the main gallery
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    // Q4: the viewer was opened by ⋮ → Slideshow.
+    var viewerSlideshow by remember { mutableStateOf(false) }
+    // Q4: ⋮ → Set cover — the next tile tap picks the album's cover.
+    var pickingCover by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
 
     // An album's "Add photos" picker (L1): Secure Gallery photos not yet in it.
     // Replaced the #31 move picker — a photo is added to albums, never moved.
@@ -74,7 +84,6 @@ internal fun GalleryDetailView(
     var moveSelectedIds by remember { mutableStateOf(emptySet<String>()) }
     val addableFromLibrary = viewModel.addableFromLibrary
     // Album menu → Delete album, confirmed with a count (no per-tile trash icon).
-    var showAlbumMenu by remember { mutableStateOf(false) }
     var confirmDeleteAlbum by remember { mutableStateOf(false) }
 
     // ── Add-photos picker source state ──────────────────────────────────────
@@ -103,6 +112,11 @@ internal fun GalleryDetailView(
     // Secure Gallery list). Without this the route popped → regular gallery.
     // Registered before the viewer's early return; the viewer has its own.
     BackHandler(enabled = viewerIndex == null) {
+        // Q4: a pending "tap a photo for the cover" is the top layer.
+        if (pickingCover) {
+            pickingCover = false
+            return@BackHandler
+        }
         when (SecureBack.detailBackStep(
             addPickerOpen = showAddPhotos,
             pickerAlbumOpen = browsingAlbumId != null,
@@ -228,6 +242,27 @@ internal fun GalleryDetailView(
         )
     }
 
+    if (showRename && openAlbum != null && viewKind == SecureViewKind.ALBUM) {
+        var name by remember(openAlbum.id) { mutableStateOf(openAlbum.name) }
+        AlertDialog(
+            onDismissRequest = { showRename = false },
+            title = { Text("Rename album") },
+            text = {
+                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRename = false
+                        viewModel.renameGallery(openAlbum, name)
+                    },
+                    enabled = name.isNotBlank(),
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { showRename = false }) { Text("Cancel") } },
+        )
+    }
+
     // V1 deep link: once the album's items are on screen, open the viewer on the
     // linked item. Gives up (logged) only when the album has loaded and the item
     // isn't in it — an empty list may simply not have arrived yet.
@@ -270,7 +305,8 @@ internal fun GalleryDetailView(
             allItems = items,
             initialIndex = viewerIndex!!,
             viewModel = viewModel,
-            onBack = { viewerIndex = null },
+            onBack = { viewerIndex = null; viewerSlideshow = false },
+            slideshow = viewerSlideshow,
             newWindowRoute = { item ->
                 openAlbumId?.let { Screen.SecureItem.createRoute(it, item.id) }
             },
@@ -376,25 +412,34 @@ internal fun GalleryDetailView(
                                     }) {
                                         Icon(Icons.Default.Add, contentDescription = "Add photos from Secure Gallery")
                                     }
-                                    Box {
-                                        IconButton(onClick = { showAlbumMenu = true }) {
-                                            Icon(Icons.Default.MoreVert, contentDescription = "Album options")
-                                        }
-                                        DropdownMenu(
-                                            expanded = showAlbumMenu,
-                                            onDismissRequest = { showAlbumMenu = false },
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = { Text("Delete album", color = MaterialTheme.colorScheme.error) },
-                                                onClick = {
-                                                    showAlbumMenu = false
-                                                    confirmDeleteAlbum = true
-                                                },
-                                            )
-                                        }
-                                    }
                                 }
                                 SecureViewKind.SMART -> Unit
+                            }
+                            // Q4: the shared ⋮ — Slideshow on every secure view;
+                            // Rename · Set cover · Delete on a custom album.
+                            AlbumOverflowMenu(
+                                albumMenuItems(
+                                    when (viewKind) {
+                                        SecureViewKind.ALBUM -> AlbumMenuKind.SECURE_ALBUM
+                                        SecureViewKind.LIBRARY -> AlbumMenuKind.SECURE_LIBRARY
+                                        SecureViewKind.SMART -> AlbumMenuKind.SECURE_SMART
+                                    },
+                                    slides = displayItems.count { SlideshowPlan.isSlide(it.mediaType) },
+                                    items = displayItems.size,
+                                )
+                            ) { item ->
+                                when (item) {
+                                    AlbumMenuItem.SLIDESHOW -> if (displayItems.isNotEmpty()) {
+                                        viewerSlideshow = true
+                                        viewerIndex = 0
+                                    }
+                                    AlbumMenuItem.RENAME -> showRename = true
+                                    AlbumMenuItem.SET_COVER -> {
+                                        exitSelection()
+                                        pickingCover = true
+                                    }
+                                    AlbumMenuItem.DELETE -> confirmDeleteAlbum = true
+                                }
                             }
                         }
                     }
@@ -414,6 +459,18 @@ internal fun GalleryDetailView(
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
+            }
+            if (pickingCover) {
+                Surface(modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Tap a photo to make it the album cover", fontSize = 13.sp)
+                        TextButton(onClick = { pickingCover = false }) { Text("Cancel") }
+                    }
+                }
             }
 
             if (showMovePicker) {
@@ -551,7 +608,10 @@ internal fun GalleryDetailView(
                                 .size(widthDp, heightDp)
                                 .combinedClickable(
                                     onClick = {
-                                        if (selectionMode) {
+                                        if (pickingCover) {
+                                            pickingCover = false
+                                            openAlbum?.let { viewModel.setGalleryCover(it, item) }
+                                        } else if (selectionMode) {
                                             selectedItemIds = if (isSelected)
                                                 selectedItemIds - item.id
                                             else selectedItemIds + item.id
