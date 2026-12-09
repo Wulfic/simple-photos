@@ -10,7 +10,7 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-09 07:20Z):** CT132 runs `b535269` (migr 53; Q9 APK `0929cc6a…` + web). Rollback image `rollback-a6af30b`, backup `s35-q9-20261209-071753`; older per-section rollbacks are listed with each Q item below. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
+**Box state (2026-12-09 07:40Z):** CT132 runs `38ec3d6` (migr 53; Q10 APK `2750c8a2…` + web). Rollback image `rollback-b535269`, backup `s36-q10-20261209-073825`; older per-section rollbacks are listed with each Q item below. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
 `s25-o3apply-20261208-172354`). Rollback image `rollback-71b45aa` / `rollback-6d547a4` (pre-O3) — procedure in TODO-completed §4j O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
@@ -497,13 +497,19 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       hidden; no server data. **Undo:** `docker tag simple-photos-server:rollback-b535269 simple-photos-server:latest` ·
       `git reset --hard b535269` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker
       compose up -d --force-recreate`. Verify: HEAD, `/health`, restarts 0, served APK sha = local build, census.
+      **DEPLOYED 2026-12-09 07:40Z** box `38ec3d6` (backup `s36-q10-20261209-073825`, image `rollback-b535269` =
+      `868be0eef91c`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404 JSON, served APK sha `2750c8a2…` = local build = downloaded, census 0 ERROR / 0 WARN.
 - [ ] **Q11 Android: unlocking the phone while in the Secure Gallery doesn't re-verify.** Expected: on screen
       off/lock, leave the secure section for the regular gallery; on return show the unlock option to re-open
       it. [O7 secure token renewal, web secure token, biometric item17]
       **Owner (session 36):** lock on ANY screen-off, immediately (not tied to the phone's own lock delay / Smart Lock).
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `0929cc6a…` from the Q9 deploy, box `b535269` — supersedes the Q1–Q8 / O3 APKs):**
+**Q items (APK `2750c8a2…` from the Q10 deploy, box `38ec3d6` — supersedes the Q1–Q9 / O3 APKs):**
+- Q10 phone: play a video (also one in the Secure Gallery), press the power button ⇒ sound stops at once; turn the
+  screen on ⇒ the video sits paused, tap Play to go on. Same with Home / switching app. In split screen, tapping the
+  other app keeps the video playing. A Live photo's moving loop stops while away and moves again on return.
 - Q9 phone: open a Person (or a Pet, a Memory, a Trip, a Search result), tap the 2nd photo, swipe left/right ⇒ only
   that album's photos, in the grid's order; the last photo stops (no gallery photos after it). ⋮ → Slideshow there
   shows only that album. Browser: same check (measured OK already; tell me if you still see it — and where).
