@@ -2,8 +2,11 @@
 Test 05: Shared Albums — CRUD, membership, photo management, permissions.
 """
 
+import time
+
 import pytest
-from helpers import APIClient, unique_filename, generate_random_bytes
+from conftest import USER_PASSWORD
+from helpers import APIClient, unique_filename, generate_random_bytes, random_username
 
 
 class TestSharedAlbumCRUD:
@@ -241,3 +244,146 @@ class TestSharedAlbumEdgeCases:
         photos = user_client.list_album_photos(album["id"])
         ids = [p["id"] for p in photos]
         assert entry_id not in ids
+
+
+# ── Q12: member media access + owner/adder removal (TODO.md §2b Q12) ────────
+
+
+def _user_id(client: APIClient, username: str) -> str:
+    for u in client.list_sharing_users():
+        if u["username"] == username:
+            return u["id"]
+    raise AssertionError(f"user {username} not in /api/sharing/users")
+
+
+def _wait_ok(client: APIClient, path: str, timeout: float = 30.0):
+    """Thumbnails are generated in the background — wait for the OWNER's copy."""
+    deadline = time.time() + timeout
+    while True:
+        r = client.get(path)
+        if r.status_code == 200 or time.time() > deadline:
+            return r
+        time.sleep(0.5)
+
+
+@pytest.fixture
+def shared(user_client, second_user_client, primary_server, primary_admin):
+    """Owner (user_client) shares one photo with a member; a stranger exists too."""
+    stranger_name = random_username("stranger_")
+    primary_admin.admin_create_user(stranger_name, USER_PASSWORD, role="user")
+    stranger = APIClient(primary_server.base_url)
+    stranger.login(stranger_name, USER_PASSWORD)
+
+    album = user_client.create_shared_album("Q12 Album")
+    photo = user_client.upload_photo(unique_filename())
+    entry = user_client.add_album_photo(album["id"], photo["photo_id"])
+    member_id = _user_id(user_client, second_user_client.username)
+    user_client.add_album_member(album["id"], member_id)
+    return {
+        "owner": user_client,
+        "member": second_user_client,
+        "member_id": member_id,
+        "stranger": stranger,
+        "album": album["id"],
+        "photo": photo["photo_id"],
+        "entry": entry["photo_id"],
+    }
+
+
+class TestSharedAlbumMemberAccess:
+    def test_member_downloads_owners_file_and_thumb(self, shared):
+        owner, member, pid = shared["owner"], shared["member"], shared["photo"]
+        own_file = owner.get_photo_file(pid)
+        assert own_file.status_code == 200
+        r = member.get_photo_file(pid)
+        assert r.status_code == 200, r.text
+        assert r.content == own_file.content
+
+        own_thumb = _wait_ok(owner, f"/api/photos/{pid}/thumb")
+        assert own_thumb.status_code == 200
+        r = member.get(f"/api/photos/{pid}/thumbnail")
+        assert r.status_code == 200, r.text
+        assert r.content == own_thumb.content
+
+    def test_listing_carries_grid_fields_and_permissions(self, shared):
+        listed = shared["member"].list_album_photos(shared["album"])
+        assert [p["photo_ref"] for p in listed] == [shared["photo"]]
+        row = listed[0]
+        for key in ("filename", "mime_type", "media_type", "width", "height", "owner_user_id"):
+            assert key in row, key
+        assert row["added_by_username"] == shared["owner"].username
+        assert row["can_remove"] is False  # member, not the adder
+        assert shared["owner"].list_album_photos(shared["album"])[0]["can_remove"] is True
+
+    def test_stranger_gets_404_not_403(self, shared):
+        r = shared["stranger"].get_photo_file(shared["photo"])
+        assert r.status_code == 404
+        assert shared["stranger"].get(f"/api/photos/{shared['photo']}/thumb").status_code == 404
+
+    def test_member_cannot_reach_owner_only_routes(self, shared):
+        # View + download only: the original source file stays owner-only.
+        r = shared["member"].get(f"/api/photos/{shared['photo']}/source-file")
+        assert r.status_code == 404
+
+    def test_removed_member_loses_access(self, shared):
+        shared["owner"].remove_album_member(shared["album"], shared["member_id"])
+        assert shared["member"].get_photo_file(shared["photo"]).status_code == 404
+
+    def test_secured_photo_is_withdrawn(self, shared):
+        owner = shared["owner"]
+        gallery = owner.create_secure_gallery("Q12 Secure")
+        token = owner.unlock_secure_gallery(USER_PASSWORD)["gallery_token"]
+        owner.add_secure_gallery_item(gallery["gallery_id"], shared["photo"], token)
+
+        assert shared["member"].get_photo_file(shared["photo"]).status_code == 404
+        assert shared["member"].list_album_photos(shared["album"]) == []
+        albums = {a["id"]: a for a in shared["member"].list_shared_albums()}
+        assert albums[shared["album"]]["photo_count"] == 0
+
+    def test_secure_photo_cannot_be_added(self, user_client):
+        album = user_client.create_shared_album("Q12 No Secure")
+        photo = user_client.upload_photo(unique_filename())
+        gallery = user_client.create_secure_gallery("Q12 Secure 2")
+        token = user_client.unlock_secure_gallery(USER_PASSWORD)["gallery_token"]
+        user_client.add_secure_gallery_item(gallery["gallery_id"], photo["photo_id"], token)
+        r = user_client.post(
+            f"/api/sharing/albums/{album['id']}/photos",
+            json_data={"photo_ref": photo["photo_id"], "ref_type": "photo"},
+        )
+        assert r.status_code == 400, r.text
+        assert user_client.list_album_photos(album["id"]) == []
+
+    def test_blob_ref_is_refused(self, user_client):
+        album = user_client.create_shared_album("Q12 No Blob")
+        blob = user_client.upload_blob("photo")
+        r = user_client.post(
+            f"/api/sharing/albums/{album['id']}/photos",
+            json_data={"photo_ref": blob["blob_id"], "ref_type": "blob"},
+        )
+        assert r.status_code == 400, r.text
+
+
+class TestSharedAlbumRemoveRule:
+    def test_member_cannot_remove_owners_photo(self, shared):
+        r = shared["member"].remove_album_photo(shared["album"], shared["entry"])
+        assert r.status_code == 403
+        assert len(shared["owner"].list_album_photos(shared["album"])) == 1
+
+    def test_adder_removes_own_and_owner_removes_any(self, shared):
+        member = shared["member"]
+        mine = member.upload_photo(unique_filename())
+        added = member.add_album_photo(shared["album"], mine["photo_id"])
+        listed = {p["id"]: p for p in member.list_album_photos(shared["album"])}
+        assert listed[added["photo_id"]]["can_remove"] is True
+        # The owner sees (and can fetch) the member's contribution.
+        assert shared["owner"].get_photo_file(mine["photo_id"]).status_code == 200
+
+        assert member.remove_album_photo(shared["album"], added["photo_id"]).status_code == 204
+        assert shared["owner"].remove_album_photo(shared["album"], shared["entry"]).status_code == 204
+        assert shared["owner"].list_album_photos(shared["album"]) == []
+        # Removing from the album never touches the photo itself.
+        assert shared["owner"].get_photo_file(shared["photo"]).status_code == 200
+
+    def test_remove_unknown_entry_is_404(self, shared):
+        r = shared["owner"].remove_album_photo(shared["album"], "no-such-entry")
+        assert r.status_code == 404

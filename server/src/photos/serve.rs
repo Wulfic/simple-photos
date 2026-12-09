@@ -541,6 +541,17 @@ pub async fn serve_photo(
         return Err(AppError::StorageUnavailable);
     }
 
+    // Owner, or a member of a shared album holding this photo (Q12). Every
+    // photo/blob lookup below binds the OWNER's id; a photo that is neither
+    // the caller's nor shared with them is the same 404 as a missing one.
+    let owner_id = crate::sharing::access::require_viewable_photo(
+        &state.read_pool,
+        &photo_id,
+        &auth.user_id,
+        "serve_photo",
+    )
+    .await?;
+
     let (mut file_path, mut mime_type, mut size_bytes, mut enc_blob_id): (
         String,
         String,
@@ -551,7 +562,7 @@ pub async fn serve_photo(
              FROM photos WHERE id = ? AND user_id = ?",
     )
     .bind(&photo_id)
-    .bind(&auth.user_id)
+    .bind(&owner_id)
     .fetch_optional(&state.read_pool)
     .await?
     .ok_or_else(|| {
@@ -575,13 +586,9 @@ pub async fn serve_photo(
     // The verdict is kept, not discarded: it also decides `Cache-Control` below.
     // A secured photo must not be written to a browser's on-disk cache, where it
     // would outlive both the unlock token and the session.
-    let conf = crate::gallery::access::require_secure_access(
-        &state,
-        &auth.user_id,
-        &photo_id,
-        &gallery_token,
-    )
-    .await?;
+    let conf =
+        crate::gallery::access::require_secure_access(&state, &owner_id, &photo_id, &gallery_token)
+            .await?;
 
     // ── Rendition selection (#49) ────────────────────────────────────────
     // Swap in the rung's locator and let every branch below run unchanged, so
@@ -655,7 +662,7 @@ pub async fn serve_photo(
         let (blob_storage_path,): (String,) =
             sqlx::query_as("SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?")
                 .bind(&enc_blob_id)
-                .bind(&auth.user_id)
+                .bind(&owner_id)
                 .fetch_optional(&state.read_pool)
                 .await?
                 .ok_or(AppError::NotFound)?;
@@ -771,24 +778,31 @@ pub async fn serve_thumbnail(
         return Err(AppError::StorageUnavailable);
     }
 
+    // Owner, or a member of a shared album holding this photo (Q12). Every
+    // photo/blob lookup below binds the OWNER's id; a photo that is neither
+    // the caller's nor shared with them is the same 404 as a missing one.
+    let owner_id = crate::sharing::access::require_viewable_photo(
+        &state.read_pool,
+        &photo_id,
+        &auth.user_id,
+        "serve_thumbnail",
+    )
+    .await?;
+
     let (thumb_path_opt, enc_thumb_blob_id): (Option<String>, String) = sqlx::query_as(
         "SELECT thumb_path, COALESCE(encrypted_thumb_blob_id, '') \
          FROM photos WHERE id = ? AND user_id = ?",
     )
     .bind(&photo_id)
-    .bind(&auth.user_id)
+    .bind(&owner_id)
     .fetch_optional(&state.read_pool)
     .await?
     .ok_or(AppError::NotFound)?;
 
     // Secure-album gate (see `serve_photo`).
-    let conf = crate::gallery::access::require_secure_access(
-        &state,
-        &auth.user_id,
-        &photo_id,
-        &gallery_token,
-    )
-    .await?;
+    let conf =
+        crate::gallery::access::require_secure_access(&state, &owner_id, &photo_id, &gallery_token)
+            .await?;
 
     // ── Encrypted thumbnail fallback (blob-only duplicates) ──────────────────
     if thumb_path_opt.is_none() {
@@ -803,7 +817,7 @@ pub async fn serve_thumbnail(
         let (blob_storage_path,): (String,) =
             sqlx::query_as("SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?")
                 .bind(&enc_thumb_blob_id)
-                .bind(&auth.user_id)
+                .bind(&owner_id)
                 .fetch_optional(&state.read_pool)
                 .await?
                 .ok_or(AppError::NotFound)?;
@@ -914,23 +928,30 @@ pub async fn serve_web(
         return Err(AppError::StorageUnavailable);
     }
 
+    // Owner, or a member of a shared album holding this photo (Q12). Every
+    // photo/blob lookup below binds the OWNER's id; a photo that is neither
+    // the caller's nor shared with them is the same 404 as a missing one.
+    let owner_id = crate::sharing::access::require_viewable_photo(
+        &state.read_pool,
+        &photo_id,
+        &auth.user_id,
+        "serve_web",
+    )
+    .await?;
+
     let (file_path, mime_type, _filename, size_bytes): (String, String, String, i64) = sqlx::query_as(
         "SELECT file_path, mime_type, filename, size_bytes FROM photos WHERE id = ? AND user_id = ?",
     )
     .bind(&photo_id)
-    .bind(&auth.user_id)
+    .bind(&owner_id)
     .fetch_optional(&state.read_pool)
     .await?
     .ok_or(AppError::NotFound)?;
 
     // Secure-album gate (see `serve_photo`).
-    let conf = crate::gallery::access::require_secure_access(
-        &state,
-        &auth.user_id,
-        &photo_id,
-        &gallery_token,
-    )
-    .await?;
+    let conf =
+        crate::gallery::access::require_secure_access(&state, &owner_id, &photo_id, &gallery_token)
+            .await?;
 
     let storage_root = (**state.storage_root.load()).clone();
     let full_path = storage_root.join(&file_path);
@@ -1081,20 +1102,31 @@ pub async fn serve_motion_video(
         return Err(AppError::StorageUnavailable);
     }
 
+    // Owner, or a member of a shared album holding this photo (Q12). Every
+    // photo/blob lookup below binds the OWNER's id; a photo that is neither
+    // the caller's nor shared with them is the same 404 as a missing one.
+    let owner_id = crate::sharing::access::require_viewable_photo(
+        &state.read_pool,
+        &photo_id,
+        &auth.user_id,
+        "serve_motion_video",
+    )
+    .await?;
+
     // Check that the photo exists, belongs to user, and is a motion photo
     let row: Option<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT file_path, motion_video_blob_id, photo_subtype, encrypted_blob_id \
          FROM photos WHERE id = ? AND user_id = ?",
     )
     .bind(&photo_id)
-    .bind(&auth.user_id)
+    .bind(&owner_id)
     .fetch_optional(&state.read_pool)
     .await?;
 
     let (file_path, motion_blob_id, subtype, enc_blob_id) = row.ok_or(AppError::NotFound)?;
 
     // Secure-album gate (see `serve_photo`).
-    crate::gallery::access::require_secure_access(&state, &auth.user_id, &photo_id, &gallery_token)
+    crate::gallery::access::require_secure_access(&state, &owner_id, &photo_id, &gallery_token)
         .await?;
 
     if subtype.as_deref() != Some("motion") {
@@ -1113,7 +1145,7 @@ pub async fn serve_motion_video(
         let recorded: Option<(String,)> =
             sqlx::query_as("SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?")
                 .bind(blob_id)
-                .bind(&auth.user_id)
+                .bind(&owner_id)
                 .fetch_optional(&state.read_pool)
                 .await?;
 
@@ -1161,7 +1193,7 @@ pub async fn serve_motion_video(
         let (blob_storage_path,): (String,) =
             sqlx::query_as("SELECT storage_path FROM blobs WHERE id = ? AND user_id = ?")
                 .bind(&blob_id)
-                .bind(&auth.user_id)
+                .bind(&owner_id)
                 .fetch_optional(&state.read_pool)
                 .await?
                 .ok_or(AppError::NotFound)?;

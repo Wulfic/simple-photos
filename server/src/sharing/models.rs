@@ -23,13 +23,33 @@ pub struct SharedAlbumMember {
     pub added_at: String,
 }
 
-/// A photo reference within a shared album.
+/// A photo in a shared album, with what a client needs to lay out a grid and
+/// open a viewer. Only photos the caller can actually fetch are listed (see
+/// `sharing::access::visible_in_album`).
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct SharedAlbumPhoto {
+    /// The album entry id (what `DELETE .../photos/{id}` takes).
     pub id: String,
+    /// The photo id — `/api/photos/{photo_ref}/file|thumb|web`.
     pub photo_ref: String,
     pub ref_type: String,
     pub added_at: String,
+    pub added_by_user_id: Option<String>,
+    pub added_by_username: Option<String>,
+    pub owner_user_id: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub media_type: String,
+    pub width: i64,
+    pub height: i64,
+    pub taken_at: Option<String>,
+    pub created_at: String,
+    pub duration_secs: Option<f64>,
+    pub photo_subtype: Option<String>,
+    pub crop_metadata: Option<String>,
+    /// The caller owns the album or added this photo (owner rule, Q12).
+    #[sqlx(skip)]
+    pub can_remove: bool,
 }
 
 // ── Request types ──────────────────────────────────────────────────────────

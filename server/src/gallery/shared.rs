@@ -2,8 +2,10 @@
 //!
 //! Shared albums allow users to collaborate on photo collections:
 //! - Owner creates an album and adds members (other registered users).
-//! - Members can view all photos in the album.
-//! - Owner and members can add/remove photos they own.
+//! - Members can view and download every photo in the album (media access
+//!   is decided by [`crate::sharing::access`]).
+//! - Owner and members can add photos they own (never Secure Gallery items).
+//! - Only the album owner or whoever added a photo can remove it.
 //! - Only the owner can delete the album or manage membership.
 //!
 //! Authorization is enforced per-endpoint: viewers cannot modify,
@@ -96,11 +98,17 @@ pub async fn list_shared_albums(
             .await?
             .unwrap_or_else(|| "unknown".to_string());
 
-        let photo_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM shared_album_photos WHERE album_id = ?")
-                .bind(&id)
-                .fetch_one(&state.read_pool)
-                .await?;
+        // Counts exactly what `list_shared_photos` lists.
+        let photo_count: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM shared_album_photos sap \
+             JOIN shared_albums sa ON sa.id = sap.album_id \
+             JOIN photos p ON {} \
+             WHERE sap.album_id = ?",
+            crate::sharing::access::visible_in_album()
+        ))
+        .bind(&id)
+        .fetch_one(&state.read_pool)
+        .await?;
 
         let member_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM shared_album_members WHERE album_id = ?")
@@ -374,14 +382,31 @@ pub async fn list_shared_photos(
     auth: AuthUser,
     Path(album_id): Path<String>,
 ) -> Result<Json<Vec<SharedAlbumPhoto>>, AppError> {
-    require_album_access(&state.read_pool, &album_id, &auth.user_id).await?;
+    let is_owner = require_album_access(&state.read_pool, &album_id, &auth.user_id).await?;
 
-    let photos = sqlx::query_as::<_, SharedAlbumPhoto>(
-        "SELECT id, photo_ref, ref_type, added_at FROM shared_album_photos WHERE album_id = ? ORDER BY added_at ASC",
-    )
+    // Only photos a member can actually fetch: the same predicate the media
+    // routes use, so the grid never shows a tile that would 404.
+    let mut photos = sqlx::query_as::<_, SharedAlbumPhoto>(&format!(
+        "SELECT sap.id, sap.photo_ref, sap.ref_type, sap.added_at, sap.added_by_user_id, \
+                u.username AS added_by_username, p.user_id AS owner_user_id, \
+                p.filename, p.mime_type, p.media_type, p.width, p.height, p.taken_at, \
+                p.created_at, p.duration_secs, p.photo_subtype, p.crop_metadata \
+         FROM shared_album_photos sap \
+         JOIN shared_albums sa ON sa.id = sap.album_id \
+         JOIN photos p ON {} \
+         LEFT JOIN users u ON u.id = sap.added_by_user_id \
+         WHERE sap.album_id = ? \
+         ORDER BY COALESCE(p.taken_at, p.created_at) DESC, sap.added_at DESC",
+        crate::sharing::access::visible_in_album()
+    ))
     .bind(&album_id)
     .fetch_all(&state.read_pool)
     .await?;
+
+    for photo in &mut photos {
+        photo.can_remove =
+            is_owner || photo.added_by_user_id.as_deref() == Some(auth.user_id.as_str());
+    }
 
     Ok(Json(photos))
 }
@@ -400,36 +425,44 @@ pub async fn add_photo(
 ) -> Result<(StatusCode, Json<serde_json::Value>), AppError> {
     require_album_access(&state.read_pool, &album_id, &auth.user_id).await?;
 
-    if req.ref_type != "photo" && req.ref_type != "blob" {
+    // Only library photos: a member is served the owner's photo through the
+    // server (instance key), but a raw `blob` is only readable with its
+    // owner's own key — sharing one would list a tile nobody else can open.
+    if req.ref_type != "photo" {
+        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, ref_type = %req.ref_type,
+            "shared add_photo refused: only ref_type 'photo' can be shared");
         return Err(AppError::BadRequest(
-            "ref_type must be 'photo' or 'blob'".into(),
+            "Only library photos can be shared (ref_type must be 'photo')".into(),
         ));
     }
 
-    // Verify the caller actually owns the referenced item before adding it.
-    // Without this, any member could inject arbitrary photo/blob IDs into the
-    // album manifest (the module contract is "photos they own").
-    let owns_ref: bool = match req.ref_type.as_str() {
-        "photo" => {
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM photos WHERE id = ? AND user_id = ?)")
-                .bind(&req.photo_ref)
-                .bind(&auth.user_id)
-                .fetch_one(&state.read_pool)
-                .await?
-        }
-        // "blob"
-        _ => {
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blobs WHERE id = ? AND user_id = ?)")
-                .bind(&req.photo_ref)
-                .bind(&auth.user_id)
-                .fetch_one(&state.read_pool)
-                .await?
-        }
-    };
+    // Verify the caller actually owns the photo before adding it. Without this,
+    // any member could inject arbitrary photo IDs into the album (the module
+    // contract is "photos they own").
+    let (owns_ref, eligible): (bool, bool) = sqlx::query_as(&format!(
+        "SELECT EXISTS(SELECT 1 FROM photos p WHERE p.id = ?1 AND p.user_id = ?2), \
+                EXISTS(SELECT 1 FROM photos p WHERE p.id = ?1 AND p.user_id = ?2 AND {})",
+        crate::gallery::eligibility::ELIGIBLE_PREDICATE
+    ))
+    .bind(&req.photo_ref)
+    .bind(&auth.user_id)
+    .fetch_one(&state.read_pool)
+    .await?;
 
     if !owns_ref {
+        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, photo_ref = %req.photo_ref,
+            "shared add_photo refused: caller does not own the photo");
         return Err(AppError::Forbidden(
             "You can only add photos you own to a shared album".into(),
+        ));
+    }
+    // A Secure Gallery item must never leave it. (Read access re-checks this
+    // on every request, so a photo secured AFTER sharing is withdrawn too.)
+    if !eligible {
+        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, photo_ref = %req.photo_ref,
+            "shared add_photo refused: photo is in a Secure Gallery");
+        return Err(AppError::BadRequest(
+            "Secure Gallery items can't be shared".into(),
         ));
     }
 
@@ -437,13 +470,15 @@ pub async fn add_photo(
     let now = Utc::now().to_rfc3339();
 
     sqlx::query(
-        "INSERT OR IGNORE INTO shared_album_photos (id, album_id, photo_ref, ref_type, added_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO shared_album_photos \
+         (id, album_id, photo_ref, ref_type, added_at, added_by_user_id) VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(&photo_id)
     .bind(&album_id)
     .bind(&req.photo_ref)
     .bind(&req.ref_type)
     .bind(&now)
+    .bind(&auth.user_id)
     .execute(&state.pool)
     .await?;
 
@@ -468,8 +503,9 @@ pub async fn add_photo(
 
 // ── Remove photo from shared album ────────────────────────────────────────
 
-/// Remove a photo from a shared album. Any album member (or owner) can
-/// remove any photo in the album.
+/// Remove a photo from a shared album: the album owner can remove any photo,
+/// a member only the photos they added (owner rule, Q12). The photo itself is
+/// untouched — this only takes it out of the album.
 ///
 /// DELETE /api/sharing/albums/{album_id}/photos/{photo_id}
 pub async fn remove_photo(
@@ -478,13 +514,37 @@ pub async fn remove_photo(
     headers: HeaderMap,
     Path((album_id, photo_id)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
-    require_album_access(&state.read_pool, &album_id, &auth.user_id).await?;
+    let is_owner = require_album_access(&state.read_pool, &album_id, &auth.user_id).await?;
 
-    sqlx::query("DELETE FROM shared_album_photos WHERE album_id = ? AND id = ?")
+    let added_by: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT added_by_user_id FROM shared_album_photos WHERE album_id = ? AND id = ?",
+    )
+    .bind(&album_id)
+    .bind(&photo_id)
+    .fetch_optional(&state.read_pool)
+    .await?;
+    let Some(added_by) = added_by else {
+        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, entry_id = %photo_id,
+            "shared remove_photo: no such album entry");
+        return Err(AppError::NotFound);
+    };
+    if !is_owner && added_by.as_deref() != Some(auth.user_id.as_str()) {
+        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, entry_id = %photo_id,
+            added_by = ?added_by, "shared remove_photo refused: not the album owner or the adder");
+        return Err(AppError::Forbidden(
+            "Only the album owner or whoever added a photo can remove it".into(),
+        ));
+    }
+
+    // Scoped to this one entry of this one album.
+    let removed = sqlx::query("DELETE FROM shared_album_photos WHERE album_id = ? AND id = ?")
         .bind(&album_id)
         .bind(&photo_id)
         .execute(&state.pool)
-        .await?;
+        .await?
+        .rows_affected();
+    tracing::info!(user_id = %auth.user_id, album_id = %album_id, entry_id = %photo_id, removed,
+        "shared remove_photo: album entry removed (photo untouched; re-add to undo)");
 
     audit::log(
         &state,
