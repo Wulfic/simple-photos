@@ -427,6 +427,45 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       0 WARN.
 - [ ] **Q9 Smart albums (People, Memories, Trips): swiping in the viewer doesn't show the album's items.** Opening
       a photo then scrolling walks something else instead of that album's list. [E3/E3a viewer resolver]
+      **Measured (session 35) — Android: E3a's handoff has NEVER reached the viewer.** People/Pets/Memories/Trips/Search
+      hand their list over by writing it into `backStackEntry.savedStateHandle` (NavGraph copies it from the previous
+      entry), and `PhotoViewerViewModel` reads its OWN injected `SavedStateHandle`. Those are two different objects:
+      the entry's handle belongs to Navigation's private `NavBackStackEntry$SavedStateViewModel` (javap of
+      navigation-common 2.7.7), Hilt builds the VM's with `SavedStateHandleSupport.createSavedStateHandle(extras)` keyed
+      per ViewModel (javap of hilt-android 2.51.1); both are seeded only from the route args. So `handoffPhotoIds` is
+      always null → `resolver.resolve(albumId = null)` = the GALLERY branch: the tapped photo opens (its local id is in
+      the gallery) and swipes walk the whole library by date. Exactly the report. E3a's 12 tests are pure — none went
+      through real Navigation, and it was never run on a device.
+      **Web:** reads correct end to end (SmartAlbumDetail → SelectablePhotoGrid hands `photoIds` + global index in
+      `location.state`; Viewer pages only that). Measuring in a real browser before deciding (seeded trip/memory).
+      **Plan (Android):** replace the transport. `navigateToViewer` puts the list in a small in-process
+      `ViewerHandoffStore` (bounded, take-once) and passes its nonce as a new optional `handoff` route arg — route args
+      DO reach the VM's handle. The VM takes the list by nonce and writes it into its OWN handle, so config change (VM
+      survives) and process death (VM handle restored) both keep it. NavGraph's composition-time copy goes away.
+      Same shape as web V1's `?handoff=` nonce. Covers Search too (same transport).
+      Tests: Robolectric + a REAL NavHost: production `navigateToViewer` from a grid destination, viewer destination
+      builds a VM via `viewModel { … createSavedStateHandle() }` (Hilt's exact mechanism) and reads it with the
+      production reader ⇒ must see the list (watch RED on the old transport first); store take-once + bound; nonce
+      missing/expired ⇒ null (falls back to the resolver, logged).
+      **Not doing:** changing the resolver, the grids, or the album/gallery paths (they don't hand over, by design).
+      **Rollback:** revert the commit(s) + redeploy; client-only, no data.
+      **Web measured (session 35):** release server seeded via the test_71 pipeline (7-photo Yellowstone trip, 8-photo
+      Tokyo trip + memory, 3 unrelated photos in between; 18 in the library), Chromium on the real web app: open each
+      album's 2nd tile, ← to the start, → to the end. Handed list = the album (7/8/8, index 1); the walk = exactly
+      that list and stops at its end; 0 foreign photos. ⇒ **no web change.** (Pixels didn't render — the fixture user
+      has no stored key / thumbnails; unrelated to which list is walked. People/Pets need AI models to seed, but share
+      `SmartAlbumDetail` → `SelectablePhotoGrid` with Trips/Memories.)
+      **Done `560e559`** (Android): nonce transport; `ViewerHandoffNavTest` (real NavHost, VM built with
+      `createSavedStateHandle()` like Hilt) watched RED "expected [a, b, c] but was null" on the old transport; +6
+      store/reader tests (take-once, eviction, unknown nonce, process-death restore, empty). Also fixes Q4's smart-album
+      ⋮ → Slideshow, which used the same path (it slid through the gallery). JVM 746/0, lint 0 errors.
+      **Deploy (session 35):** box `a6af30b` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets -Yes`
+      (APK built locally and staged; web rebuilt, unchanged; server code unchanged, no migration). Before:
+      `backup-db.sh` NAME=s35-q9 ROLLBACK_TAG=rollback-a6af30b. Blast radius: the Android viewer opened from People /
+      Pets / Memories / Trips / Search; no server data. **Undo:** `docker tag simple-photos-server:rollback-a6af30b
+      simple-photos-server:latest` · `git reset --hard a6af30b` · `tar -C web -xzf <B>/web-dist.tgz` · `cp
+      <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`, restarts 0,
+      served APK sha = local build, census.
 - [ ] **Q10 Android: screen off ⇒ playing video must pause** (it keeps playing). [O5 autoplay]
 - [ ] **Q11 Android: unlocking the phone while in the Secure Gallery doesn't re-verify.** Expected: on screen
       off/lock, leave the secure section for the regular gallery; on return show the unlock option to re-open
