@@ -2,7 +2,9 @@
  * Hook that encapsulates media loading logic for the Viewer page.
  *
  * Handles encrypted-mode (download + decrypt) media loading, with IndexedDB
- * caching for instant display on return visits and cross-session persistence.
+ * caching for instant display on return visits and cross-session persistence —
+ * main-library photos only: a secure photo is never read from or written to
+ * disk (Q13, `gallery/cache/fullPhotoStore.ts`).
  * Video and audio the caller can name in advance are STREAMED instead
  * (`/api/blobs/{id}/stream`, O11): the first frame no longer waits for the
  * whole file — see `api/mediaStream.ts`.
@@ -11,6 +13,7 @@ import { useState, useCallback, useRef } from "react";
 import { api } from "../api/client";
 import { decryptPhotoBlobToBlob } from "../crypto/blobEnvelope";
 import { db, type MediaType } from "../db";
+import { persistFullPhoto, readFullPhoto } from "../gallery/cache/fullPhotoStore";
 import { diagnosticLogger } from "../utils/diagnosticLogger";
 import {
   currentStreamTokens,
@@ -58,6 +61,8 @@ interface UseViewerMediaResult {
 
 export default function useViewerMedia(
   preloadCache: React.MutableRefObject<Map<string, PreloadEntry>>,
+  /** Opened from the Secure Gallery: decrypted bytes stay in memory (Q13). */
+  secure: boolean,
 ): UseViewerMediaResult {
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -96,8 +101,8 @@ export default function useViewerMedia(
     setLoading(true);
     setError("");
     try {
-      // Check IndexedDB full-photo cache for instant display
-      const idbCached = await db.fullPhotos?.get(blobId);
+      // Check IndexedDB full-photo cache for instant display (never for secure)
+      const idbCached = await readFullPhoto(blobId, { secure });
       if (idbCached?.data) {
         const blob = new Blob([idbCached.data], { type: idbCached.mimeType });
         const url = URL.createObjectURL(blob);
@@ -210,19 +215,17 @@ export default function useViewerMedia(
         isFavorite: photoIsFavorite,
       });
 
-      // Cache decrypted data in IndexedDB for cross-session persistence.
-      // Only materialize the bytes for reasonably small media — large videos
-      // skip the cache, so the giant payload never lands on the JS heap.
-      if (blob.size < 50 * 1024 * 1024) {
-        try {
-          const data = await blob.arrayBuffer();
-          await db.fullPhotos?.put({
-            photoId: blobId, filename: payload.filename, mimeType: payload.mime_type,
-            mediaType: resolvedType, cropData: cachedEntry?.cropData ?? undefined,
-            isFavorite: photoIsFavorite, data, cachedAt: Date.now(),
-          });
-        } catch { /* non-fatal */ }
-      }
+      // Cache decrypted data in IndexedDB for cross-session persistence — a
+      // main-library photo only (a secure item has no `db.photos` row), and
+      // only under the size cap, so a giant video never lands on the JS heap.
+      await persistFullPhoto(
+        {
+          photoId: blobId, filename: payload.filename, mimeType: payload.mime_type,
+          mediaType: resolvedType, cropData: cachedEntry?.cropData ?? undefined,
+          isFavorite: photoIsFavorite, data: blob,
+        },
+        { secure, libraryRow: cachedEntry !== undefined },
+      );
 
       // Revoke the preview now that full media is ready
       setPreviewUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
@@ -246,7 +249,7 @@ export default function useViewerMedia(
         setLoading(false);
       }
     }
-  }, [preloadCache]);
+  }, [preloadCache, secure]);
 
   const retryStream = useCallback(
     async (src: string, errorCode: number | null | undefined): Promise<string | null> => {

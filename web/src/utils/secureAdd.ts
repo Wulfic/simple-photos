@@ -12,6 +12,7 @@ import type { CachedPhoto } from "../db";
 import { saveAlbumManifest } from "./albumManifest";
 import { expandBurstSelection } from "./burstExpand";
 import { photoAlbumKeys } from "../gallery/albumMembership";
+import { forgetFullPhotos } from "../gallery/cache/fullPhotoStore";
 
 /** Outcome of a secure-add batch. `failed` photos stayed in the regular gallery. */
 export interface SecureAddResult {
@@ -162,12 +163,18 @@ export async function addPhotosToSecureGallery(
     addOneToSecureGallery(galleryId, blobId),
   );
 
+  // Their decrypted full-size copies leave the on-disk cache with them: a
+  // secure photo's bytes must not outlive the unlock (Q13). Copies are cached
+  // under their storage blob id, so forget that key too — read before delete.
+  const rows = await db.photos.bulkGet(added);
+  const storageIds = rows.flatMap((r) => (r?.storageBlobId ? [r.storageBlobId] : []));
   // Remove the successfully-secured originals from the local cache so they
   // vanish from the main gallery immediately (the server's secureBlobIds
   // endpoint also hides them, but that depends on polling).
   for (const origId of added) {
     await db.photos.delete(origId);
   }
+  await forgetFullPhotos([...added, ...storageIds]);
 
   // A photo moved to a secure album should no longer appear in any regular album.
   await removePhotosFromRegularAlbums(new Set(added));

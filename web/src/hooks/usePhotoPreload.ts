@@ -2,13 +2,16 @@
  * Hook for preloading adjacent photos in the Viewer.
  *
  * Downloads and caches the next/previous photos in the gallery so swipe
- * navigation feels instant. Decrypts + caches to IndexedDB for encrypted mode.
+ * navigation feels instant. Decrypts + caches to IndexedDB for encrypted mode —
+ * main-library photos only; a secure neighbour stays in memory (Q13).
  */
 import { useRef, useCallback, useEffect } from "react";
 import { api } from "../api/client";
 import { db, type MediaType } from "../db";
 import { decryptPhotoBlob } from "../crypto/blobEnvelope";
 import { mayPreloadWhole } from "../api/mediaStream";
+import { persistFullPhoto, readFullPhoto } from "../gallery/cache/fullPhotoStore";
+import { diagnosticLogger } from "../utils/diagnosticLogger";
 import type { PreloadEntry } from "../types/media";
 export type { PreloadEntry };
 
@@ -19,13 +22,16 @@ export type { PreloadEntry };
  * - ±5 preload window (up to 10 photos preloaded around the current)
  * - Direction-aware: biases preload toward swipe direction (+5 forward, -2 back)
  * - Caches decrypted full photos in IndexedDB for cross-session persistence
+ *   (never a secure one: `secure` keeps them in this in-memory map only)
  * - Evicts ObjectURLs beyond ±7 to manage memory
  */
 export default function usePhotoPreload(
   photoIds: string[] | undefined,
   currentIndex: number,
   /** Media type of a Secure Gallery item, which `db.photos` never holds. */
-  secureMediaTypeOf?: (blobId: string) => string | null | undefined,
+  secureMediaTypeOf: ((blobId: string) => string | null | undefined) | undefined,
+  /** The viewer was opened from the Secure Gallery (Q13: memory only). */
+  secure: boolean,
 ) {
   const preloadCache = useRef<Map<string, PreloadEntry>>(new Map());
   const lastDirection = useRef<"forward" | "backward">("forward");
@@ -54,8 +60,9 @@ export default function usePhotoPreload(
       // neighbouring secure video download whole (O11).
       if (!mayPreloadWhole(dbEntry?.mediaType, secureMediaTypeOf?.(blobId))) return;
 
-      // Check IndexedDB full-photo cache first (keyed by fetchId for dedup)
-      const idbCached = await db.fullPhotos?.get(fetchId);
+      // Check IndexedDB full-photo cache first (keyed by fetchId for dedup;
+      // never for secure — a leftover entry would skip the unlock)
+      const idbCached = await readFullPhoto(fetchId, { secure });
       if (idbCached?.data) {
         const blob = new Blob([idbCached.data], { type: idbCached.mimeType });
         const url = URL.createObjectURL(blob);
@@ -104,24 +111,25 @@ export default function usePhotoPreload(
         isFavorite: false,
       });
 
-      // Cache in IndexedDB for cross-session persistence (skip large videos > 50MB)
-      // Use fetchId as key so copies share the same cached blob data
-      if (bytes.byteLength < 50 * 1024 * 1024) {
-        try {
-          await db.fullPhotos?.put({
-            photoId: fetchId,
-            filename: payload.filename,
-            mimeType: payload.mime_type,
-            mediaType: resolvedType,
-            cropData: dbEntry?.cropData,
-            isFavorite: false,
-            data: bytes,
-            cachedAt: Date.now(),
-          });
-        } catch { /* IndexedDB write failure is non-fatal */ }
-      }
-    } catch {
-      // Preload failures are silent
+      // Cache in IndexedDB for cross-session persistence — main-library photos
+      // under the size cap only. fetchId is the key so copies share the bytes.
+      await persistFullPhoto(
+        {
+          photoId: fetchId,
+          filename: payload.filename,
+          mimeType: payload.mime_type,
+          mediaType: resolvedType,
+          cropData: dbEntry?.cropData,
+          isFavorite: false,
+          data: bytes,
+        },
+        { secure, libraryRow: dbEntry !== undefined },
+      );
+    } catch (err: unknown) {
+      // Non-fatal: the photo downloads when the user actually swipes to it.
+      diagnosticLogger.debug("PRELOAD", `Preloading ${blobId} failed`, {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -176,7 +184,7 @@ export default function usePhotoPreload(
         preloadEncryptedPhoto(preloadId);
       }
     },
-    [photoIds, currentIndex, secureMediaTypeOf]
+    [photoIds, currentIndex, secureMediaTypeOf, secure]
   );
 
   // Clean up all preload cache entries on unmount

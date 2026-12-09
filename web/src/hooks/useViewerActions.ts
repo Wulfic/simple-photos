@@ -17,6 +17,7 @@ import { editMediaType, supportsInPlaceEditSave } from "../gallery/utils/gifDete
 import type { CropMetadata, PreloadEntry } from "./useViewerMedia";
 import { withoutPhotos } from "../gallery/albumMembership";
 import { addCopyToOriginalsAlbums } from "../gallery/copyAlbums";
+import { updateFullPhotoCrop } from "../gallery/cache/fullPhotoStore";
 
 interface ViewerLocationState {
   photoIds?: string[];
@@ -181,11 +182,11 @@ export default function useViewerActions({
     // Keep fullPhotos cache in sync so the Viewer doesn't show stale edits
     // when re-opening the same photo (fullPhotos is the fast-path cache).
     try {
-      const existing = await db.fullPhotos?.get(id);
-      if (existing) {
-        await db.fullPhotos?.update(id, { cropData: metaJson ?? undefined });
-      }
-    } catch { /* non-fatal */ }
+      await updateFullPhotoCrop(id, metaJson ?? undefined);
+    } catch (err: unknown) {
+      // Non-fatal: the next open re-reads the crop from the photo row.
+      console.warn(`[VIEWER] updating the cached crop of ${id} failed`, err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
+    }
     // Update preload cache so swiping back shows the edit immediately
     const cached = preloadCache.current.get(id);
     if (cached) {

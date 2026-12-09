@@ -11,6 +11,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import { api } from "../../api/client";
 import { decryptPhotoBlobToBlob } from "../../crypto/blobEnvelope";
 import { db } from "../../db";
+import { persistFullPhoto, readFullPhoto } from "../../gallery/cache/fullPhotoStore";
 import SlideshowTransitions from "./SlideshowTransitions";
 import type { SlideshowTransition } from "../../hooks/useSlideshow";
 import { castMedia, getCastState } from "../../utils/cast";
@@ -110,7 +111,7 @@ export default function Slideshow({
       try {
         // Check IndexedDB cache first (never for secure items: nothing of
         // theirs is written there, and a stale hit would bypass the unlock).
-        const cached = persist ? await db.fullPhotos.get(currentBlobId) : undefined;
+        const cached = await readFullPhoto(currentBlobId, { secure: !persist });
         if (cached && !cancelled) {
           const blob = new Blob([cached.data], { type: cached.mimeType });
           const url = URL.createObjectURL(blob);
@@ -173,25 +174,19 @@ export default function Slideshow({
         prevUrlRef.current = url;
         setMediaUrl(url);
 
-        // Cache for future.  Skip very large blobs (IndexedDB quota) — and only
-        // then materialize the bytes, so a big video never lands on the JS heap.
-        if (persist && blob.size < 50 * 1024 * 1024) {
-          try {
-            const data = await blob.arrayBuffer();
-            await db.fullPhotos.put({
-              photoId: currentBlobId,
-              filename,
-              mimeType,
-              mediaType,
-              isFavorite: dbCached?.isFavorite ?? false,
-              data,
-              cachedAt: Date.now(),
-            });
-          } catch (err: unknown) {
-            // Non-fatal: the slide still shows, it just isn't cached.
-            console.warn(`[Slideshow] caching ${currentBlobId} failed`, err);
-          }
-        }
+        // Cache for future: a main-library photo under the size cap only (the
+        // store logs a failed write; the slide still shows either way).
+        await persistFullPhoto(
+          {
+            photoId: currentBlobId,
+            filename,
+            mimeType,
+            mediaType,
+            isFavorite: dbCached?.isFavorite ?? false,
+            data: blob,
+          },
+          { secure: !persist, libraryRow: dbCached !== undefined },
+        );
       } catch (err: unknown) {
         // Skip this slide — the timer auto-advances past it.
         console.warn(`[Slideshow] loading ${currentBlobId} failed`, err);

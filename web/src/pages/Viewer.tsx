@@ -358,7 +358,7 @@ export default function Viewer() {
     [secureItems],
   );
   const { preloadCache, preloadAdjacentPhotos } = usePhotoPreload(
-    photoIds, currentIndex, secureMediaTypeOf,
+    photoIds, currentIndex, secureMediaTypeOf, secureGallery,
   );
 
   // ── Slideshow ─────────────────────────────────────────────────────────
@@ -388,7 +388,7 @@ export default function Viewer() {
     loadEncryptedMedia,
     retryStream,
     noteMediaReady,
-  } = useViewerMedia(preloadCache);
+  } = useViewerMedia(preloadCache, secureGallery);
 
   // ── Video resolution ladder (#49) ─────────────────────────────────────
   // Live-queried rather than read once: a rung finishing its encode while the
@@ -1373,7 +1373,7 @@ export default function Viewer() {
       )}
 
       {/* Slideshow overlay */}
-      <SlideshowHost slideshow={slideshow} />
+      <SlideshowHost slideshow={slideshow} persist={!secureGallery} />
 
     </div>
   );

@@ -39,8 +39,10 @@ describe("album ⋮ menu wiring (Q4)", () => {
     const src = read("../pages/SecureGallery.tsx");
     expect(src).toContain("<SlideshowHost slideshow={slideshow} persist={false} />");
     const slideshow = read("../components/viewer/Slideshow.tsx");
-    expect(slideshow).toMatch(/if \(persist && blob\.size/);
-    expect(slideshow).toMatch(/const cached = persist \?/);
+    // `persist={false}` reaches the fullPhotoStore as a secure context (Q13),
+    // which neither reads nor writes `fullPhotos`.
+    expect(slideshow).toContain("readFullPhoto(currentBlobId, { secure: !persist })");
+    expect(slideshow).toContain("{ secure: !persist, libraryRow: dbCached !== undefined }");
   });
 
   it("a tile tap sets the cover while picking, on both album screens", () => {
