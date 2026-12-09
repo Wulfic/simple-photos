@@ -86,7 +86,13 @@ pub(crate) fn extract_xmp_subtype(data: &[u8]) -> SubtypeInfo {
     // than leaving it untagged.
     if let Some(proj) = extract_xmp_str_attr(&text, "ProjectionType") {
         let proj_lower = proj.to_ascii_lowercase();
-        if proj_lower == "equirectangular" {
+        if proj_lower == "equirectangular" && is_partial_sphere(&text) {
+            // Q6: Pixel "PANO_*.vr.jpg" panoramas declare equirectangular but
+            // cover only part of the sphere — the flat viewer is right for them.
+            info.photo_subtype = Some("panorama".to_string());
+            tracing::debug!("[xmp] Partial sphere (cropped < full width) → panorama");
+            return info;
+        } else if proj_lower == "equirectangular" {
             info.photo_subtype = Some("equirectangular".to_string());
             tracing::debug!(projection = %proj, "[xmp] Panorama detected: equirectangular (360°)");
             return info;
@@ -147,6 +153,20 @@ fn extract_container_video_offset(text: &str) -> Option<u64> {
     let len = extract_xmp_int_attr(elem, "Item:Length")?;
     let pad = extract_xmp_int_attr(elem, "Item:Padding").unwrap_or(0);
     Some(len + pad)
+}
+
+/// True when a GPano image covers less than the full 360° width
+/// (`CroppedAreaImageWidthPixels` < 98 % of `FullPanoWidthPixels`). Either
+/// field missing ⇒ false: the declared projection is trusted as before.
+/// Mirrored in Android `MediaSubtypeDetector.isPartialSphere`.
+fn is_partial_sphere(text: &str) -> bool {
+    match (
+        extract_xmp_int_attr(text, "CroppedAreaImageWidthPixels"),
+        extract_xmp_int_attr(text, "FullPanoWidthPixels"),
+    ) {
+        (Some(cropped), Some(full)) if full > 0 => (cropped as f64) < 0.98 * full as f64,
+        _ => false,
+    }
 }
 
 /// How aggressively the XMP-less panorama fallback tags wide/tall images.
@@ -717,6 +737,35 @@ mod xmp_tests {
         let xmp =
             r#"<x:xmpmeta><rdf:Description GPano:ProjectionType='equirectangular' /></x:xmpmeta>"#;
         let info = extract_xmp_subtype(&jpeg_with_xmp(xmp));
+        assert_eq!(info.photo_subtype.as_deref(), Some("equirectangular"));
+    }
+
+    /// Q6: Pixel "PANO_*.vr.jpg" panoramas declare `equirectangular` but cover
+    /// only part of the sphere (real values from the live library: 660 of 9266
+    /// px wide). They belong in the flat panorama viewer, not the sphere.
+    #[test]
+    fn partial_sphere_is_flat_panorama() {
+        let xmp = r#"<x:xmpmeta><rdf:Description GPano:ProjectionType="equirectangular"
+            GPano:CroppedAreaImageWidthPixels="660" GPano:CroppedAreaImageHeightPixels="1669"
+            GPano:FullPanoWidthPixels="9266" GPano:FullPanoHeightPixels="4633" /></x:xmpmeta>"#;
+        let info = extract_xmp_subtype(&jpeg_with_xmp(xmp));
+        assert_eq!(info.photo_subtype.as_deref(), Some("panorama"));
+    }
+
+    /// A full 360° photo sphere (cropped width == full width; a partial
+    /// vertical extent is still a full sphere horizontally) stays 360°.
+    #[test]
+    fn full_width_sphere_stays_equirectangular() {
+        let full = r#"<x:xmpmeta><rdf:Description GPano:ProjectionType="equirectangular"
+            GPano:CroppedAreaImageWidthPixels="8192" GPano:CroppedAreaImageHeightPixels="4096"
+            GPano:FullPanoWidthPixels="8192" GPano:FullPanoHeightPixels="4096" /></x:xmpmeta>"#;
+        let info = extract_xmp_subtype(&jpeg_with_xmp(full));
+        assert_eq!(info.photo_subtype.as_deref(), Some("equirectangular"));
+
+        let short = r#"<x:xmpmeta><rdf:Description GPano:ProjectionType='equirectangular'
+            GPano:CroppedAreaImageWidthPixels='8192' GPano:CroppedAreaImageHeightPixels='2000'
+            GPano:FullPanoWidthPixels='8192' GPano:FullPanoHeightPixels='4096' /></x:xmpmeta>"#;
+        let info = extract_xmp_subtype(&jpeg_with_xmp(short));
         assert_eq!(info.photo_subtype.as_deref(), Some("equirectangular"));
     }
 

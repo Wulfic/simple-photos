@@ -11,14 +11,17 @@
 //! Implementation is split across focused submodules:
 //! - [`media`]   — EXIF/dimension extraction from files and byte buffers.
 //! - [`subtype`] — XMP subtype detection, motion-video extraction, backfill.
+//! - [`pano_repair`] — Q6 one-time panorama subtype repair (`pano_repair_v2`).
 
 mod media;
+mod pano_repair;
 mod subtype;
 
 pub(crate) use media::{
     extract_media_metadata_async, extract_media_metadata_from_bytes_async,
     repair_orientation_dimensions,
 };
+pub use pano_repair::repair_pano_subtypes_v2;
 pub(crate) use subtype::{
     apply_aspect_subtype_fallback_with, backfill_photo_subtypes_all_users, extract_motion_video,
     extract_xmp_subtype, extract_xmp_subtype_async, pano_sensitivity_for_user, read_file_prefix,

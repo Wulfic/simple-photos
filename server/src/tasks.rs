@@ -79,6 +79,7 @@ pub fn spawn_all(
     spawn_rung_blob_repair(pool.clone(), config.storage.root.clone());
     spawn_thumbnail_orientation_repair(pool.clone(), config.storage.root.clone());
     spawn_vertical_pano_repair(pool.clone());
+    spawn_pano_repair_v2(pool.clone(), config.storage.root.clone());
     spawn_photo_subtype_backfill(pool.clone(), config.storage.root.clone());
     crate::ai::processor::spawn_ai_processor(
         pool.clone(),
@@ -577,6 +578,15 @@ fn spawn_thumbnail_orientation_repair(pool: SqlitePool, storage_root: PathBuf) {
 fn spawn_vertical_pano_repair(pool: SqlitePool) {
     tokio::spawn(async move {
         crate::photos::metadata::repair_vertical_pano_mistags(&pool).await;
+    });
+}
+
+/// One-time startup task (Q6): un-tag phone backups the retired Android
+/// aspect rules called panoramas, and move partial-sphere 360° tags to the
+/// flat panorama viewer. Latched + undo record; see `metadata::pano_repair`.
+fn spawn_pano_repair_v2(pool: SqlitePool, storage_root: PathBuf) {
+    tokio::spawn(async move {
+        crate::photos::metadata::repair_pano_subtypes_v2(&pool, &storage_root).await;
     });
 }
 
