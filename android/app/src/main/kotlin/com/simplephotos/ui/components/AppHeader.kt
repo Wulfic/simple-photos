@@ -281,7 +281,7 @@ private val rgbRingColors = listOf(
 )
 
 @Composable
-private fun UserMenu(
+internal fun UserMenu(
     username: String,
     isSyncing: Boolean,
     inactiveTextColor: Color,
@@ -379,11 +379,12 @@ private fun UserMenu(
             )
             // Shared Albums are now shown inline at the bottom of the Albums
             // page (matching the web layout) rather than in this dropdown.
-            // Disabled at the two-window cap (#41) rather than failing on tap
-            // and apologising with a toast afterwards.
+            // Greyed out at the two-window cap (#41) rather than failing on tap
+            // and apologising with a toast afterwards. The label stays the same
+            // (Q5): `enabled = false` alone greys the text and the icon.
             val canOpenNewWindow = rememberCanOpenNewWindow()
             DropdownMenuItem(
-                text = { Text(if (canOpenNewWindow) "New Window" else "New Window (limit reached)") },
+                text = { Text("New Window") },
                 enabled = canOpenNewWindow,
                 onClick = {
                     expanded = false
