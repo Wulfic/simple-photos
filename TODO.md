@@ -394,6 +394,10 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       simple-photos-server:latest` · `git reset --hard 03f431f` · `tar -C web -xzf <B>/web-dist.tgz` · `cp
       <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`, restarts
       0, migr 54, served APK sha = local build, census.
+      **DEPLOYED 2026-12-09 11:59Z** box `7b887c5` (backup `s40-q12c-20261209-115655`, image `rollback-03f431f` =
+      `1fefb43d4758`; server image rebuilt fully from cache = same binary). Verified: HEAD clean, restarts 0,
+      `healthy`, `/health` 200, `/api/sharing/albums` 401 unauthenticated, served APK sha `843c8a25…` = local build =
+      downloaded via `/api/downloads/android`, census 0 ERROR / 0 WARN. Next: F14/F15 against the rig's backup.
 - [x] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
       secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
       secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.
