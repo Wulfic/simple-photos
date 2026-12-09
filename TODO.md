@@ -10,7 +10,7 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-09 06:47Z):** CT132 runs `a6af30b` (migr 53; Q8 APK `9e323312…` + web). Rollback image `rollback-eae3abe`, backup `s34-q8-20261209-064504`; older per-section rollbacks are listed with each Q item below. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
+**Box state (2026-12-09 07:20Z):** CT132 runs `b535269` (migr 53; Q9 APK `0929cc6a…` + web). Rollback image `rollback-a6af30b`, backup `s35-q9-20261209-071753`; older per-section rollbacks are listed with each Q item below. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
 `s25-o3apply-20261208-172354`). Rollback image `rollback-71b45aa` / `rollback-6d547a4` (pre-O3) — procedure in TODO-completed §4j O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
@@ -425,7 +425,7 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       `bde376e745e5`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
       404, served APK sha `9e323312…` = local build, served web dist: 1 chunk with `secure-smart-recent`, census 0 ERROR /
       0 WARN.
-- [ ] **Q9 Smart albums (People, Memories, Trips): swiping in the viewer doesn't show the album's items.** Opening
+- [x] **Q9 Smart albums (People, Memories, Trips): swiping in the viewer doesn't show the album's items.** Opening
       a photo then scrolling walks something else instead of that album's list. [E3/E3a viewer resolver]
       **Measured (session 35) — Android: E3a's handoff has NEVER reached the viewer.** People/Pets/Memories/Trips/Search
       hand their list over by writing it into `backStackEntry.savedStateHandle` (NavGraph copies it from the previous
@@ -466,13 +466,19 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       simple-photos-server:latest` · `git reset --hard a6af30b` · `tar -C web -xzf <B>/web-dist.tgz` · `cp
       <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`, restarts 0,
       served APK sha = local build, census.
+      **DEPLOYED 2026-12-09 07:20Z** box `b535269` (backup `s35-q9-20261209-071753`, image `rollback-a6af30b` =
+      `4c4c042141f4`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404 JSON, served APK sha `0929cc6a…` = local build, census 0 ERROR / 0 WARN.
 - [ ] **Q10 Android: screen off ⇒ playing video must pause** (it keeps playing). [O5 autoplay]
 - [ ] **Q11 Android: unlocking the phone while in the Secure Gallery doesn't re-verify.** Expected: on screen
       off/lock, leave the secure section for the regular gallery; on return show the unlock option to re-open
       it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `9e323312…` from the Q8 deploy, box `a6af30b` — supersedes the Q1–Q7 / O3 APKs):**
+**Q items (APK `0929cc6a…` from the Q9 deploy, box `b535269` — supersedes the Q1–Q8 / O3 APKs):**
+- Q9 phone: open a Person (or a Pet, a Memory, a Trip, a Search result), tap the 2nd photo, swipe left/right ⇒ only
+  that album's photos, in the grid's order; the last photo stops (no gallery photos after it). ⋮ → Slideshow there
+  shows only that album. Browser: same check (measured OK already; tell me if you still see it — and where).
 - Q8 phone + browser: unlock the Secure Gallery ⇒ the first smart tile is "Recently Added" (≤ 100 items, cover = the
   last photo you secured). Inside: the photos you secured most recently come first, even old shots; a burst shows once
   with its frame count; swiping in the viewer follows the same order; Date/Name sort only reorders those 100.
