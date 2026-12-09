@@ -157,9 +157,10 @@ export default function SecureGallery() {
   const [allItemsLoading, setAllItemsLoading] = useState(false);
 
   // Visible secure smart albums (non-empty types only), recomputed as the feed
-  // changes. Cheap pure derivation — no memo needed. Declared here so the
-  // ?album restore effect (below) can reference it.
-  const smartAlbums = computeSecureSmartAlbums(allItems);
+  // changes. Memoised on the feed: Recently Added (Q8) sorts the whole Secure
+  // Gallery (11k+ items), which must not rerun on every selection tap. Declared
+  // here so the ?album restore effect (below) can reference it.
+  const smartAlbums = useMemo(() => computeSecureSmartAlbums(allItems), [allItems]);
 
   // Preserve scroll position per secure album when opening a photo and
   // returning. Keyed by the selected gallery so each album restores its own.
