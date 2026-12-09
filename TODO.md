@@ -347,7 +347,7 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       untagged=28 to_flat_panorama=3, 0 unreadable. DB: 8 panorama + 2 equirectangular (the two full spheres), 0 phone
       panoramas below 2.5:1, latch set, undo 31 (28 panorama→NULL, 3 equirectangular→panorama), 31 change-log rows ⇒
       both clients refresh on their next delta sync.
-- [ ] **Q7 Viewer zoom-out drifts off screen forever.** Zooming out should stay snapped to the photo (min scale
+- [x] **Q7 Viewer zoom-out drifts off screen forever.** Zooming out should stay snapped to the photo (min scale
       = fit, re-centre on release) (both?).
       **Measured (session 33, code read):** both clients, both viewers on each. *Android* `ViewerZoomState.pinch/pan`
       (shared by the regular + secure viewer, V4) never bound the offset: pinch-centroid motion and zoomed pans
@@ -385,6 +385,10 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       966662f` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker compose up -d
       --force-recreate`. Verify: HEAD, `/health`, restarts 0, served APK sha = local build, served JS has `zoomPan`
       clamp (no `transformOrigin` from state), census.
+      **DEPLOYED 2026-12-09 01:45Z** box `eae3abe` (backup `s33-q7-20261209-014303`, image `rollback-966662f` =
+      `60c4280aec97`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404, served APK sha `a5b6dd51…` = local build, served JS: 1 chunk with the centre-origin zoom, 0 with the old
+      pointer-following origin, census 0 ERROR / 0 WARN.
 - [ ] **Q8 Secure Gallery: a "Recently added" section** like the main library.
 - [ ] **Q9 Smart albums (People, Memories, Trips): swiping in the viewer doesn't show the album's items.** Opening
       a photo then scrolling walks something else instead of that album's list. [E3/E3a viewer resolver]
@@ -394,7 +398,11 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `d705eb0e…` from the Q6 deploy, box `966662f` — supersedes the Q1–Q5 / O3 APKs):**
+**Q items (APK `a5b6dd51…` from the Q7 deploy, box `eae3abe` — supersedes the Q1–Q6 / O3 APKs):**
+- Q7 phone (regular AND Secure Gallery viewer) + browser: zoom in, drag far to one side, pinch (or wheel) part way
+  out ⇒ the photo slides back and never leaves the screen; at full zoom-out it sits centred. A landscape photo at 2×
+  can't be dragged up/down. Browser: wheel-zoom while moving the mouse ⇒ the spot under the cursor stays put. A
+  cropped photo stays cropped (and keeps its brightness) while zoomed.
 - Q13 browser (hard-refresh once): open the Secure Gallery, view a few photos, then DevTools → Application →
   IndexedDB → simple-photos → fullPhotos: none of those blob ids appear (main-library photos you open still do).
   Box proof afterwards: `client_logs` tag `FULL_PHOTO_CACHE` "Purge: purged N of M" from that visit.
