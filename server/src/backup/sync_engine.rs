@@ -67,10 +67,11 @@ impl SyncCounters {
 /// **Phase 0a:** Purge photos deleted on the primary from the backup gallery.
 /// **Phase 0:** Sync user accounts (must run before photos/trash for FK integrity).
 /// **Phase 0b:** Sync user deletions.
-/// **Phase 1:** Delta-transfer photos the remote doesn't have.
-/// **Phase 2:** Sync secure gallery metadata (full-state JSON) — must run before
-///             blobs/metadata so the backup has gallery exclusion data before any
-///             encrypted_blob_id or encrypted blobs arrive (prevents timing flash).
+/// **Phase 2:** Sync secure gallery metadata (full-state JSON) — runs FIRST of
+///             the transfers, so the backup has gallery exclusion data before any
+///             photo row, encrypted_blob_id or encrypted blob arrives (F14).
+/// **Phase 1:** Delta-transfer photos the remote doesn't have (secured `moved`
+///             photos included).
 /// **Phase 3:** Delta-transfer client-encrypted blobs.
 /// **Phase 4:** Sync metadata tables — edit_copies, photo_metadata, shared albums (full-state JSON).
 /// **Phase 5:** Delta-transfer trash items.
@@ -134,12 +135,26 @@ pub async fn run_sync(
     }
 
     // ── Delta: fetch IDs the remote already has ──────────────────────────
-    let remote_photo_ids: HashSet<String> =
-        fetch_remote_ids(ctx.client, &ctx.base_url, "/backup/list", ctx.api_key).await;
+    // `?scope=delta`: every id the remote holds, secure ones included (F15).
+    // A remote older than that ignores the param and hides its secure ids, so
+    // they are re-sent each run — wasteful, never lossy.
+    let delta = super::serve::DELTA_SCOPE;
+    let remote_photo_ids: HashSet<String> = fetch_remote_ids(
+        ctx.client,
+        &ctx.base_url,
+        &format!("/backup/list?scope={delta}"),
+        ctx.api_key,
+    )
+    .await;
     let remote_trash_ids: HashSet<String> =
         fetch_remote_ids(ctx.client, &ctx.base_url, "/backup/list-trash", ctx.api_key).await;
-    let remote_blob_ids: HashSet<String> =
-        fetch_remote_ids(ctx.client, &ctx.base_url, "/backup/list-blobs", ctx.api_key).await;
+    let remote_blob_ids: HashSet<String> = fetch_remote_ids(
+        ctx.client,
+        &ctx.base_url,
+        &format!("/backup/list-blobs?scope={delta}"),
+        ctx.api_key,
+    )
+    .await;
 
     // ── Phase 0a: purge photos deleted on the primary ────────────────────
     // Skipped during recovery: the backup is pushing *to* the primary, so
@@ -169,20 +184,17 @@ pub async fn run_sync(
         .await;
     }
 
-    // ── Phase 1 & 2: transfer photos and trash ───────────────────────────
+    // ── Phases 2, 1, 3, 4, 5: memberships first, then the data ───────────
     let mut counters = SyncCounters::new();
 
-    sync_photos(&ctx, &remote_photo_ids, &mut counters).await;
-
     // ── Phase 2: sync secure gallery metadata ────────────────────────────
-    // Must run BEFORE blobs and metadata so the backup has gallery
-    // exclusion data (encrypted_gallery_items rows) before encrypted blobs
-    // or encrypted_blob_id updates arrive.  This prevents a timing window
-    // where a pre-synced photo briefly appears in the backup's regular
-    // gallery between receiving its encrypted_blob_id (via photo_states)
-    // and receiving the gallery metadata that filters it out.
-    // Placeholder blobs are created server-side for FK constraints.
+    // Runs BEFORE photos, blobs and metadata, so the backup holds a secured
+    // photo's membership before the photo's row, blobs or encrypted_blob_id
+    // update arrive: a moved photo is hidden from the backup's library the
+    // moment it lands (F14), with no window where it shows.
     sync_secure_galleries_to_backup(ctx.pool, ctx.client, &ctx.base_url, ctx.api_key).await;
+
+    sync_photos(&ctx, &remote_photo_ids, &mut counters).await;
 
     // ── Phase 3: sync client-encrypted blobs ─────────────────────────────
     // E2EE data uploaded by clients — irreplaceable, only the client has
@@ -378,18 +390,22 @@ async fn sync_photos(
     let audio_enabled = crate::photos::utils::audio_backup_enabled(ctx.pool).await;
 
     // Sync registered media — minus audio if the backup toggle is off.
-    // Exclude secure-gallery clones: the `encrypted_gallery_items` table
-    // tracks cloned blob_ids and the original_blob_ids they shadow.  The
-    // primary's gallery-listing endpoints already filter these out; the
-    // sync engine must do the same so the backup never receives clone rows
-    // that would appear as duplicates.
+    // Exclude only legacy CLONE memberships (a clone row and the original it
+    // shadowed) — the clone era's behaviour, unchanged. A MOVED photo (S2,
+    // migration 044; every secure item since) IS the secure item: its row is
+    // the only one there is, so it travels like any photo and the backup hides
+    // it through its own membership rows, which phase 2 sends first (F14).
     let photos: Vec<PhotoToSync> = {
         let base_query =
             "SELECT id, user_id, filename, file_path, mime_type, media_type, size_bytes, taken_at, latitude, longitude, \
              width, height, duration_secs, camera_model, is_favorite, photo_hash, \
              crop_metadata, created_at, encrypted_blob_id, encrypted_thumb_blob_id FROM photos \
-             WHERE id NOT IN (SELECT blob_id FROM encrypted_gallery_items) \
-               AND id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items WHERE original_blob_id IS NOT NULL)";
+             WHERE (id NOT IN (SELECT blob_id FROM encrypted_gallery_items WHERE storage_mode = 'clone') \
+                AND id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items \
+                               WHERE original_blob_id IS NOT NULL AND storage_mode = 'clone') \
+                OR id IN (SELECT blob_id FROM encrypted_gallery_items WHERE storage_mode = 'moved') \
+                OR id IN (SELECT original_blob_id FROM encrypted_gallery_items \
+                          WHERE original_blob_id IS NOT NULL AND storage_mode = 'moved'))";
         let query_string: String = if audio_enabled {
             base_query.to_string()
         } else {

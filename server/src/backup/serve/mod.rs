@@ -32,7 +32,7 @@ pub use galleries::backup_sync_secure_galleries;
 pub use metadata::backup_sync_metadata;
 pub use read::{
     backup_download_photo, backup_download_thumb, backup_list_blobs, backup_list_photos,
-    backup_list_trash,
+    backup_list_trash, DELTA_SCOPE,
 };
 pub use rows::{backup_receive_photo_rows, backup_receive_trash_rows};
 

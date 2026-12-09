@@ -67,10 +67,59 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
 
 **Parked — dormant (checked 12-08: no backup server has ever been paired, 0 rows in `backup_servers` /
 `backup_sync_log`). Fix F14 + F15 BEFORE the first backup pairing; F5 only on evidence.**
-- [ ] **F14** Backups don't replicate moved originals' `photos` rows (parity with the clone era:
+- [x] **F14** Backups don't replicate moved originals' `photos` rows (parity with the clone era:
       membership + encrypted blob/thumb only) ⇒ a restore from a backup would lack secure items' rows.
-- [ ] **F15** `backup_list_blobs` hides secure blobs from the primary's delta ⇒ re-sent every sync
+- [x] **F15** `backup_list_blobs` hides secure blobs from the primary's delta ⇒ re-sent every sync
       (pre-existing for clones).
+      **Measured (session 41, code read — to be proven RED in E2E):** worse than listed.
+      (1) F14: `sync_photos` excludes every id in `original_blob_id`, which since S2 is EVERY secured photo
+      (all 11,421 box memberships are `moved`) ⇒ a backup never gets their rows; after a restore, "remove from
+      secure album" has no photo to return. (2) **Backup-side file loss:** the backup's secure-gallery receive
+      "retroactive purge" treats a moved original as a stale clone: it queues the photo's file paths, tries
+      `DELETE FROM photos` (the 044 trigger aborts it, error swallowed by `if let Ok`), commits, then UNLINKS the
+      files ⇒ a photo backed up before it was secured keeps its row but loses its bytes on the backup.
+      (3) F15 + its twin: `/backup/list` (photos) and `/backup/list-blobs` serve BOTH the browse UI (must hide
+      secure) and the primary's delta (must not) ⇒ every secure item would be re-sent every sync (box: ~37 GB).
+      (4) `added_by_user_id` (migr 054) is not replicated ⇒ after a restore only album owners can remove.
+      **Plan — F14/F15 (server only, no migration, deploy alone):**
+      - `/backup/list` + `/backup/list-blobs` take `?scope=delta` ⇒ every id the server holds (no secure
+        filter). Default (browse, pair photo count) unchanged. Old backups ignore the param ⇒ today's behaviour
+        (re-send, never loss). `sync_engine` asks with `?scope=delta`.
+      - `sync_photos` / `sync_blobs` exclude only `storage_mode = 'clone'` memberships' ids; moved originals
+        travel like any photo (file or row-only) and the receiver hides them through its own membership rows.
+      - Run the secure-gallery metadata phase BEFORE photos, so a moved photo is hidden on the backup the
+        moment its row lands (no window where the backup's library shows it).
+      - Backup gallery receive: the retroactive purge targets only `clone` memberships' ids; a file path is
+        queued for unlink only when its row's DELETE actually removed it; DELETE errors are logged, not swallowed.
+      - Shared albums: `added_by_user_id` travels both ways; absent (old sender) ⇒ the photo's owner (054's
+        backfill rule).
+      - Tests (each watched RED first): E2E `test_121_backup_secure_moved.py` — secured-before-first-sync photo
+        reaches the backup (row + bytes) and stays hidden from backup browse; pre-synced-then-secured photo keeps
+        its bytes on the backup; restore to a fresh primary ⇒ removing it from the secure album returns the photo
+        with identical bytes; phone row-only shape the same; an unchanged second sync transfers 0 items;
+        member-added shared photo keeps `can_remove` after restore. Unit: purge target selection.
+      **Not doing:** F5; changing secure encryption; Android/web (no client change); pairing a backup to CT132.
+      **Rollback:** previous image; no schema change. A backup that received moved rows under the new code keeps
+      them hidden through membership under the old code (old purge would then hit the trigger again = today).
+      **F14/F15 done (session 41):** `test_121` 5/5, all RED on HEAD; the F14 RED re-watched with ONLY the sync_photos
+      exclusion reverted (exactly its 2 tests fail). Unit 856/0 (+3 purge guards, each RED with its guard cut), clippy
+      `-D warnings` 0, fmt clean. E2E backup + secure set (16 files): 266 passed, 4 failed = known baseline
+      `test_106_secure_move` ×4 (those tests remove only the ALBUM row; since L1 the photo stays in the Secure
+      Gallery — a test bug, not fixed here). test_72 can't run on Windows (`os.getuid`). test_67 ×29 failed ONCE in
+      the first batch, then green in 3 runs incl. the identical sequence — unexplained, watch. Found + fixed:
+      test_10 `decryptable_after_recovery` flaked (HEAD 1/3, F14 2/3) on a stale S2 assertion (add-time id) → now
+      asserts "not the plaintext photo id", 4/4 green. **Rig live (Docker, F14 image):** paired primary→backup, alice
+      secures one photo before the first sync and one after: both byte-identical on the backup (200, 128,193 B /
+      166,757 B), hidden from backup browse, listed in the delta; unchanged 3rd sync sent 0. (The rig backup never ran
+      its setup wizard ⇒ its user APIs 403; library hiding is proven by E2E instead.)
+      **Deploy (session 41):** box `7b887c5` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets
+      -SkipAndroid -Yes` (server rebuilt from git; NO migration; served APK `843c8a25…` stays). Before: `backup-db.sh`
+      NAME=s41-f14 ROLLBACK_TAG=rollback-7b887c5. Blast radius: backup sync/receive code only — CT132 has 0 backup
+      servers paired (owner: don't pair), so nothing runs it; `/api/backup/list*` are API-key routes nobody calls.
+      **Undo:** `docker tag simple-photos-server:rollback-7b887c5 simple-photos-server:latest` · `git reset --hard
+      7b887c5` · `tar -C web -xzf <B>/web-dist.tgz` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
+      restarts 0, migr 54, `backup_servers` 0, `/api/backup/list?scope=delta` 401 without a key, served APK unchanged,
+      census.
 - [ ] **F5** Album manifests that reference a device row's *own* (orphan) blob id lose that member
       when the P3 twin-collapse moves the row onto the canonical blob. Rare (blob dedup missed — e.g.
       videos with no `content_hash`); remap ids in local manifests if it shows up. No loss seen.

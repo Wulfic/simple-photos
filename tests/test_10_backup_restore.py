@@ -678,9 +678,13 @@ class TestRecoverySecureGallery:
         item = items["items"][0]
         blob_id = item["blob_id"]
 
-        # The blob_id should NOT be the plaintext clone
-        assert blob_id != ctx["clone_id"], (
-            f"list_gallery_items returned the plaintext clone {ctx['clone_id']} "
+        # The listing must not fall back to the plaintext photo id (gi.blob_id).
+        # S2 (TODO §4d): no clone exists any more. The add response's id is
+        # whatever was published AT ADD TIME — the encrypted id when the
+        # upload's encryption migration had already run — so comparing with it
+        # failed ~1 run in 3 on correct code (measured 12-09, HEAD and F14 alike).
+        assert blob_id != ctx["original_photo_id"], (
+            f"list_gallery_items returned the plaintext photo {blob_id} "
             f"instead of the encrypted_blob_id on recovered server"
         )
 

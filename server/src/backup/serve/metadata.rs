@@ -239,6 +239,9 @@ pub async fn backup_sync_metadata(
         let photo_ref = row["photo_ref"].as_str().unwrap_or_default();
         let ref_type = row["ref_type"].as_str().unwrap_or("photo");
         let added_at = row["added_at"].as_str().unwrap_or_default();
+        // A sender older than F14 omits it: fall back to the photo's owner,
+        // migration 054's backfill rule.
+        let added_by = row["added_by_user_id"].as_str();
 
         if id.is_empty() {
             continue;
@@ -246,17 +249,23 @@ pub async fn backup_sync_metadata(
         sp_ids.insert(id.to_string());
 
         sqlx::query(
-            "INSERT INTO shared_album_photos (id, album_id, photo_ref, ref_type, added_at) \
-             VALUES (?, ?, ?, ?, ?) \
+            "INSERT INTO shared_album_photos \
+               (id, album_id, photo_ref, ref_type, added_at, added_by_user_id) \
+             VALUES (?, ?, ?, ?, ?, \
+               COALESCE(?, (SELECT user_id FROM photos WHERE id = ?))) \
              ON CONFLICT(id) DO UPDATE SET \
                photo_ref = excluded.photo_ref, \
-               ref_type = excluded.ref_type",
+               ref_type = excluded.ref_type, \
+               added_by_user_id = COALESCE(excluded.added_by_user_id, \
+                                           shared_album_photos.added_by_user_id)",
         )
         .bind(id)
         .bind(album_id)
         .bind(photo_ref)
         .bind(ref_type)
         .bind(added_at)
+        .bind(added_by)
+        .bind(photo_ref)
         .execute(&mut *tx)
         .await?;
     }
