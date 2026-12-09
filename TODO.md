@@ -228,7 +228,26 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       blob serving never checks `shared_album_members`; Android's shared album detail lists photo ids as TEXT (no grid,
       no viewer); web shows only plain-photo thumbs. Needs: server member access (security review), Android grid +
       viewer, then the Q4 ⋮ + Slideshow. Box today: 1 user, 0 shared albums — low priority until a second user exists.
+- [ ] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
+      secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
+      secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.
 - [ ] **Q5 Multi-window: grey out "New window" at the limit** instead of saying "limit reached". [#21 todo2]
+      **Measured (session 30):** Android only — the profile menu (`AppHeader.UserMenu`) is already `enabled = false` at
+      the cap but relabels itself "New Window (limit reached)"; the viewers' "Open in new window" items already just grey
+      out. Not a counter bug: MainActivity has two entry points only (launcher, New Window — no PendingIntents), and
+      from fullscreen the 2nd window lands in Recents, so "1 visible window + limit reached" is the cap working.
+      **Plan:** label is always "New Window"; `enabled` alone greys text + icon (M3 disabled colours). `UserMenu`
+      becomes `internal`; Robolectric Compose test: at the cap the item exists, is not enabled, no "limit reached" text;
+      below it, enabled. Watch RED on the old label. Not doing: changing the cap, explaining the cap in the menu.
+      Rollback: revert the commit. Ships in the next APK.
+      **Done `f2f7623`** — NewWindowMenuComposeTest 2 tests, watched RED at the cap ("could not find any node …
+      'New Window' && OnClick"); full JVM suite 710/0 failed, lint 0 errors.
+      **Deploy (session 30):** box `a2471c7` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets`
+      (APK built locally + staged; no server change, no migration). Before: `backup-db.sh` NAME=s30-q5
+      ROLLBACK_TAG=rollback-a2471c7. **Undo:** `docker tag simple-photos-server:rollback-a2471c7
+      simple-photos-server:latest` · `git reset --hard a2471c7` · `tar -C web -xzf <B>/web-dist.tgz` ·
+      `cp <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
+      restarts 0, served APK sha = local build, census.
 - [ ] **Q6 Panoramic photos still misdetected** (both directions? measure). [item07 pano false positives 07-01]
 - [ ] **Q7 Viewer zoom-out drifts off screen forever.** Zooming out should stay snapped to the photo (min scale
       = fit, re-centre on release) (both?).
