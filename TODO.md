@@ -68,7 +68,32 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
       exactly the "Move out of Secure" assertion failed, the 6 L1 assertions passed on the real server. Release rebuilt
       explicitly (the conftest 5-min reuse trap), secure E2E set test_106/94/111/121/06: 78 passed. Unit 856/0, clippy
       `-D warnings` 0, fmt clean. The new 409 text is NOT on the box until the next deploy (no deploy for a string).
-- [ ] **R3 N3g quarantine purge** (owner: yes) — five gates per run on CT132; plan written when R3 starts.
+- [x] **R3 N3g quarantine purge** (owner: yes) — five gates per run on CT132.
+      **Gate 1+3 census (session 42, read-only, box `2864905`):** 15 `gif_thumb_regen` runs = 1,015 rows =
+      4,676,131,099 B; on-disk bytes identical, 0 files missing, 0 paths outside `.quarantine/<run>/`; run-id sets of
+      `gif_thumb_regens` and `quarantined_blobs` identical; 0 undone. **0 references** to any quarantined id in
+      blobs / photos (id, blob, thumb) / encrypted_gallery_items (blob, enc blob, thumb) / trash_items (both thumbs) /
+      trash_blob_snapshots / trash_photo_snapshots JSON. Replacements: 1,015/1,015 new thumbs live, in use, on disk;
+      1,015 photos exist. (Vault 8.9 TB free — this is tidy-up, not a space emergency. 12 empty run dirs of older
+      F1/S5 runs left alone.)
+      **Gate 2:** the files are the OLD replaced GIF thumbnails = derived data; originals + verified replacements stay.
+      `purge` unlinks only inside `.quarantine/<run>/`, skips any id live again, needs `confirm_count` = rows.
+      Keyed DB backup `s42-n3g` first (holds the `quarantined_blobs` rows). No off-box copy of the 4.7 GB: CT132 root
+      is 84 % full and the copy would protect nothing a user can see.
+      **Gate 4:** one run per call: re-dry-run inside the call, refuse unless rows/bytes = this census, apply with
+      `confirm_count`, then verify run rows 0 + dir empty. Canary = smallest run `ea2ed62b…` (32 rows / 19 MB), then
+      a health + reference re-check, then the other 14 one call each. Admin token: HS256 10 min, shell variable only.
+      **Gate 5 — undo:** before a run is purged, `POST /api/admin/maintenance/gif-thumbnails/undo {"run_id":…,
+      "apply":true}`. AFTER a purge the old thumbnail bytes are gone for good (owner accepted); the photos are
+      unaffected (they use the replacements); the DB rows come back only from the `s42-n3g` backup.
+      Blast radius: `.quarantine/<15 run dirs>/` files + their `quarantined_blobs` rows; nothing a client reads.
+      **R3 DONE 2026-12-09 23:1xZ** (backup `/root/sp-deploy-backups/s42-n3g-20261209-231041`, quick_check ok, counts
+      = live). Canary `ea2ed62b…` 32/32, then re-census (14 runs intact, 0 refs, health 200, 0 ERROR) ⇒ the other 14,
+      one call each, smallest first: every dry run = census, every apply purged = rows, skipped_live 0, failed 0, rows
+      + files left 0. Total **1,015 files / 4,676,131,099 B purged**. Final census: 0 GIF quarantine rows/bytes,
+      `gif_thumb_regens` 1,015 kept as history, 1,015 replacements live + in use + on disk, all photos exist. Log census
+      0 ERROR, 30 WARN = the purge's own start/complete pair × 15. Container not restarted. The GIF undo endpoint now
+      answers "purged" for these runs — by design.
 
 **Waiting on an event**
 - [ ] **N2 Server stops answering until restarted** (browser spins then times out; process alive).
@@ -79,7 +104,7 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
   not repeated.
 
 **Owner's call — ANSWERED session 42 (2026-12-09): "Yes, purge"** ⇒ R3 below.
-- [ ] **N3g purge:** 15 GIF-thumb regen runs (1,015 blobs / 4.46 GB) sit in `.quarantine/`. After the owner
+- [x] **N3g purge — DONE 12-09 (R3 below):** 15 GIF-thumb regen runs (1,015 blobs / 4.46 GB) sit in `.quarantine/`. After the owner
       looks at secure GIF tiles on both clients: purge one run at a time, endpoint dry run first,
       `confirm_count` = rows. Undo per run until then. Run ids: `SELECT DISTINCT run_id FROM gif_thumb_regens`.
 
