@@ -470,9 +470,37 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       `4c4c042141f4`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
       404 JSON, served APK sha `0929cc6a…` = local build, census 0 ERROR / 0 WARN.
 - [ ] **Q10 Android: screen off ⇒ playing video must pause** (it keeps playing). [O5 autoplay]
+      **Owner (session 36):** pause on ANY leave (screen off, lock, Home, app switch; split-screen with the app still
+      visible keeps playing); on return the video STAYS paused (muted Live-photo loops resume by themselves).
+      **Measured (session 36, code read):** four ExoPlayers, none observes the lifecycle — the main viewer's shared
+      player (`PhotoViewerScreen`), each Secure Gallery video page's own (`SecureVideoPage`, O5 `PlayWhileActive` only
+      reacts to page changes), and the two muted motion-photo loops (`MotionPhotoOverlay`, `SecureMotionOverlay`).
+      Screen off stops the activity but keeps the composition, so playback simply continues.
+      **Plan (Android only):** one composable `PauseWhenHidden(player, resumeOnReturn)` in `viewer/` on Compose UI's
+      `LocalLifecycleOwner` + `LifecycleEventObserver` (lifecycle-compose crashes on this BOM, N12). Pure rule
+      `pausesOn(event, screenInteractive)`: `ON_STOP` always; `ON_PAUSE` only when the screen is no longer interactive
+      (screen-off pauses even on a device that delays `ON_STOP`; split-screen focus loss is `ON_PAUSE` with the screen
+      on ⇒ keeps playing). It pauses only a player that was playing and remembers that; `ON_START` resumes only with
+      `resumeOnReturn` (the two motion loops) — so a user's own pause is never undone. Logged (tag `PauseWhenHidden`).
+      Wired into all four players.
+      Tests (watch RED): pure rule table; Robolectric with a real ExoPlayer + a hand-driven LifecycleOwner — stop ⇒
+      paused and stays paused on start; pause with screen on ⇒ plays; pause with screen off (ShadowPowerManager) ⇒
+      paused; motion loop resumes on start, a user-paused one doesn't; wiring test — all four sites call it.
+      **Not doing:** Q11 (next item), background audio/media session, the slideshow (skips videos).
+      **Rollback:** revert the commit; ships in the next APK, client-only.
+      **Done `b6f4b38`** — PauseWhenHiddenTest 7 tests, watched RED on a no-op stub (5 of 7: stop, screen-off pause,
+      loop resume, rule table, wiring "expected 4 but was 0"); the 2 "must not act" cases (split screen, user pause)
+      guard against an over-eager fix. JVM 753/0, lint 0 errors.
+      **Deploy (session 36):** box `b535269` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets -Yes`
+      (APK built locally and staged; web rebuilt, unchanged; server code unchanged, no migration). Before:
+      `backup-db.sh` NAME=s36-q10 ROLLBACK_TAG=rollback-b535269. Blast radius: Android video playback when the app is
+      hidden; no server data. **Undo:** `docker tag simple-photos-server:rollback-b535269 simple-photos-server:latest` ·
+      `git reset --hard b535269` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker
+      compose up -d --force-recreate`. Verify: HEAD, `/health`, restarts 0, served APK sha = local build, census.
 - [ ] **Q11 Android: unlocking the phone while in the Secure Gallery doesn't re-verify.** Expected: on screen
       off/lock, leave the secure section for the regular gallery; on return show the unlock option to re-open
       it. [O7 secure token renewal, web secure token, biometric item17]
+      **Owner (session 36):** lock on ANY screen-off, immediately (not tied to the phone's own lock delay / Smart Lock).
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
 **Q items (APK `0929cc6a…` from the Q9 deploy, box `b535269` — supersedes the Q1–Q8 / O3 APKs):**
