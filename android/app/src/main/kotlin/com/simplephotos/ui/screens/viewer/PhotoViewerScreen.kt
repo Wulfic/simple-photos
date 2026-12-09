@@ -217,6 +217,8 @@ fun PhotoViewerScreen(
             sharedPlayer.release()
         }
     }
+    // Q10: screen off / Home pauses the video; it stays paused on return.
+    PauseWhenHidden(sharedPlayer)
     // Track the URI currently loaded into the shared player so we only
     // call setMediaItem when it actually changes.
     var activeVideoUri by remember { mutableStateOf<Uri?>(null) }

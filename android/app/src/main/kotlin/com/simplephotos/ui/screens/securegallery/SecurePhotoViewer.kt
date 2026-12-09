@@ -58,6 +58,7 @@ import com.simplephotos.ui.screens.viewer.SlideshowDriver
 import com.simplephotos.ui.screens.viewer.rememberSlideshowState
 import com.simplephotos.ui.screens.viewer.MediaBlobDataSource
 import com.simplephotos.ui.screens.viewer.PanoramaOverlay
+import com.simplephotos.ui.screens.viewer.PauseWhenHidden
 import com.simplephotos.ui.screens.viewer.PlayWhileActive
 import com.simplephotos.ui.screens.viewer.EnforceVideoTrim
 import com.simplephotos.ui.screens.viewer.VideoControlsOverlay
@@ -920,6 +921,8 @@ private fun SecureVideoPage(
     // Load and play when the page is on screen (see the class note); pause when
     // it is swiped away (O5).
     PlayWhileActive(player, isActivePage, canPlay = !failed)
+    // Q10: screen off / Home pauses it; it stays paused on return.
+    PauseWhenHidden(player)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -1147,6 +1150,8 @@ private fun SecureMotionOverlay(
         }
     }
     DisposableEffect(player) { onDispose { player?.release() } }
+    // Q10: the muted loop stops while hidden and picks up again on return.
+    PauseWhenHidden(player, resumeOnReturn = true)
     LaunchedEffect(playing, player) { player?.playWhenReady = playing }
 
     Box(modifier = Modifier.fillMaxSize()) {
