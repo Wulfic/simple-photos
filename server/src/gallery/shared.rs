@@ -28,6 +28,49 @@ use crate::sharing::models::*;
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
+/// Grid order of a shared album (owner, session 39: date taken, newest first).
+/// The album list's cover is the first photo in this order, so both use it.
+/// Aliases `photos p`, `shared_album_photos sap`; `sap.id` makes ties stable.
+const SHARED_PHOTO_ORDER: &str =
+    "COALESCE(p.taken_at, p.created_at) DESC, sap.added_at DESC, sap.id";
+
+/// Whether a caller may put a photo into a shared album.
+#[derive(Debug, PartialEq, Eq)]
+enum Shareable {
+    Yes,
+    /// Missing OR someone else's — one answer, so adding is not an existence
+    /// oracle for other users' photo ids.
+    NotOwned,
+    /// In a Secure Gallery: it must never leave it. (Read access re-checks
+    /// eligibility on every request, so a photo secured AFTER sharing is
+    /// withdrawn too.)
+    Secure,
+}
+
+/// The single add-time rule for both `add_photo` and `add_photos_batch`:
+/// the caller owns the photo AND it is in the gallery feed. Without the owner
+/// check any member could inject arbitrary photo ids into the album.
+async fn shareable(
+    pool: &sqlx::SqlitePool,
+    photo_ref: &str,
+    user_id: &str,
+) -> Result<Shareable, AppError> {
+    let (owns_ref, eligible): (bool, bool) = sqlx::query_as(&format!(
+        "SELECT EXISTS(SELECT 1 FROM photos p WHERE p.id = ?1 AND p.user_id = ?2), \
+                EXISTS(SELECT 1 FROM photos p WHERE p.id = ?1 AND p.user_id = ?2 AND {})",
+        crate::gallery::eligibility::ELIGIBLE_PREDICATE
+    ))
+    .bind(photo_ref)
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(match (owns_ref, eligible) {
+        (false, _) => Shareable::NotOwned,
+        (true, false) => Shareable::Secure,
+        (true, true) => Shareable::Yes,
+    })
+}
+
 /// Check whether the user is the owner or a member of the shared album.
 async fn require_album_access(
     pool: &sqlx::SqlitePool,
@@ -110,6 +153,19 @@ pub async fn list_shared_albums(
         .fetch_one(&state.read_pool)
         .await?;
 
+        // The first photo `list_shared_photos` would list (same predicate + order).
+        let cover_photo_ref: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT sap.photo_ref FROM shared_album_photos sap \
+             JOIN shared_albums sa ON sa.id = sap.album_id \
+             JOIN photos p ON {} \
+             WHERE sap.album_id = ? ORDER BY {} LIMIT 1",
+            crate::sharing::access::visible_in_album(),
+            SHARED_PHOTO_ORDER
+        ))
+        .bind(&id)
+        .fetch_optional(&state.read_pool)
+        .await?;
+
         let member_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM shared_album_members WHERE album_id = ?")
                 .bind(&id)
@@ -123,6 +179,7 @@ pub async fn list_shared_albums(
             is_owner: owner_user_id == auth.user_id,
             photo_count,
             member_count,
+            cover_photo_ref,
             created_at,
         });
     }
@@ -329,7 +386,10 @@ pub async fn add_member(
 
 // ── Remove member ──────────────────────────────────────────────────────────
 
-/// Remove a user from a shared album. Only the owner can remove members.
+/// Remove a user from a shared album: the owner removes anyone, a member
+/// removes only themself (Leave, Q12b). The owner can't leave their own album —
+/// they delete it instead. Either way the departed user's contributions are
+/// hidden, not deleted (`sharing::access` rule 3), and come back on re-adding.
 ///
 /// DELETE /api/sharing/albums/{album_id}/members/{user_id}
 pub async fn remove_member(
@@ -338,24 +398,33 @@ pub async fn remove_member(
     headers: HeaderMap,
     Path((album_id, user_id)): Path<(String, String)>,
 ) -> Result<StatusCode, AppError> {
-    let owner: Option<String> =
-        sqlx::query_scalar("SELECT owner_user_id FROM shared_albums WHERE id = ?")
-            .bind(&album_id)
-            .fetch_optional(&state.read_pool)
-            .await?;
-
-    let owner_id = owner.ok_or(AppError::NotFound)?;
-    if owner_id != auth.user_id {
+    let is_owner = require_album_access(&state.read_pool, &album_id, &auth.user_id).await?;
+    let leaving = user_id == auth.user_id;
+    if is_owner && leaving {
+        tracing::warn!(user_id = %auth.user_id, album_id = %album_id,
+            "shared remove_member refused: the owner can't leave their own album");
+        return Err(AppError::BadRequest(
+            "You own this album — delete it instead of leaving".into(),
+        ));
+    }
+    if !is_owner && !leaving {
+        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, target = %user_id,
+            "shared remove_member refused: a member can only remove themself");
         return Err(AppError::Forbidden(
-            "Only the owner can remove members".into(),
+            "Only the owner can remove other members".into(),
         ));
     }
 
-    sqlx::query("DELETE FROM shared_album_members WHERE album_id = ? AND user_id = ?")
-        .bind(&album_id)
-        .bind(&user_id)
-        .execute(&state.pool)
-        .await?;
+    let removed =
+        sqlx::query("DELETE FROM shared_album_members WHERE album_id = ? AND user_id = ?")
+            .bind(&album_id)
+            .bind(&user_id)
+            .execute(&state.pool)
+            .await?
+            .rows_affected();
+    // Undo = re-add the member: their album rows were never touched.
+    tracing::info!(user_id = %auth.user_id, album_id = %album_id, target = %user_id,
+        left = leaving, removed, "shared album member removed");
 
     audit::log(
         &state,
@@ -365,6 +434,7 @@ pub async fn remove_member(
         Some(serde_json::json!({
             "album_id": album_id,
             "removed_user_id": user_id,
+            "left": leaving,
         })),
     )
     .await;
@@ -396,8 +466,9 @@ pub async fn list_shared_photos(
          JOIN photos p ON {} \
          LEFT JOIN users u ON u.id = sap.added_by_user_id \
          WHERE sap.album_id = ? \
-         ORDER BY COALESCE(p.taken_at, p.created_at) DESC, sap.added_at DESC",
-        crate::sharing::access::visible_in_album()
+         ORDER BY {}",
+        crate::sharing::access::visible_in_album(),
+        SHARED_PHOTO_ORDER
     ))
     .bind(&album_id)
     .fetch_all(&state.read_pool)
@@ -436,34 +507,22 @@ pub async fn add_photo(
         ));
     }
 
-    // Verify the caller actually owns the photo before adding it. Without this,
-    // any member could inject arbitrary photo IDs into the album (the module
-    // contract is "photos they own").
-    let (owns_ref, eligible): (bool, bool) = sqlx::query_as(&format!(
-        "SELECT EXISTS(SELECT 1 FROM photos p WHERE p.id = ?1 AND p.user_id = ?2), \
-                EXISTS(SELECT 1 FROM photos p WHERE p.id = ?1 AND p.user_id = ?2 AND {})",
-        crate::gallery::eligibility::ELIGIBLE_PREDICATE
-    ))
-    .bind(&req.photo_ref)
-    .bind(&auth.user_id)
-    .fetch_one(&state.read_pool)
-    .await?;
-
-    if !owns_ref {
-        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, photo_ref = %req.photo_ref,
-            "shared add_photo refused: caller does not own the photo");
-        return Err(AppError::Forbidden(
-            "You can only add photos you own to a shared album".into(),
-        ));
-    }
-    // A Secure Gallery item must never leave it. (Read access re-checks this
-    // on every request, so a photo secured AFTER sharing is withdrawn too.)
-    if !eligible {
-        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, photo_ref = %req.photo_ref,
-            "shared add_photo refused: photo is in a Secure Gallery");
-        return Err(AppError::BadRequest(
-            "Secure Gallery items can't be shared".into(),
-        ));
+    match shareable(&state.read_pool, &req.photo_ref, &auth.user_id).await? {
+        Shareable::Yes => {}
+        Shareable::NotOwned => {
+            tracing::warn!(user_id = %auth.user_id, album_id = %album_id, photo_ref = %req.photo_ref,
+                "shared add_photo refused: caller does not own the photo");
+            return Err(AppError::Forbidden(
+                "You can only add photos you own to a shared album".into(),
+            ));
+        }
+        Shareable::Secure => {
+            tracing::warn!(user_id = %auth.user_id, album_id = %album_id, photo_ref = %req.photo_ref,
+                "shared add_photo refused: photo is in a Secure Gallery");
+            return Err(AppError::BadRequest(
+                "Secure Gallery items can't be shared".into(),
+            ));
+        }
     }
 
     let photo_id = Uuid::new_v4().to_string();
@@ -499,6 +558,113 @@ pub async fn add_photo(
         StatusCode::CREATED,
         Json(serde_json::json!({ "photo_id": photo_id })),
     ))
+}
+
+// ── Add many photos to a shared album ─────────────────────────────────────
+
+/// Most refs one batch call takes; clients chunk above it.
+pub const MAX_BATCH_REFS: usize = 500;
+
+/// Add a selection of the caller's photos in one call (Q12b): the web picker
+/// sends a whole selection, which was one request + audit row per photo.
+/// Each ref passes the same [`shareable`] rule as `add_photo`; refused refs are
+/// reported, not fatal; a ref already in the album counts as `already`, one
+/// named twice in the request counts once. Only `photo` refs (no `ref_type`).
+///
+/// POST /api/sharing/albums/{id}/photos/batch
+pub async fn add_photos_batch(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    headers: HeaderMap,
+    Path(album_id): Path<String>,
+    Json(req): Json<AddPhotosBatchRequest>,
+) -> Result<Json<AddPhotosBatchResponse>, AppError> {
+    if req.photo_refs.is_empty() || req.photo_refs.len() > MAX_BATCH_REFS {
+        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, count = req.photo_refs.len(),
+            "shared add_photos_batch refused: ref count out of range");
+        return Err(AppError::BadRequest(format!(
+            "photo_refs must hold 1 to {MAX_BATCH_REFS} ids"
+        )));
+    }
+    require_album_access(&state.read_pool, &album_id, &auth.user_id).await?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut accepted = Vec::new();
+    let mut refused = Vec::new();
+    let mut already = 0usize;
+    for photo_ref in &req.photo_refs {
+        if !seen.insert(photo_ref.as_str()) {
+            continue; // the request named it twice; counted once
+        }
+        match shareable(&state.read_pool, photo_ref, &auth.user_id).await? {
+            Shareable::Yes => accepted.push(photo_ref.clone()),
+            Shareable::NotOwned => refused.push(BatchRefusal {
+                photo_ref: photo_ref.clone(),
+                reason: "not_owned",
+            }),
+            Shareable::Secure => refused.push(BatchRefusal {
+                photo_ref: photo_ref.clone(),
+                reason: "secure",
+            }),
+        }
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let mut added_refs = Vec::new();
+    if !accepted.is_empty() {
+        let mut tx = crate::db::begin_write(&state.pool).await?;
+        for photo_ref in &accepted {
+            let inserted = sqlx::query(
+                "INSERT OR IGNORE INTO shared_album_photos \
+                 (id, album_id, photo_ref, ref_type, added_at, added_by_user_id) \
+                 VALUES (?, ?, ?, 'photo', ?, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(&album_id)
+            .bind(photo_ref)
+            .bind(&now)
+            .bind(&auth.user_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if inserted == 1 {
+                added_refs.push(photo_ref.as_str());
+            } else {
+                already += 1;
+            }
+        }
+        tx.commit().await?;
+    }
+
+    if !refused.is_empty() {
+        tracing::warn!(user_id = %auth.user_id, album_id = %album_id, refused = refused.len(),
+            first = %refused[0].photo_ref, reason = refused[0].reason,
+            "shared add_photos_batch: some refs refused");
+    }
+    tracing::info!(user_id = %auth.user_id, album_id = %album_id, requested = req.photo_refs.len(),
+        added = added_refs.len(), already, refused = refused.len(), "shared add_photos_batch");
+
+    if !added_refs.is_empty() {
+        audit::log(
+            &state,
+            AuditEvent::SharedAlbumAddPhoto,
+            Some(&auth.user_id),
+            &headers,
+            Some(serde_json::json!({
+                "album_id": album_id,
+                "photo_refs": added_refs,
+                "ref_type": "photo",
+                "batch": true,
+            })),
+        )
+        .await;
+    }
+
+    Ok(Json(AddPhotosBatchResponse {
+        added: added_refs.len(),
+        already,
+        refused,
+    }))
 }
 
 // ── Remove photo from shared album ────────────────────────────────────────

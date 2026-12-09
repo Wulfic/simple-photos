@@ -273,6 +273,7 @@ def shared(user_client, second_user_client, primary_server, primary_admin):
     primary_admin.admin_create_user(stranger_name, USER_PASSWORD, role="user")
     stranger = APIClient(primary_server.base_url)
     stranger.login(stranger_name, USER_PASSWORD)
+    stranger.username = stranger_name
 
     album = user_client.create_shared_album("Q12 Album")
     photo = user_client.upload_photo(unique_filename())
@@ -387,3 +388,113 @@ class TestSharedAlbumRemoveRule:
     def test_remove_unknown_entry_is_404(self, shared):
         r = shared["owner"].remove_album_photo(shared["album"], "no-such-entry")
         assert r.status_code == 404
+
+
+# ── Q12b: leave, cover, batch add (TODO.md §2b Q12b) ────────────────────────
+
+
+def _batch(client: APIClient, album_id: str, refs: list):
+    return client.post(
+        f"/api/sharing/albums/{album_id}/photos/batch",
+        json_data={"photo_refs": refs},
+    )
+
+
+class TestSharedAlbumLeave:
+    def test_member_leaves_and_their_photos_are_hidden(self, shared):
+        owner, member = shared["owner"], shared["member"]
+        mine = member.upload_photo(unique_filename())
+        member.add_album_photo(shared["album"], mine["photo_id"])
+        assert len(owner.list_album_photos(shared["album"])) == 2
+
+        r = member.remove_album_member(shared["album"], shared["member_id"])
+        assert r.status_code == 204, r.text
+
+        # Gone for the leaver...
+        assert member.get(f"/api/sharing/albums/{shared['album']}/photos").status_code == 403
+        assert shared["album"] not in {a["id"] for a in member.list_shared_albums()}
+        assert member.get_photo_file(shared["photo"]).status_code == 404
+        # ...and the leaver's photo is hidden from the album (rule 3), not deleted.
+        assert [p["photo_ref"] for p in owner.list_album_photos(shared["album"])] == [shared["photo"]]
+        assert owner.get_photo_file(mine["photo_id"]).status_code == 404
+        assert member.get_photo_file(mine["photo_id"]).status_code == 200
+
+    def test_owner_cannot_leave_own_album(self, shared):
+        owner = shared["owner"]
+        r = owner.remove_album_member(shared["album"], _user_id(shared["member"], owner.username))
+        assert r.status_code == 400, r.text
+        assert shared["album"] in {a["id"] for a in owner.list_shared_albums()}
+
+    def test_member_cannot_remove_another_member(self, shared):
+        stranger = shared["stranger"]
+        stranger_id = _user_id(shared["owner"], stranger.username)
+        shared["owner"].add_album_member(shared["album"], stranger_id)
+        r = shared["member"].remove_album_member(shared["album"], stranger_id)
+        assert r.status_code == 403, r.text
+        assert stranger_id in {m["user_id"] for m in shared["owner"].list_album_members(shared["album"])}
+
+    def test_non_member_cannot_leave(self, shared):
+        stranger = shared["stranger"]
+        stranger_id = _user_id(shared["owner"], stranger.username)
+        r = stranger.remove_album_member(shared["album"], stranger_id)
+        assert r.status_code == 403, r.text
+
+
+class TestSharedAlbumCover:
+    def test_cover_is_first_listed_photo(self, shared):
+        owner, member = shared["owner"], shared["member"]
+        mine = member.upload_photo(unique_filename())
+        member.add_album_photo(shared["album"], mine["photo_id"])
+        first = owner.list_album_photos(shared["album"])[0]["photo_ref"]
+        for client in (owner, member):
+            albums = {a["id"]: a for a in client.list_shared_albums()}
+            assert albums[shared["album"]]["cover_photo_ref"] == first
+
+    def test_empty_album_has_no_cover(self, user_client):
+        album = user_client.create_shared_album("Q12b Empty")
+        albums = {a["id"]: a for a in user_client.list_shared_albums()}
+        assert "cover_photo_ref" in albums[album["id"]]
+        assert albums[album["id"]]["cover_photo_ref"] is None
+
+
+class TestSharedAlbumBatchAdd:
+    def test_counts_added_already_and_refused(self, shared):
+        owner, member, album = shared["owner"], shared["member"], shared["album"]
+        a = owner.upload_photo(unique_filename())["photo_id"]
+        b = owner.upload_photo(unique_filename())["photo_id"]
+        secured = owner.upload_photo(unique_filename())["photo_id"]
+        gallery = owner.create_secure_gallery("Q12b Secure")
+        token = owner.unlock_secure_gallery(USER_PASSWORD)["gallery_token"]
+        owner.add_secure_gallery_item(gallery["gallery_id"], secured, token)
+        theirs = member.upload_photo(unique_filename())["photo_id"]
+
+        r = _batch(owner, album, [a, b, a, shared["photo"], secured, theirs, "no-such-photo"])
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["added"] == 2
+        assert body["already"] == 1  # shared["photo"] was in the album
+        refused = {x["photo_ref"]: x["reason"] for x in body["refused"]}
+        # A missing id and someone else's photo answer the same (no oracle).
+        assert refused == {secured: "secure", theirs: "not_owned", "no-such-photo": "not_owned"}
+
+        listed = {p["photo_ref"]: p for p in owner.list_album_photos(album)}
+        assert set(listed) == {shared["photo"], a, b}
+        assert listed[a]["added_by_username"] == owner.username
+
+        # A member batch-adds their own; it lands as theirs.
+        r = _batch(member, album, [theirs])
+        assert r.status_code == 200 and r.json()["added"] == 1
+        listed = {p["photo_ref"]: p for p in member.list_album_photos(album)}
+        assert listed[theirs]["can_remove"] is True
+
+    def test_refuses_empty_and_oversized(self, user_client):
+        album = user_client.create_shared_album("Q12b Limits")
+        assert _batch(user_client, album["id"], []).status_code == 400
+        assert _batch(user_client, album["id"], [f"x{i}" for i in range(501)]).status_code == 400
+        assert user_client.list_album_photos(album["id"]) == []
+
+    def test_stranger_is_forbidden(self, shared):
+        pid = shared["stranger"].upload_photo(unique_filename())["photo_id"]
+        r = _batch(shared["stranger"], shared["album"], [pid])
+        assert r.status_code == 403, r.text
+        assert pid not in {p["photo_ref"] for p in shared["owner"].list_album_photos(shared["album"])}

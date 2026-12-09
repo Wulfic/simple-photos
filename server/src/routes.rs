@@ -791,6 +791,10 @@ fn sharing_routes() -> Router<AppState> {
             post(crate::gallery::shared::add_photo),
         )
         .route(
+            "/sharing/albums/{id}/photos/batch",
+            post(crate::gallery::shared::add_photos_batch),
+        )
+        .route(
             "/sharing/albums/{album_id}/photos/{photo_id}",
             delete(crate::gallery::shared::remove_photo),
         )

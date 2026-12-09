@@ -7,7 +7,10 @@ underpins the client-side slideshow feature:
   - Album photo listing returns all items regardless of blob type
   - Blob-type filtering via /api/blobs?blob_type=…
   - Empty album returns empty photo list
-  - Mixed-media album ordering preserved (added_at ASC)
+  - Shared album order = date taken, newest first (Q12b)
+
+Shared albums hold library photos only since Q12a (`ref_type = 'blob'` is
+refused - test_05 covers that), so the album cases upload via /photos/upload.
 
 The slideshow itself is rendered entirely in the browser; these tests
 confirm the APIs deliver correct data for client-side filtering.
@@ -63,27 +66,20 @@ def test_blob_type_roundtrip(user_client, blob_type, content_fn):
 # ══════════════════════════════════════════════════════════════════════
 
 def test_album_lists_all_media_types(user_client):
-    """A shared album listing returns every item regardless of blob type."""
+    """A shared album lists every item with the media_type the slideshow filters on."""
     album = user_client.create_shared_album("Slideshow Mix")
     album_id = album["id"]
 
-    # Upload one of each type and add to album
-    photo_id = _upload_blob(user_client, "photo", generate_test_jpeg())
-    gif_id = _upload_blob(user_client, "gif", generate_test_gif())
-    video_id = _upload_blob(user_client, "video")
-    audio_id = _upload_blob(user_client, "audio")
+    photo_id = user_client.upload_photo("mix.jpg", generate_test_jpeg())["photo_id"]
+    gif_id = user_client.upload_photo("mix.gif", generate_test_gif(), mime_type="image/gif")["photo_id"]
+    for pid in [photo_id, gif_id]:
+        user_client.add_album_photo(album_id, pid)
 
-    for bid in [photo_id, gif_id, video_id, audio_id]:
-        user_client.add_album_photo(album_id, bid, ref_type="blob")
-
-    photos = user_client.list_album_photos(album_id)
-    refs = [p["photo_ref"] for p in photos]
-
-    assert photo_id in refs
-    assert gif_id in refs
-    assert video_id in refs
-    assert audio_id in refs
-    assert len(photos) == 4
+    by_ref = {p["photo_ref"]: p for p in user_client.list_album_photos(album_id)}
+    assert set(by_ref) == {photo_id, gif_id}
+    # What the slideshow filters on.
+    assert by_ref[photo_id]["media_type"] == "photo"
+    assert by_ref[gif_id]["media_type"] == "gif"
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -141,20 +137,12 @@ def test_empty_album_no_photos(user_client):
 # ══════════════════════════════════════════════════════════════════════
 
 def test_album_only_videos_no_photo_blobs(user_client):
-    """When an album contains only videos, blob-type=photo listing excludes them."""
-    album = user_client.create_shared_album("Video Only")
-    album_id = album["id"]
-
+    """Video blobs never appear in the blob-type=photo listing."""
     v1 = _upload_blob(user_client, "video")
     v2 = _upload_blob(user_client, "video")
-    user_client.add_album_photo(album_id, v1, ref_type="blob")
-    user_client.add_album_photo(album_id, v2, ref_type="blob")
+    assert {v1, v2} <= {b["id"] for b in user_client.list_blobs(blob_type="video")["blobs"]}
 
-    # Album lists both
-    photos = user_client.list_album_photos(album_id)
-    assert len(photos) == 2
-
-    # But blob-type=photo does not include them
+    # blob-type=photo does not include them
     photo_blobs = user_client.list_blobs(blob_type="photo")
     photo_ids = {b["id"] for b in photo_blobs["blobs"]}
     assert v1 not in photo_ids
@@ -166,24 +154,29 @@ def test_album_only_videos_no_photo_blobs(user_client):
 # ══════════════════════════════════════════════════════════════════════
 
 def test_mixed_media_album_order(user_client):
-    """Album photo listing preserves insertion order (added_at ASC)."""
+    """Album listing is in grid order: date taken (else added to library), newest first."""
     album = user_client.create_shared_album("Ordered Mix")
     album_id = album["id"]
 
-    ordered_ids = []
-    for bt in ["photo", "video", "gif", "photo", "audio"]:
-        content = (generate_test_jpeg() if bt == "photo"
-                   else generate_test_gif() if bt == "gif"
-                   else generate_random_bytes(256))
-        bid = _upload_blob(user_client, bt, content)
-        user_client.add_album_photo(album_id, bid, ref_type="blob")
-        ordered_ids.append(bid)
+    ids = []
+    for i, (mime, content) in enumerate([
+        ("image/jpeg", generate_test_jpeg()),
+        ("image/gif", generate_test_gif()),
+        ("image/jpeg", generate_test_jpeg()),
+    ]):
+        ext = "gif" if mime == "image/gif" else "jpg"
+        pid = user_client.upload_photo(f"order-{i}.{ext}", content, mime_type=mime)["photo_id"]
+        user_client.add_album_photo(album_id, pid)
+        ids.append(pid)
 
     photos = user_client.list_album_photos(album_id)
-    refs = [p["photo_ref"] for p in photos]
-    assert refs == ordered_ids, (
-        f"Album order not preserved.\nExpected: {ordered_ids}\nGot: {refs}"
+    assert {p["photo_ref"] for p in photos} == set(ids)
+    expected = sorted(
+        photos,
+        key=lambda p: (p["taken_at"] or p["created_at"], p["added_at"]),
+        reverse=True,
     )
+    assert [p["photo_ref"] for p in photos] == [p["photo_ref"] for p in expected]
 
 
 # ══════════════════════════════════════════════════════════════════════

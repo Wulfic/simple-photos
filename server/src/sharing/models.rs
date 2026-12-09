@@ -11,6 +11,9 @@ pub struct SharedAlbumInfo {
     pub is_owner: bool,
     pub photo_count: i64,
     pub member_count: i64,
+    /// The album's first photo in grid order (`null` when nothing is
+    /// viewable) — `/api/photos/{cover_photo_ref}/thumb`.
+    pub cover_photo_ref: Option<String>,
     pub created_at: String,
 }
 
@@ -72,6 +75,30 @@ pub struct AddPhotoRequest {
     /// "photo" (photos table) or "blob" (blobs table)
     #[serde(default = "default_ref_type")]
     pub ref_type: String,
+}
+
+/// Request body for `POST /api/sharing/albums/:id/photos/batch` (Q12b).
+#[derive(Debug, Deserialize)]
+pub struct AddPhotosBatchRequest {
+    /// The caller's own photo ids (`photos.id`).
+    pub photo_refs: Vec<String>,
+}
+
+/// One ref the batch did not add, and why.
+#[derive(Debug, Serialize)]
+pub struct BatchRefusal {
+    pub photo_ref: String,
+    /// `not_owned` (missing or someone else's — one answer) or `secure`.
+    pub reason: &'static str,
+}
+
+/// Response of the batch add.
+#[derive(Debug, Serialize)]
+pub struct AddPhotosBatchResponse {
+    pub added: usize,
+    /// Already in the album. A ref named twice in the request counts once.
+    pub already: usize,
+    pub refused: Vec<BatchRefusal>,
 }
 
 fn default_ref_type() -> String {
