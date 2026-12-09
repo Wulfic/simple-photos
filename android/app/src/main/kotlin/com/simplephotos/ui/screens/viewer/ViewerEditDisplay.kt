@@ -27,6 +27,25 @@ internal fun editBrightnessFilter(saved: CropInfo?, editMode: Boolean, editBrigh
 }
 
 /**
+ * The source size of what [editDisplay] shows at 1× — the zoom's bounds (Q7):
+ * viewing with a stored crop ⇒ the crop rect (swapped on a quarter turn);
+ * otherwise the whole image, swapped by the shown rotation. Keep in step with
+ * [editDisplay]'s branches. Null ⇒ size unknown (the zoom falls back to the page).
+ */
+internal fun zoomContentSize(
+    saved: CropInfo?,
+    editMode: Boolean,
+    editRotation: Int,
+    baseW: Float,
+    baseH: Float,
+): Pair<Float, Float>? {
+    if (!editMode && saved != null) {
+        return visibleContentSize(baseW, baseH, saved.width, saved.height, saved.rotate)
+    }
+    return visibleContentSize(baseW, baseH, null, null, if (editMode) editRotation else 0)
+}
+
+/**
  * The draw-time transform for an image with `ContentScale.Fit` filling the
  * container:
  *

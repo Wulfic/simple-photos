@@ -67,6 +67,7 @@ import com.simplephotos.ui.screens.viewer.ViewerEditPanel
 import com.simplephotos.ui.screens.viewer.ViewerEditState
 import com.simplephotos.ui.screens.viewer.editBrightnessFilter
 import com.simplephotos.ui.screens.viewer.editDisplay
+import com.simplephotos.ui.screens.viewer.zoomContentSize
 import com.simplephotos.ui.screens.viewer.editStartFrom
 import com.simplephotos.ui.screens.viewer.isEditableMediaType
 import com.simplephotos.ui.screens.viewer.rememberViewerEditState
@@ -770,15 +771,16 @@ private fun SecureMediaPage(
             .viewerZoomGestures(zoom, onTap = onTap),
         contentAlignment = Alignment.Center,
     ) {
-        val display = Modifier.editDisplay(
-            saved,
-            editing,
-            edit?.rotate ?: 0,
-            if (intrinsicW > 0f) intrinsicW else (item.width ?: 0).toFloat(),
-            if (intrinsicH > 0f) intrinsicH else (item.height ?: 0).toFloat(),
-            constraints.maxWidth.toFloat(),
-            constraints.maxHeight.toFloat(),
-        )
+        val baseW = if (intrinsicW > 0f) intrinsicW else (item.width ?: 0).toFloat()
+        val baseH = if (intrinsicH > 0f) intrinsicH else (item.height ?: 0).toFloat()
+        val containerW = constraints.maxWidth.toFloat()
+        val containerH = constraints.maxHeight.toFloat()
+        val display = Modifier.editDisplay(saved, editing, edit?.rotate ?: 0, baseW, baseH, containerW, containerH)
+        // Zoom bounds = what is visible at 1× (Q7).
+        val zoomContent = zoomContentSize(saved, editing, edit?.rotate ?: 0, baseW, baseH)
+        SideEffect {
+            zoom.updateBounds(zoomContent?.first ?: 0f, zoomContent?.second ?: 0f, containerW, containerH)
+        }
         val brightnessFilter = editBrightnessFilter(saved, editing, edit?.brightness ?: 0f)
         when {
             loading -> CircularProgressIndicator(color = Color.White)
@@ -793,7 +795,8 @@ private fun SecureMediaPage(
                         allowHardware = !isPano,
                     ),
                     contentDescription = "Secure photo",
-                    modifier = Modifier.fillMaxSize().then(display).viewerZoomTransform(zoom),
+                    // Zoom OUTSIDE the crop fit: screen-px pan on the shown photo (Q7).
+                    modifier = Modifier.fillMaxSize().viewerZoomTransform(zoom).then(display),
                     contentScale = ContentScale.Fit,
                     colorFilter = brightnessFilter,
                     onState = { state ->

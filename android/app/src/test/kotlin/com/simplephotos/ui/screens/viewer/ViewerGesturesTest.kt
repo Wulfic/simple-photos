@@ -107,6 +107,7 @@ class ViewerGesturesTest {
     @Test
     fun `pinching back below 1x re-centres the image`() {
         val s = ViewerZoomState()
+        s.updateBounds(4000f, 3000f, 400f, 800f) // 3× bound: x ±400, y ±50
         s.pinch(3f, Offset(50f, 40f))
         assertEquals(50f, s.offsetX, 0f)
         s.pinch(0.1f, Offset(10f, 10f))
@@ -114,6 +115,71 @@ class ViewerGesturesTest {
         assertEquals(0f, s.offsetX, 0f)
         assertEquals(0f, s.offsetY, 0f)
         assertFalse(s.isZoomed)
+    }
+
+    // ── Q7: zoom-out never leaves the photo off screen ────────────────────
+
+    @Test
+    fun `Q7 - pan far while zoomed, pinch part way out - the photo stays on screen`() {
+        setZoomPage()
+        val w = compose.onNodeWithTag("page").fetchSemanticsNode().size.width.toFloat()
+        compose.onNodeWithTag("page").performTouchInput { doubleClick() } // 2× about the centre
+        compose.waitForIdle()
+        repeat(4) {
+            compose.onNodeWithTag("page").performTouchInput { swipeLeft() }
+            compose.waitForIdle()
+        }
+        // 2× of a page-sized box: at most half the page of slack on each side.
+        assertEquals("pan stops at the photo's edge", -w / 2f, zoom.offsetX, 1f)
+
+        compose.onNodeWithTag("page").performTouchInput {
+            pinch(
+                start0 = center - Offset(100f, 0f), end0 = center - Offset(70f, 0f),
+                start1 = center + Offset(100f, 0f), end1 = center + Offset(70f, 0f),
+            )
+        }
+        compose.waitForIdle()
+        val bound = (zoom.scale - 1f) * w / 2f
+        assertTrue("zoomed out (scale=${zoom.scale})", zoom.scale in 1.06f..1.9f)
+        assertTrue(
+            "offsetX ${zoom.offsetX} within ±$bound at scale ${zoom.scale}",
+            kotlin.math.abs(zoom.offsetX) <= bound + 0.5f,
+        )
+    }
+
+    @Test
+    fun `Q7 - a landscape photo smaller than the screen cannot be dragged vertically`() {
+        val s = ViewerZoomState()
+        s.updateBounds(4000f, 3000f, 400f, 800f)
+        s.toggleDoubleTap() // 2× ⇒ 800×600 in an 800-tall page
+        s.pan(Offset(500f, 300f))
+        assertEquals(200f, s.offsetX, 0.001f)
+        assertEquals(0f, s.offsetY, 0f)
+    }
+
+    @Test
+    fun `Q7 - a viewer rotation re-clamps an existing zoom`() {
+        val s = ViewerZoomState()
+        s.updateBounds(4000f, 3000f, 400f, 800f)
+        s.pinch(3f, Offset(400f, 0f)) // 3×, at the right edge (+400)
+        assertEquals(400f, s.offsetX, 0.001f)
+        s.updateBounds(4000f, 3000f, 800f, 400f) // box 533×400 ⇒ 3× bound (1600 − 800)/2 = 400: kept
+        assertEquals(400f, s.offsetX, 0.5f)
+        s.updateBounds(4000f, 3000f, 1600f, 400f) // box 533×400 ⇒ 3× bound (1600 − 1600)/2 = 0
+        assertEquals(0f, s.offsetX, 0.001f)
+    }
+
+    @Test
+    fun `Q7 wiring - both viewers feed the bounds and zoom outside the crop fit`() {
+        val regular = com.simplephotos.testutil.mainSource("com/simplephotos/ui/screens/viewer/PhotoViewerComponents.kt")
+        val secure = com.simplephotos.testutil.mainSource("com/simplephotos/ui/screens/securegallery/SecurePhotoViewer.kt")
+        for (src in listOf(regular, secure)) {
+            assertTrue(src.contains("zoomContentSize("))
+            assertTrue(src.contains("zoom.updateBounds("))
+        }
+        assertTrue(Regex("""\.viewerZoomTransform\(zoom\)\s*\.editDisplay\(""").containsMatchIn(regular))
+        assertTrue(secure.contains(".viewerZoomTransform(zoom).then(display)"))
+        assertFalse(secure.contains(".then(display).viewerZoomTransform(zoom)"))
     }
 
     @Test

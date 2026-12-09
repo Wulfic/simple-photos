@@ -30,7 +30,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import kotlin.math.abs
 
-/** Zoom bounds and the double-tap step. */
+/** Zoom bounds and the double-tap step (the minimum, fit, is VIEWER_MIN_ZOOM in ZoomMath.kt). */
 internal const val VIEWER_MAX_ZOOM = 5f
 internal const val VIEWER_DOUBLE_TAP_ZOOM = 2f
 
@@ -47,7 +47,14 @@ internal const val VIEWER_SWIPE_LOCK_PX = 24f
 /** How much more vertical than horizontal a drag must be to count as vertical. */
 internal const val VIEWER_SWIPE_DOMINANCE = 1.5f
 
-/** Zoom + pan of one viewer page. One instance per page. */
+/**
+ * Zoom + pan of one viewer page. One instance per page.
+ *
+ * Bounded (Q7): every step goes through `ZoomMath.kt`, so the photo's visible
+ * box can never be zoomed or panned off screen, and zooming out pulls it back.
+ * The viewer feeds the bounds with [updateBounds]; until it does, the gesture
+ * layer's own size bounds it (box = container — never unbounded).
+ */
 @Stable
 class ViewerZoomState {
     var scale by mutableFloatStateOf(1f)
@@ -57,41 +64,70 @@ class ViewerZoomState {
     var offsetY by mutableFloatStateOf(0f)
         private set
 
+    private var contentW = 0f
+    private var contentH = 0f
+    private var containerW = 0f
+    private var containerH = 0f
+
     val isZoomed: Boolean get() = scale > 1f
 
-    fun reset() {
-        scale = 1f
-        offsetX = 0f
-        offsetY = 0f
-    }
+    private val bounds: ZoomBounds get() = zoomBounds(contentW, contentH, containerW, containerH)
+    private val value: ZoomValue get() = ZoomValue(scale, offsetX, offsetY)
 
-    /** Double-tap: zoomed → back to 1×; at 1× → [VIEWER_DOUBLE_TAP_ZOOM]. */
-    fun toggleDoubleTap() {
-        if (isZoomed) reset() else scale = VIEWER_DOUBLE_TAP_ZOOM
+    private fun set(z: ZoomValue) {
+        scale = z.scale
+        offsetX = z.x
+        offsetY = z.y
     }
 
     /**
-     * One pinch step: multiply by [factor] (clamped to 1×…[VIEWER_MAX_ZOOM]) and
-     * move by the centroid's [pan]. Back at 1× the image re-centres.
+     * The source size of what the page shows at 1× (see [zoomContentSize]) and
+     * the page's size. Re-clamps the current zoom when either changes (rotation,
+     * the full image replacing a preview).
      */
-    fun pinch(factor: Float, pan: Offset) {
-        val newScale = (scale * factor).coerceIn(1f, VIEWER_MAX_ZOOM)
-        if (newScale > 1f) {
-            offsetX += pan.x
-            offsetY += pan.y
-        } else {
-            offsetX = 0f
-            offsetY = 0f
-        }
-        scale = newScale
+    fun updateBounds(contentW: Float, contentH: Float, containerW: Float, containerH: Float) {
+        if (contentW == this.contentW && contentH == this.contentH &&
+            containerW == this.containerW && containerH == this.containerH
+        ) return
+        this.contentW = contentW
+        this.contentH = contentH
+        this.containerW = containerW
+        this.containerH = containerH
+        if (isZoomed) set(clampZoom(value, bounds))
     }
 
-    /** Single-finger pan of a zoomed image. Ignored at 1× (the pager owns that drag). */
+    /** The gesture layer's size, used only until the viewer has called [updateBounds]. */
+    internal fun ensureContainer(width: Float, height: Float) {
+        if (containerW <= 0f || containerH <= 0f) {
+            containerW = width
+            containerH = height
+        }
+    }
+
+    fun reset() = set(ZoomValue.IDENTITY)
+
+    /** Double-tap: zoomed → back to 1×; at 1× → [VIEWER_DOUBLE_TAP_ZOOM] about [focal] (centre-relative). */
+    fun toggleDoubleTap(focal: Offset = Offset.Zero) =
+        set(doubleTapStep(value, focal.x, focal.y, bounds))
+
+    /**
+     * One pinch step: multiply by [factor] about [focal] (the centroid, relative
+     * to the page centre) and follow the centroid's [pan] — bounded. Back at 1×
+     * the image is centred.
+     */
+    fun pinch(factor: Float, pan: Offset, focal: Offset = Offset.Zero) {
+        val b = bounds
+        set(panBy(zoomAbout(value, scale * factor, focal.x, focal.y, b), pan.x, pan.y, b))
+    }
+
+    /** Single-finger pan of a zoomed image, bounded. Ignored at 1× (the pager owns that drag). */
     fun pan(delta: Offset) {
         if (!isZoomed) return
-        offsetX += delta.x
-        offsetY += delta.y
+        set(panBy(value, delta.x, delta.y, bounds))
     }
+
+    /** End of a gesture: a near-1× scale snaps to exactly 1×, centred. */
+    fun settle() = set(snapToFit(value))
 }
 
 /**
@@ -139,11 +175,17 @@ fun Modifier.viewerZoomGestures(
             var panTriggered = false
             var panAccum = Offset.Zero
             val touchSlop = viewConfiguration.touchSlop
+            val centre = Offset(size.width / 2f, size.height / 2f)
+            state.ensureContainer(size.width.toFloat(), size.height.toFloat())
+            var pinched = false
 
             while (true) {
                 val event = awaitPointerEvent()
                 val pressed = event.changes.filter { it.pressed }
-                if (pressed.isEmpty()) break
+                if (pressed.isEmpty()) {
+                    if (pinched) state.settle()
+                    break
+                }
 
                 if (pressed.size >= 2) {
                     val c1 = pressed[0].position
@@ -155,7 +197,8 @@ fun Modifier.viewerZoomGestures(
                         prevCentroid = centroid
                     }
                     val factor = if (initialDist > 0f) dist / initialDist else 1f
-                    state.pinch(factor, centroid - prevCentroid)
+                    state.pinch(factor, centroid - prevCentroid, prevCentroid - centre)
+                    pinched = true
                     initialDist = dist
                     prevCentroid = centroid
                     event.changes.forEach { it.consume() }
@@ -180,7 +223,7 @@ fun Modifier.viewerZoomGestures(
     }.pointerInput(state) {
         detectTapGestures(
             onTap = { currentOnTap() },
-            onDoubleTap = { state.toggleDoubleTap() },
+            onDoubleTap = { at -> state.toggleDoubleTap(at - Offset(size.width / 2f, size.height / 2f)) },
         )
     }
 }

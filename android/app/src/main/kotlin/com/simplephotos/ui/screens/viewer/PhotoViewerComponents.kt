@@ -333,11 +333,18 @@ internal fun PhotoPageContent(
         val baseW = if (intrinsicWidth > 0f) intrinsicWidth else (photo.width ?: 0).toFloat()
         val baseH = if (intrinsicHeight > 0f) intrinsicHeight else (photo.height ?: 0).toFloat()
 
-        // Stored crop / rotation while viewing, live rotation while editing,
-        // then zoom (shared with the secure viewer, V5).
+        // Zoom bounds = what is visible at 1× (Q7).
+        val zoomContent = zoomContentSize(cropInfo, editMode, editRotation, baseW, baseH)
+        SideEffect {
+            zoom.updateBounds(zoomContent?.first ?: 0f, zoomContent?.second ?: 0f, containerW, containerH)
+        }
+
+        // Stored crop / rotation while viewing, live rotation while editing
+        // (shared with the secure viewer, V5); the zoom is the OUTER layer, so it
+        // works in screen px on the already crop-fitted photo (Q7).
         val combinedModifier = Modifier
-            .editDisplay(cropInfo, editMode, editRotation, baseW, baseH, containerW, containerH)
             .viewerZoomTransform(zoom)
+            .editDisplay(cropInfo, editMode, editRotation, baseW, baseH, containerW, containerH)
 
         when {
             // Loading encrypted content
