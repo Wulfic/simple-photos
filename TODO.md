@@ -52,9 +52,22 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
       run pushed to the temp origin; tried `Push-Location web`; default printed `Fresh wipe : True`; `-Wipe` unknown;
       sh default `DO_WIPE=true`, `--wipe` unknown). test_119 6/6, `bash -n` clean, BOM kept. Deploy commands are
       unchanged (`-NoWipe` still accepted); a fresh install now needs `-Wipe` (+ `-Yes` to skip the prompt).
-- [ ] **R2 test_106 secure-move E2E reds ×4** — the tests remove only the album row; since L1 the photo stays in
+- [x] **R2 test_106 secure-move E2E reds ×4** — the tests remove only the album row; since L1 the photo stays in
       the Secure Gallery. Fix the assertions to L1 semantics (remove the `lib-…` membership); never delete a test.
-      Plan written when R2 starts.
+      **Measured (session 42, HEAD `7051324`):** 4 failed / 2 passed, exactly the L1 change: after removing the
+      ALBUM row the photo is still in `lib-<user>` ⇒ plain download 401, absent from `/photos/encrypted-sync`, trash
+      409. Server right, tests stale. Also found: that 409 says "Remove it from the album first." — wrong since L1
+      (it stays secure); the clients' action is "Move out of Secure".
+      **Plan:** test_106 un-secures the L1 way — album removal ⇒ assert STILL secure (401, hidden, trash 409),
+      then remove the library membership ⇒ returns intact. Two albums: removing both album rows still keeps it
+      hidden. New test: moving out of the library while in two albums drops every membership. Server: 409 text ⇒
+      "This photo is in your Secure Gallery. Use \"Move out of Secure\" first." (asserted; rides the next deploy).
+      **Not doing:** test_06 `decryptable_primary` flake (sleep race, separate); any secure behaviour change.
+      **Rollback:** revert the commit.
+      **R2 done (session 42):** test_106 7/7 (was 4 red; +1 new test). RED watched with the server message stashed:
+      exactly the "Move out of Secure" assertion failed, the 6 L1 assertions passed on the real server. Release rebuilt
+      explicitly (the conftest 5-min reuse trap), secure E2E set test_106/94/111/121/06: 78 passed. Unit 856/0, clippy
+      `-D warnings` 0, fmt clean. The new 409 text is NOT on the box until the next deploy (no deploy for a string).
 - [ ] **R3 N3g quarantine purge** (owner: yes) — five gates per run on CT132; plan written when R3 starts.
 
 **Waiting on an event**

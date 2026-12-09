@@ -142,7 +142,7 @@ pub async fn is_secure_item(
 /// while the membership row keeps pointing at them — a blank secure tile that
 /// reads as corruption. Regular surfaces never show a secured photo, so the
 /// only way here is a stale client, a dedup heal, or a raw API call; all of
-/// them must go through "remove from secure album" first. Legacy clone ids are
+/// them must go through "Move out of Secure" (the library removal) first. Legacy clone ids are
 /// refused too: deleting one behind the album's back leaves the same blank tile.
 ///
 /// Backed by the `trg_secure_moved_original_no_delete` trigger (migration 044)
@@ -161,7 +161,9 @@ pub async fn refuse_if_secured(
             "[DIAG:SECURE_GUARD] Refused — id belongs to a secure album"
         );
         return Err(AppError::Conflict(
-            "This photo is in a secure album. Remove it from the album first.".into(),
+            // Since L1 removing it from an album keeps it secure (the library row
+            // stays) — the only way out is the library's "Move out of Secure".
+            "This photo is in your Secure Gallery. Use \"Move out of Secure\" first.".into(),
         ));
     }
     Ok(())
