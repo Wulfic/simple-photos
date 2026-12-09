@@ -120,6 +120,11 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
       7b887c5` · `tar -C web -xzf <B>/web-dist.tgz` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
       restarts 0, migr 54, `backup_servers` 0, `/api/backup/list?scope=delta` 401 without a key, served APK unchanged,
       census.
+      **DEPLOYED 2026-12-09 22:31Z** box `2864905` (backup `s41-f14-20261209-222657`, image `rollback-7b887c5` =
+      `c9ee8c0cc214`). Verified: HEAD clean, restarts 0, `healthy`, `/health` 200, `/api/backup/list?scope=delta` and
+      `/api/backup/list-blobs` 403 without a key (validate_api_key's existing answer — not 401 as planned; unchanged
+      code), `/api/no-such-endpoint` 404, `/api/sharing/albums` 401, migr 54, `backup_servers` 0 (DB copy), served APK
+      `843c8a25…` unchanged, census 0 ERROR / 0 WARN. Nothing for the owner to look at: no backup is paired.
 - [ ] **F5** Album manifests that reference a device row's *own* (orphan) blob id lose that member
       when the P3 twin-collapse moves the row onto the canonical blob. Rare (blob dedup missed — e.g.
       videos with no `content_hash`); remap ids in local manifests if it shows up. No loss seen.
