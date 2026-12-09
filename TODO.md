@@ -543,9 +543,17 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       no server data. **Undo:** `docker tag simple-photos-server:rollback-38ec3d6 simple-photos-server:latest` ·
       `git reset --hard 38ec3d6` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker
       compose up -d --force-recreate`. Verify: HEAD, `/health`, restarts 0, served APK sha = local build, census.
+      **DEPLOYED 2026-12-09 08:38Z** box `f62d710` (backup `s37-q11-20261209-083556`, image `rollback-38ec3d6` =
+      `7f9fc0cbcde0`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404 JSON, served APK sha `e8ef5d53…` = local build = downloaded, census 0 ERROR / 0 WARN.
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `2750c8a2…` from the Q10 deploy, box `38ec3d6` — supersedes the Q1–Q9 / O3 APKs):**
+**Q items (APK `e8ef5d53…` from the Q11 deploy, box `f62d710` — supersedes the Q1–Q10 / O3 APKs):**
+- Q11 phone: unlock the Secure Gallery (also open a photo or an album in it), press the power button, turn the screen
+  back on ⇒ the regular gallery with a dark "Secure Gallery locked · Unlock" bar at the bottom; it goes away by itself
+  after ~8 s (✕ closes it at once). Unlock ⇒ the unlock screen (fingerprint prompt if on); no fingerprint prompt pops
+  up by itself on the gallery. Also: in the Secure Gallery press Home, then let the screen go off ⇒ back in the app
+  it is locked too. Without a screen-off, Home / switching app and coming back stays unlocked (1 h rule).
 - Q10 phone: play a video (also one in the Secure Gallery), press the power button ⇒ sound stops at once; turn the
   screen on ⇒ the video sits paused, tap Play to go on. Same with Home / switching app. In split screen, tapping the
   other app keeps the video playing. A Live photo's moving loop stops while away and moves again on return.
