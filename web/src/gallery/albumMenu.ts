@@ -2,7 +2,9 @@
  * Which entries an opened album's ⋮ menu offers (Q4). One rule for every album
  * screen so the menus cannot drift: Slideshow on every album that has photos
  * (smart and secure too); Rename / Set cover / Delete only on albums the user
- * made. Android mirrors this in `AlbumMenu.kt`.
+ * made. A shared album (Q12b) offers its owner Delete and its members Leave;
+ * a user album no longer offers Share (owner, session 39). Android mirrors
+ * this in `AlbumMenu.kt`.
  */
 
 export type AlbumMenuKind =
@@ -15,9 +17,13 @@ export type AlbumMenuKind =
   /** The Secure Gallery itself (every secured photo). */
   | "secure-library"
   /** A built-in secure smart album (Photos / Videos / GIFs …). */
-  | "secure-smart";
+  | "secure-smart"
+  /** A shared album the user owns. */
+  | "shared-owner"
+  /** A shared album the user is a member of. */
+  | "shared-member";
 
-export type AlbumMenuItem = "slideshow" | "rename" | "setCover" | "share" | "cast" | "delete";
+export type AlbumMenuItem = "slideshow" | "rename" | "setCover" | "cast" | "leave" | "delete";
 
 export interface AlbumMenuState {
   /** Photos + GIFs a slideshow would show (videos / audio are skipped). */
@@ -36,8 +42,9 @@ export function albumMenuItems(kind: AlbumMenuKind, s: AlbumMenuState): AlbumMen
     out.push("rename");
     if (s.items > 0) out.push("setCover");
   }
-  if (kind === "user") out.push("share", "cast");
-  if (kind === "user" || kind === "secure-album") out.push("delete");
+  if (kind === "user") out.push("cast");
+  if (kind === "shared-member") out.push("leave");
+  if (kind === "user" || kind === "secure-album" || kind === "shared-owner") out.push("delete");
   return out;
 }
 

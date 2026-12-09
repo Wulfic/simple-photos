@@ -39,6 +39,12 @@ interface Props {
    * `false` for secure items (Q4): their bytes must not outlive the unlock.
    */
   persist?: boolean;
+  /**
+   * Slides that aren't the user's own library rows (a shared album's photos,
+   * Q12b): the authenticated URL to fetch for an id. When set, the IDB photo
+   * cache is neither read nor written — those ids have no `db.photos` row.
+   */
+  remoteUrl?: (id: string) => string;
 }
 
 const SPEED_OPTIONS = [
@@ -72,7 +78,12 @@ export default function Slideshow({
   onSetTransition,
   onExit,
   persist = true,
+  remoteUrl,
 }: Props) {
+  // A ref, so a caller's inline arrow doesn't reload the slide every render.
+  const remoteUrlRef = useRef(remoteUrl);
+  remoteUrlRef.current = remoteUrl;
+  const isRemote = remoteUrl !== undefined;
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [showControls, setShowControls] = useState(true);
@@ -109,6 +120,20 @@ export default function Slideshow({
     (async () => {
       setLoading(true);
       try {
+        const remote = remoteUrlRef.current;
+        if (remote) {
+          const res = await fetch(remote(currentBlobId));
+          if (cancelled) return;
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const remoteBlob = await res.blob();
+          if (cancelled) return;
+          const url = URL.createObjectURL(remoteBlob);
+          if (prevUrlRef.current) URL.revokeObjectURL(prevUrlRef.current);
+          prevUrlRef.current = url;
+          setMediaUrl(url);
+          return;
+        }
+
         // Check IndexedDB cache first (never for secure items: nothing of
         // theirs is written there, and a stale hit would bypass the unlock).
         const cached = await readFullPhoto(currentBlobId, { secure: !persist });
@@ -196,7 +221,7 @@ export default function Slideshow({
     })();
 
     return () => { cancelled = true; };
-  }, [currentBlobId, persist]);
+  }, [currentBlobId, persist, isRemote]);
 
   // Preload next photo.
   useEffect(() => {
@@ -230,6 +255,11 @@ export default function Slideshow({
     if (state !== "connected") return;
     let cancelled = false;
     (async () => {
+      const remote = remoteUrlRef.current;
+      if (remote) {
+        castMedia(`${window.location.origin}${remote(currentBlobId)}`, "image/jpeg", "photo", transition);
+        return;
+      }
       const cached = await db.photos.get(currentBlobId).catch(() => undefined);
       if (cancelled) return;
       const serverId = cached?.serverPhotoId ?? cached?.storageBlobId ?? currentBlobId;

@@ -32,17 +32,8 @@ import { countRegularAlbum, reconcileAlbumCount } from "../hooks/useAlbumPhotos"
 import { resolveSmartAlbumCounts } from "../gallery/smartAlbumCounts";
 import type { FaceCluster, PetCluster } from "../api/ai";
 
-type SharedAlbumInfo = {
-  id: string;
-  name: string;
-  owner_username: string;
-  is_owner: boolean;
-  photo_count: number;
-  member_count: number;
-  created_at: string;
-};
-
-import type { ShareUser } from "../types/sharing";
+import type { ShareUser, SharedAlbumInfo } from "../types/sharing";
+import { sharedMediaUrl } from "../gallery/sharedViewer";
 import { AlbumGridSkeleton } from "../components/skeletons";
 import SharePickerModal from "../components/SharePickerModal";
 
@@ -959,10 +950,27 @@ export default function Albums() {
             >
               <div
                 onClick={() => navigate(`/shared/${sa.id}`)}
-                className="aspect-square bg-gradient-to-br from-green-50 to-accent-50 dark:from-green-900/20 dark:to-accent-900/20 rounded mb-1.5 flex flex-col items-center justify-center"
+                className="relative aspect-square overflow-hidden bg-gradient-to-br from-green-50 to-accent-50 dark:from-green-900/20 dark:to-accent-900/20 rounded mb-1.5 flex flex-col items-center justify-center"
               >
-                <span className="text-xl font-semibold text-green-600 dark:text-green-400">{sa.photo_count}</span>
-                <span className="text-xs text-fg-muted mt-0.5">{sa.member_count} member{sa.member_count !== 1 ? "s" : ""}</span>
+                {sa.cover_photo_ref ? (
+                  <>
+                    {/* Cover = the album's first photo in grid order (Q12b). */}
+                    <img
+                      src={sharedMediaUrl(sa.cover_photo_ref, "thumb", accessToken)}
+                      alt=""
+                      loading="lazy"
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/60 text-white text-[11px] tabular-nums">
+                      {sa.photo_count} · {sa.member_count} member{sa.member_count !== 1 ? "s" : ""}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-xl font-semibold text-green-600 dark:text-green-400">{sa.photo_count}</span>
+                    <span className="text-xs text-fg-muted mt-0.5">{sa.member_count} member{sa.member_count !== 1 ? "s" : ""}</span>
+                  </>
+                )}
               </div>
               <p className="font-medium text-sm truncate">{sa.name}</p>
               <p className="text-xs text-fg-muted">

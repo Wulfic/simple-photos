@@ -6,13 +6,15 @@ const full = { slides: 3, items: 4, readOnly: false };
 
 describe("albumMenuItems (Q4)", () => {
   it("offers Slideshow on every kind of album that has photos", () => {
-    for (const kind of ["user", "smart", "secure-album", "secure-library", "secure-smart"] as const) {
+    for (const kind of [
+      "user", "smart", "secure-album", "secure-library", "secure-smart", "shared-owner", "shared-member",
+    ] as const) {
       expect(albumMenuItems(kind, full)[0], kind).toBe("slideshow");
     }
   });
 
   it("offers Rename / Set cover / Delete only on albums the user made", () => {
-    expect(albumMenuItems("user", full)).toEqual(["slideshow", "rename", "setCover", "share", "cast", "delete"]);
+    expect(albumMenuItems("user", full)).toEqual(["slideshow", "rename", "setCover", "cast", "delete"]);
     expect(albumMenuItems("secure-album", full)).toEqual(["slideshow", "rename", "setCover", "delete"]);
     expect(albumMenuItems("smart", full)).toEqual(["slideshow"]);
     expect(albumMenuItems("secure-library", full)).toEqual(["slideshow"]);
@@ -21,12 +23,24 @@ describe("albumMenuItems (Q4)", () => {
 
   it("drops Slideshow with no photos and Set cover with no items", () => {
     expect(albumMenuItems("user", { slides: 0, items: 0, readOnly: false })).toEqual([
-      "rename", "share", "cast", "delete",
+      "rename", "cast", "delete",
     ]);
     // Videos only: a cover is possible, a slideshow is not.
     expect(albumMenuItems("secure-album", { slides: 0, items: 2, readOnly: false })).toEqual([
       "rename", "setCover", "delete",
     ]);
+  });
+
+  it("never offers Share on a user album (owner, Q12b: it made an empty shared album)", () => {
+    expect(albumMenuItems("user", full)).not.toContain("share");
+  });
+
+  it("offers Delete to a shared album's owner and Leave to its members (Q12b)", () => {
+    expect(albumMenuItems("shared-owner", full)).toEqual(["slideshow", "delete"]);
+    expect(albumMenuItems("shared-member", full)).toEqual(["slideshow", "leave"]);
+    expect(albumMenuItems("shared-member", { slides: 0, items: 0, readOnly: false })).toEqual(["leave"]);
+    expect(albumMenuItems("shared-owner", { ...full, readOnly: true })).toEqual(["slideshow"]);
+    expect(albumMenuItems("shared-member", { ...full, readOnly: true })).toEqual(["slideshow"]);
   });
 
   it("keeps only viewing entries on a read-only backup server", () => {

@@ -5,23 +5,21 @@
  * Maps to server routes: `/api/sharing/*`.
  */
 import { request } from "./core";
+import type {
+  SharedAlbumInfo,
+  SharedAlbumMember,
+  SharedAlbumPhoto,
+  SharedBatchResult,
+} from "../types/sharing";
+
+/** Server cap on one batch add (`MAX_BATCH_REFS`). */
+export const SHARED_BATCH_MAX = 500;
 
 // ── Shared Albums API ────────────────────────────────────────────────────────
 
 export const sharingApi = {
   /** List shared albums the user owns or is a member of */
-  listAlbums: () =>
-    request<
-      Array<{
-        id: string;
-        name: string;
-        owner_username: string;
-        is_owner: boolean;
-        photo_count: number;
-        member_count: number;
-        created_at: string;
-      }>
-    >("/sharing/albums"),
+  listAlbums: () => request<SharedAlbumInfo[]>("/sharing/albums"),
 
   /** Create a new shared album */
   createAlbum: (name: string) =>
@@ -39,14 +37,7 @@ export const sharingApi = {
 
   /** List members of a shared album */
   listMembers: (albumId: string) =>
-    request<
-      Array<{
-        id: string;
-        user_id: string;
-        username: string;
-        added_at: string;
-      }>
-    >(`/sharing/albums/${albumId}/members`),
+    request<SharedAlbumMember[]>(`/sharing/albums/${albumId}/members`),
 
   /** Add a member to a shared album */
   addMember: (albumId: string, userId: string) =>
@@ -58,36 +49,32 @@ export const sharingApi = {
       }
     ),
 
-  /** Remove a member from a shared album */
+  /**
+   * Remove a member (owner), or leave the album (a member passing their own
+   * user id). A departed member's photos are hidden from the album, not deleted.
+   */
   removeMember: (albumId: string, userId: string) =>
     request<void>(`/sharing/albums/${albumId}/members/${userId}`, {
       method: "DELETE",
     }),
 
-  /** List photos in a shared album */
+  /** List photos in a shared album (grid order, with grid fields) */
   listPhotos: (albumId: string) =>
-    request<
-      Array<{
-        id: string;
-        photo_ref: string;
-        ref_type: string;
-        added_at: string;
-      }>
-    >(`/sharing/albums/${albumId}/photos`),
+    request<SharedAlbumPhoto[]>(`/sharing/albums/${albumId}/photos`),
 
-  /** Add a photo to a shared album */
-  addPhoto: (albumId: string, photoRef: string, refType: "photo" | "blob" = "blob") =>
-    request<{ photo_id: string }>(
-      `/sharing/albums/${albumId}/photos`,
-      {
-        method: "POST",
-        body: JSON.stringify({ photo_ref: photoRef, ref_type: refType }),
-      }
-    ),
+  /**
+   * Add the caller's own library photos (server photo ids) — at most
+   * {@link SHARED_BATCH_MAX} per call; `addPhotosToSharedAlbum` chunks.
+   */
+  addPhotos: (albumId: string, photoRefs: string[]) =>
+    request<SharedBatchResult>(`/sharing/albums/${albumId}/photos/batch`, {
+      method: "POST",
+      body: JSON.stringify({ photo_refs: photoRefs }),
+    }),
 
-  /** Remove a photo from a shared album */
-  removePhoto: (albumId: string, photoId: string) =>
-    request<void>(`/sharing/albums/${albumId}/photos/${photoId}`, {
+  /** Remove a photo from a shared album (album owner, or whoever added it) */
+  removePhoto: (albumId: string, entryId: string) =>
+    request<void>(`/sharing/albums/${albumId}/photos/${entryId}`, {
       method: "DELETE",
     }),
 

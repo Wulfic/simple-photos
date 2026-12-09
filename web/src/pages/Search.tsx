@@ -508,6 +508,7 @@ export default function Search() {
           <AddToAlbumModal
             blobIds={[...selectedIds]}
             onClose={() => setShowAddToAlbum(false)}
+            onSharedAdded={() => { setShowAddToAlbum(false); clearSelection(); }}
             onAdded={(_album, count) => {
               setShowAddToAlbum(false);
               toast.success(`Added ${count} item${count !== 1 ? "s" : ""} to album`);

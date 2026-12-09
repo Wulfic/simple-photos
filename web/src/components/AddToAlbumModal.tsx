@@ -2,6 +2,9 @@
  * AddToAlbumModal — modal that lists the user's local (encrypted) albums and
  * lets them pick one to add the currently-selected blob IDs to. Manifest writes
  * go through the shared `utils/albumManifest.ts`, as everywhere else.
+ *
+ * Shared albums (Q12b) are listed below them: those go to the server by photo
+ * id (`gallery/sharedAdd.ts`), and the modal toasts the outcome itself.
  */
 import { useEffect, useRef, useState } from "react";
 import { db, type CachedAlbum } from "../db";
@@ -10,15 +13,27 @@ import { randomUuid } from "../utils/uuid";
 import { expandBurstSelection } from "../utils/burstExpand";
 import { isAlbumMember } from "../gallery/albumMembership";
 import { Modal } from "./ui";
+import { api } from "../api/client";
+import { SHARED_BATCH_MAX } from "../api/sharing";
+import type { SharedAlbumInfo } from "../types/sharing";
+import {
+  resolveShareRefs,
+  sendInChunks,
+  sharedAddMessage,
+} from "../gallery/sharedAdd";
+import { toast } from "../store/toast";
 
 interface AddToAlbumModalProps {
   blobIds: string[];
   onClose: () => void;
   onAdded: (album: CachedAlbum, addedCount: number) => void;
+  /** After an add to a SHARED album (already toasted here). Default: onClose. */
+  onSharedAdded?: () => void;
 }
 
-export default function AddToAlbumModal({ blobIds, onClose, onAdded }: AddToAlbumModalProps) {
+export default function AddToAlbumModal({ blobIds, onClose, onAdded, onSharedAdded }: AddToAlbumModalProps) {
   const [albums, setAlbums] = useState<CachedAlbum[] | null>(null);
+  const [sharedAlbums, setSharedAlbums] = useState<SharedAlbumInfo[] | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
@@ -35,8 +50,53 @@ export default function AddToAlbumModal({ blobIds, onClose, onAdded }: AddToAlbu
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    api.sharing.listAlbums().then(
+      (list) => {
+        if (!cancelled) setSharedAlbums([...list].sort((a, b) => a.name.localeCompare(b.name)));
+      },
+      (err: unknown) => {
+        // Local albums still work; the shared section just stays empty.
+        console.warn("[AddToAlbumModal] listing shared albums failed", err);
+        if (!cancelled) setSharedAlbums([]);
+      },
+    );
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
     if (creating) newNameInputRef.current?.focus();
   }, [creating]);
+
+  async function pickShared(album: SharedAlbumInfo) {
+    if (busyId) return;
+    setBusyId(album.id);
+    setError("");
+    try {
+      // Whole burst stacks, like a manifest album.
+      const expanded = await expandBurstSelection(blobIds);
+      const rows = await db.photos.bulkGet(expanded);
+      const { refs, unshareable } = resolveShareRefs(expanded, rows);
+      const totals = await sendInChunks(refs, unshareable, SHARED_BATCH_MAX, (chunk) =>
+        api.sharing.addPhotos(album.id, chunk),
+      );
+      const msg = sharedAddMessage(totals, album.name);
+      console.info(`[AddToAlbumModal] shared add to ${album.id}`, { selected: blobIds.length, ...totals });
+      if (msg.tone === "error") {
+        setError(msg.text);
+        return;
+      }
+      if (msg.tone === "success") toast.success(msg.text);
+      else toast.info(msg.text);
+      (onSharedAdded ?? onClose)();
+    } catch (err: unknown) {
+      console.error(`[AddToAlbumModal] shared add to ${album.id} failed`, err);
+      // A SharedAddError's message already says how many landed first.
+      setError(err instanceof Error ? err.message : "Failed to add to shared album");
+    } finally {
+      setBusyId(null);
+    }
+  }
 
   async function pickAlbum(album: CachedAlbum) {
     if (busyId) return;
@@ -158,7 +218,7 @@ export default function AddToAlbumModal({ blobIds, onClose, onAdded }: AddToAlbu
           {albums === null && (
             <p className="text-center text-sm text-fg-muted py-8">Loading albums…</p>
           )}
-          {albums?.length === 0 && (
+          {albums?.length === 0 && (sharedAlbums?.length ?? 0) === 0 && (
             <p className="text-center text-sm text-fg-muted py-8">
               No albums yet. Use “New album” above to create one.
             </p>
@@ -180,6 +240,34 @@ export default function AddToAlbumModal({ blobIds, onClose, onAdded }: AddToAlbu
                 </li>
               ))}
             </ul>
+          )}
+          {sharedAlbums && sharedAlbums.length > 0 && (
+            <>
+              <h3 className="px-4 pt-4 pb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">
+                Shared albums
+              </h3>
+              <ul className="divide-y divide-edge">
+                {sharedAlbums.map((sa) => (
+                  <li key={sa.id}>
+                    <button
+                      onClick={() => pickShared(sa)}
+                      disabled={busyId !== null}
+                      className="w-full text-left px-4 py-3 hover:bg-surface-sunken dark:hover:bg-white/10 transition-colors flex items-center justify-between gap-3 disabled:opacity-50"
+                    >
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium text-fg truncate">{sa.name}</span>
+                        {!sa.is_owner && (
+                          <span className="block text-xs text-fg-muted truncate">by {sa.owner_username}</span>
+                        )}
+                      </span>
+                      <span className="text-xs text-fg-muted shrink-0">
+                        {busyId === sa.id ? "Adding…" : `${sa.photo_count} items`}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </div>
 

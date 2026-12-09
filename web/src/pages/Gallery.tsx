@@ -396,6 +396,7 @@ export default function Gallery() {
           <AddToAlbumModal
             blobIds={Array.from(selectedIds)}
             onClose={() => setShowAddToAlbum(false)}
+            onSharedAdded={() => { setShowAddToAlbum(false); clearSelection(); }}
             onAdded={(_album, _count) => {
               setShowAddToAlbum(false);
               clearSelection();

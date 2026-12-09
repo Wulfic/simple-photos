@@ -45,6 +45,23 @@ describe("album ⋮ menu wiring (Q4)", () => {
     expect(slideshow).toContain("{ secure: !persist, libraryRow: dbCached !== undefined }");
   });
 
+  it("the shared album renders AlbumMenu as owner or member, with Slideshow + Delete / Leave (Q12b)", () => {
+    const src = read("../pages/SharedAlbumDetail.tsx");
+    expect(src).toContain("<AlbumMenu");
+    expect(src).toContain('albumMenuItems(isOwner ? "shared-owner" : "shared-member"');
+    expect(src).toMatch(/slideshow: \(\) => slideshow\.start\(0\)/);
+    expect(src).toMatch(/leave: \(\) =>/);
+    expect(src).toMatch(/delete: \(\) =>/);
+    // Its slideshow reads the server's file route, never the IDB photo cache.
+    expect(src).toMatch(/<SlideshowHost slideshow=\{slideshow\} remoteUrl=\{/);
+  });
+
+  it("a regular album no longer creates an (empty) shared album (Q12b)", () => {
+    const src = read("../pages/albumDetail/RegularAlbumView.tsx");
+    expect(src).not.toContain("api.sharing.createAlbum");
+    expect(src).not.toContain("share: () =>");
+  });
+
   it("a tile tap sets the cover while picking, on both album screens", () => {
     expect(read("../pages/albumDetail/RegularAlbumView.tsx")).toMatch(/if \(pickingCover\) \{\s*void setCover\(photo\)/);
     expect(read("../pages/SecureGallery.tsx")).toMatch(/pickingCover\s*\?\s*void setSecureCover\(item\)/);

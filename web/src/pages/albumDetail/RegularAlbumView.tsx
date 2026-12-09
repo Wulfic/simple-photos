@@ -34,8 +34,6 @@ import SlideshowHost from "../../components/viewer/SlideshowHost";
 import SlideshowTriggers from "../../components/viewer/SlideshowTriggers";
 import { useSecureAdd } from "../../store/secureAdd";
 import { addPhotosToSecureGallery, secureAddResultMessage } from "../../utils/secureAdd";
-import type { ShareUser } from "../../types/sharing";
-import SharePickerModal from "../../components/SharePickerModal";
 import { isAlbumMember, withoutPhotos } from "../../gallery/albumMembership";
 
 export default function RegularAlbumView({ albumId }: { albumId: string | undefined }) {
@@ -43,9 +41,6 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
   const isBackupServer = useIsBackupServer();
   const [error, setError] = useState("");
   const [showAddPhotos, setShowAddPhotos] = useState(false);
-  const [showSharePicker, setShowSharePicker] = useState(false);
-  const [shareUsers, setShareUsers] = useState<ShareUser[]>([]);
-  const [shareSuccess, setShareSuccess] = useState("");
   // Header overflow (⋮) menu dialogs (#35; Q4 adds Slideshow + Set cover —
   // the menu itself is the shared AlbumMenu).
   const [showRename, setShowRename] = useState(false);
@@ -62,12 +57,6 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
       setError("");
     }
   }, [error]);
-  useEffect(() => {
-    if (shareSuccess) {
-      toast.success(shareSuccess);
-      setShareSuccess("");
-    }
-  }, [shareSuccess]);
 
   // Unified album resolution: membership, secure-exclusion and the count all
   // come from one source, so the header badge can no longer diverge from the
@@ -293,30 +282,6 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
     }
   }
 
-  async function openSharePicker() {
-    setShowSharePicker(true);
-    setShareSuccess("");
-    try {
-      const users = await api.sharing.listUsers();
-      setShareUsers(users);
-    } catch (err: unknown) {
-      setError(getErrorMessage(err));
-    }
-  }
-
-  async function handleShareWithUser(userId: string) {
-    if (!album) return;
-    try {
-      // Create a shared album with the same name, then add the user as a member
-      const created = await api.sharing.createAlbum(album.name);
-      await api.sharing.addMember(created.id, userId);
-      setShareSuccess(`Album shared successfully!`);
-      setShowSharePicker(false);
-    } catch (err: unknown) {
-      setError(getErrorMessage(err));
-    }
-  }
-
   if (!album) {
     return (
       <div className="p-4 text-center py-12">
@@ -328,17 +293,6 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
   return (
     <div className="min-h-screen bg-canvas">
       <AppHeader />
-
-      {/* Share user picker modal */}
-      {showSharePicker && (
-        <SharePickerModal
-          title={`Share "${album.name}" with`}
-          users={shareUsers}
-          onPick={(id) => handleShareWithUser(id)}
-          onClose={() => setShowSharePicker(false)}
-          emptyText="No other users found"
-        />
-      )}
 
       {/* Rename album modal (#35) */}
       {showRename && (
@@ -382,7 +336,8 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
       <main className="p-4">
         {/* Sub-header with album name. Per #35 the item-count text is gone and
             the header actions collapse into a `+` (Add Photos) and a ⋮ overflow
-            menu (Rename · Share · Cast · Delete). */}
+            menu (Rename · Cast · Delete; Share left in Q12b — share from a
+            selection into a shared album instead). */}
         <DetailHeader
           backTo="/albums"
           backTitle="Back to Albums"
@@ -427,7 +382,6 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
                   slideshow: () => slideshow.start(0),
                   rename: openRename,
                   setCover: () => { clearSelection(); setPickingCover(true); },
-                  share: () => { void openSharePicker(); },
                   cast: () => setCastOpen(true),
                   delete: () => { void deleteAlbum(); },
                 }}
@@ -457,6 +411,7 @@ export default function RegularAlbumView({ albumId }: { albumId: string | undefi
         <AddToAlbumModal
           blobIds={[...selectedIds]}
           onClose={() => setShowAddToAlbum(false)}
+          onSharedAdded={() => { setShowAddToAlbum(false); clearSelection(); }}
           onAdded={(album, count) => {
             setShowAddToAlbum(false);
             toast.success(

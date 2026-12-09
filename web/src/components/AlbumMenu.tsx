@@ -36,8 +36,12 @@ const ENTRIES: Record<AlbumMenuItem, { label: string; icon: ReactNode; danger?: 
     label: "Set cover",
     icon: <Svg d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M3.75 21h16.5A1.5 1.5 0 0021.75 19.5V4.5A1.5 1.5 0 0020.25 3H3.75A1.5 1.5 0 002.25 4.5v15A1.5 1.5 0 003.75 21z" />,
   },
-  share: { label: "Share", icon: <AppIcon name="shared" /> },
   cast: { label: "Cast", icon: <CastIcon className="w-4 h-4 shrink-0" /> },
+  leave: {
+    label: "Leave album",
+    icon: <Svg d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9" />,
+    danger: true,
+  },
   delete: { label: "Delete", icon: <AppIcon name="trashcan" />, danger: true },
 };
 
