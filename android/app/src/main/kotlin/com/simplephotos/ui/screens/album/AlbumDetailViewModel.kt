@@ -33,7 +33,13 @@ class AlbumDetailViewModel @Inject constructor(
     private val albumRepository: AlbumRepository,
     private val photoRepository: PhotoRepository,
     private val resolver: AlbumPhotoResolver,
+    sharingRepository: com.simplephotos.data.repository.SharingRepository,
 ) : ViewModel() {
+
+    /** "+ Add to album" → a shared album (Q12c). */
+    val sharedAdd = com.simplephotos.ui.components.SharedAddState(
+        sharingRepository, { photoRepository.expandBurstSelection(it) }, viewModelScope,
+    )
 
     /** Blob IDs currently inside a secure gallery — hidden from this album's
      *  grid + count so securing a photo removes it here too (#16). Reported by

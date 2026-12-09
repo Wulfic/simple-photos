@@ -1103,6 +1103,7 @@ fun PhotoViewerScreen(
 
         // ── ⋮ Add to album (V2) — the grids' picker, minus the open album ──
         albumPickerFor?.let { photo ->
+            LaunchedEffect(photo.localId) { viewModel.sharedAdd.loadTargets() }
             val albums by viewModel.albums.collectAsState()
             val added: (String) -> Unit = { name ->
                 android.widget.Toast.makeText(context, "Added to $name", android.widget.Toast.LENGTH_SHORT).show()
@@ -1118,8 +1119,14 @@ fun PhotoViewerScreen(
                     albumPickerFor = null
                     viewModel.createAlbumAndAdd(photo, name, added)
                 },
+                sharedAlbums = viewModel.sharedAdd.targets,
+                onSharedAlbumSelected = { album ->
+                    albumPickerFor = null
+                    viewModel.sharedAdd.add(album, listOf(photo.localId))
+                },
             )
         }
+        com.simplephotos.ui.components.SharedAddNotice(viewModel.sharedAdd)
 
         slideshow?.let { ss ->
             SlideshowControls(

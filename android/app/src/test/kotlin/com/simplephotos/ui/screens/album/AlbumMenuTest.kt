@@ -4,6 +4,7 @@ import com.simplephotos.data.album.albumCover
 import com.simplephotos.data.album.coverManifestId
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.ui.screens.album.AlbumMenuItem.DELETE
+import com.simplephotos.ui.screens.album.AlbumMenuItem.LEAVE
 import com.simplephotos.ui.screens.album.AlbumMenuItem.RENAME
 import com.simplephotos.ui.screens.album.AlbumMenuItem.SET_COVER
 import com.simplephotos.ui.screens.album.AlbumMenuItem.SLIDESHOW
@@ -31,6 +32,14 @@ class AlbumMenuTest {
         assertEquals(listOf(SLIDESHOW), albumMenuItems(AlbumMenuKind.SMART, 3, 4))
         assertEquals(listOf(SLIDESHOW), albumMenuItems(AlbumMenuKind.SECURE_LIBRARY, 3, 4))
         assertEquals(listOf(SLIDESHOW), albumMenuItems(AlbumMenuKind.SECURE_SMART, 3, 4))
+    }
+
+    @Test
+    fun `shared albums - Delete for the owner, Leave for a member, never Rename or Set cover (Q12c)`() {
+        assertEquals(listOf(SLIDESHOW, DELETE), albumMenuItems(AlbumMenuKind.SHARED_OWNER, 3, 4))
+        assertEquals(listOf(SLIDESHOW, LEAVE), albumMenuItems(AlbumMenuKind.SHARED_MEMBER, 3, 4))
+        assertEquals(listOf(DELETE), albumMenuItems(AlbumMenuKind.SHARED_OWNER, 0, 0))
+        assertEquals(listOf(LEAVE), albumMenuItems(AlbumMenuKind.SHARED_MEMBER, 0, 0))
     }
 
     @Test

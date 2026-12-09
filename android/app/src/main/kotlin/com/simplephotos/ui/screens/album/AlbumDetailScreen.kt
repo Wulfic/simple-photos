@@ -196,6 +196,9 @@ fun AlbumDetailScreen(
                                     viewModel.pickingCover = true
                                 }
                                 AlbumMenuItem.DELETE -> viewModel.showDeleteConfirm = true
+                                // Only shared albums offer Leave (albumMenuItems).
+                                AlbumMenuItem.LEAVE ->
+                                    android.util.Log.e("AlbumDetailScreen", "Leave picked on a non-shared album ${viewModel.albumId}")
                             }
                         }
                     },
@@ -463,6 +466,7 @@ fun AlbumDetailScreen(
     // "+ Add to album" for the current selection (Z1). The photos stay in THIS
     // album — the picker merges into the target's manifest and touches no other.
     if (viewModel.showAddToAlbum && viewModel.selectedIds.isNotEmpty()) {
+        LaunchedEffect(Unit) { viewModel.sharedAdd.loadTargets() }
         AlbumPickerDialog(
             albums = viewModel.addToAlbumTargets,
             subtitle = "${if (viewModel.selectedIds.size != 1) "They stay" else "It stays"} in " +
@@ -470,8 +474,14 @@ fun AlbumDetailScreen(
             onDismiss = { viewModel.showAddToAlbum = false },
             onAlbumSelected = { viewModel.addSelectedToAlbum(it) },
             onCreateAlbum = { viewModel.createAlbumAndAddSelected(it) },
+            sharedAlbums = viewModel.sharedAdd.targets,
+            onSharedAlbumSelected = { album ->
+                viewModel.showAddToAlbum = false
+                viewModel.sharedAdd.add(album, viewModel.selectedIds.toSet()) { viewModel.clearSelection() }
+            },
         )
     }
+    com.simplephotos.ui.components.SharedAddNotice(viewModel.sharedAdd)
 
     // Delete album confirmation
     if (viewModel.showDeleteConfirm) {

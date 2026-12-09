@@ -49,6 +49,16 @@ sealed class Screen(val route: String) {
         fun createRoute(albumId: String, itemId: String) = "secure_item/$albumId/$itemId"
     }
     data object SharedAlbums : Screen("shared_albums")
+    /** One shared album (Q12c): grid + members + ⋮. */
+    data object SharedAlbumDetail : Screen("shared_album/{albumId}") {
+        fun createRoute(albumId: String) = "shared_album/${android.net.Uri.encode(albumId)}"
+    }
+    /** The shared-album viewer (Q12c); [slideshow] opens it in slideshow mode. */
+    data object SharedViewer : Screen("shared_album/{albumId}/photo/{ref}?slideshow={slideshow}") {
+        fun createRoute(albumId: String, ref: String, slideshow: Boolean = false) =
+            "shared_album/${android.net.Uri.encode(albumId)}/photo/${android.net.Uri.encode(ref)}" +
+                if (slideshow) "?slideshow=true" else ""
+    }
     data object Diagnostics : Screen("diagnostics")
     // ── Smart album sub-pages (entered from Albums screen, not Library hub) ──
     // Optional query args put the People list into "assign a face to a person"

@@ -88,8 +88,13 @@ class GalleryViewModel @Inject constructor(
     private val albumRepository: AlbumRepository,
     private val backupFolderRepository: BackupFolderRepository,
     private val secureGalleryRepository: SecureGalleryRepository,
+    sharingRepository: com.simplephotos.data.repository.SharingRepository,
     val dataStore: DataStore<Preferences>
 ) : ViewModel() {
+    /** "Add to album" → a shared album (Q12c). */
+    val sharedAdd = com.simplephotos.ui.components.SharedAddState(
+        sharingRepository, { photoRepository.expandBurstSelection(it) }, viewModelScope,
+    )
     val photos = photoRepository.getLibraryPhotos()
     /** Exposed for banner composables that need to poll the server. */
     val apiService get() = photoRepository.apiService

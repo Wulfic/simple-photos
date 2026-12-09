@@ -350,6 +350,50 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       backup, shared_albums 0, census 0 ERROR / 0 WARN. A second, accidental `backup-db.sh NAME=x` run left a
       duplicate verified backup `/root/sp-deploy-backups/x-20261209-*` (owner may delete; nothing else touched).
       **Owner can try it now on the web** (needs a second account to share with). Next: Q12c Android.
+      **Measured (session 40, code read):** Android `SharedAlbumDetail` = an inline text list of ids inside
+      `SharedAlbumsScreen`; DTOs predate Q12a (no grid fields, no `cover_photo_ref`, no batch); `SharingRepository
+      .addPhoto` has no callers; Albums-tab shared cards all open the list screen, not the album; `AlbumMenu.kt` has
+      no Share (nothing to remove). Coil + the API share one OkHttp client whose interceptor adds the host + bearer,
+      so `${base}/api/photos/{ref}/thumb|file` load as a member. `/photos/{id}/file` serves Range ⇒ ExoPlayer can
+      stream a shared video through `OkHttpDataSource` with that client. No emulator: JVM + Robolectric only.
+      **Plan — Q12c (Android only; server unchanged; deploy = APK):**
+      - A1 DTOs: `SharedAlbumInfo.coverPhotoRef`, full `SharedAlbumPhoto` (grid fields, `addedBy*`, `canRemove`),
+        batch request/result; `ApiService.addSharedAlbumPhotosBatch`. Contract test parses JSON captured from the rig.
+      - A2 Pure `data/sharing/SharedAlbums.kt` = `sharedAdd.ts` + `sharedViewer.ts` (resolve refs from local rows,
+        chunk ≤500, fold totals, chunk-send with partial-failure error, one message line, neighbour / addedBy /
+        my member id / aspect). JVM tests reuse the web vectors.
+      - A3 `SharingRepository.addLocalPhotos(albumId, localIds)` (rows → refs → batch chunks) + `leave`.
+      - A4 `AlbumMenu`: `SHARED_OWNER` (Slideshow, Delete) / `SHARED_MEMBER` (Slideshow, Leave) + `LEAVE` item.
+      - A5 `AlbumPickerDialog` "Shared albums" section; Gallery selection, Album-detail selection and the Viewer ⋮
+        pass it (burst-expanded like the local add); one Toast/line with `sharedAddMessage`.
+      - A6 `SharedAlbumDetailScreen` (`shared_album/{albumId}`): JustifiedGrid of server thumbs + video/GIF
+        overlays, members panel (owner adds/removes), ⋮ with confirmed Delete / Leave.
+      - A7 `SharedViewerScreen` (`shared_album/{albumId}/photo/{ref}?slideshow=`): pager, Coil `/file` for
+        photos/GIFs, own ExoPlayer for video (`PauseWhenHidden`, `PlayWhileActive`), zoom (`ViewerZoomState`),
+        Download → Downloads, Remove only when `canRemove` (confirmed), "Added by", slideshow mode
+        (`SlideshowDriver`/`SlideshowControls`). No edit / favorite / tags / info (owner-only on the server).
+      - A8 `SharedAlbumsScreen` = list → detail; Albums-tab shared cards open the album and show the cover.
+      - Tests: A2 + A4 JVM; DTO contract test; Robolectric for the picker's shared section + detail ⋮ items.
+        Live: the rig (alice/bob) exercised through the same Retrofit stack from a JVM probe if feasible.
+      **Not doing in Q12c:** server changes, tile long-press remove (remove lives in the viewer), Cast, rename /
+      cover for a shared album, backup replication (F14/F15 next).
+      **Rollback:** APK only — re-serve the previous APK (`e8ef5d53…`); server untouched.
+      **Q12c done (session 40):** as planned, plus: the old `SharingRepository` DELETEs returned `Response<Unit>`
+      and never threw ⇒ a refused remove/leave/delete reported "done" (now `requireOk`, logged); the dead
+      single-photo `addPhoto` (blob default) is gone; `OnReturn` reloads the list / grid when the user comes back
+      from a screen that removed, left or deleted. Tests: SharedAlbumsTest 12 (web vectors), SharingDtoContractTest
+      3 (JSON captured from the rig), SharingRepositoryTest 6, AlbumPickerSharedTest 2, SharedAlbumsWiringTest 4
+      (incl. a call allowlist: shared screens reach only sharing routes + `photoFile`), OnReturnTest 1, AlbumMenuTest
+      +1. Watched RED on mutations: `requireOk` no-op ("remove photo: a 403 must throw"), picker section hidden,
+      `OnReturn` firing on first show. JVM 795/0, lint 0 errors. **Not seen on a device** (no emulator here): the
+      grid / viewer / video / download are compile- and JVM-checked only — owner's first look is the real check.
+      **Deploy (session 40):** box `03f431f` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets -Yes`
+      (APK built locally and staged; server + web code unchanged since `03f431f`, no migration). Before:
+      `backup-db.sh` NAME=s40-q12c ROLLBACK_TAG=rollback-03f431f. Blast radius: the served APK only (Android shared
+      albums); no server data. **Undo:** `docker tag simple-photos-server:rollback-03f431f
+      simple-photos-server:latest` · `git reset --hard 03f431f` · `tar -C web -xzf <B>/web-dist.tgz` · `cp
+      <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`, restarts
+      0, migr 54, served APK sha = local build, census.
 - [x] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
       secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
       secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.

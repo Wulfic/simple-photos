@@ -42,7 +42,9 @@ import com.simplephotos.ui.screens.search.SearchScreen
 import com.simplephotos.ui.screens.diagnostics.DiagnosticsScreen
 import com.simplephotos.ui.screens.securegallery.SecureGalleryScreen
 import com.simplephotos.ui.screens.securegallery.SecureLockedBar
+import com.simplephotos.ui.screens.sharing.SharedAlbumDetailScreen
 import com.simplephotos.ui.screens.sharing.SharedAlbumsScreen
+import com.simplephotos.ui.screens.sharing.SharedViewerScreen
 import com.simplephotos.ui.screens.library.PeopleScreen
 import com.simplephotos.ui.screens.library.PeopleSuggestionsScreen
 import com.simplephotos.ui.screens.library.PetSuggestionsScreen
@@ -178,7 +180,7 @@ fun NavGraph(startRoute: String? = null) {
                 onDiagnosticsClick = { navController.navigateTopLevel(Screen.Diagnostics.route) },
                 onLogout = { navController.navigate(Screen.Login.route) { popUpTo(0) } },
                 onAlbumClick = { albumId -> navController.navigate(Screen.AlbumDetail.createRoute(albumId)) },
-                onSharedAlbumClick = { navController.navigateTopLevel(Screen.SharedAlbums.route) },
+                onSharedAlbumClick = { id -> navController.navigate(Screen.SharedAlbumDetail.createRoute(id)) },
                 onPeople = { navController.navigate(Screen.People.base) },
                 onPets = { navController.navigate(Screen.Pets.route) },
                 onMemories = { navController.navigate(Screen.Memories.route) },
@@ -290,7 +292,34 @@ fun NavGraph(startRoute: String? = null) {
         }
         composable(Screen.SharedAlbums.route) {
             SharedAlbumsScreen(
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenAlbum = { id -> navController.navigate(Screen.SharedAlbumDetail.createRoute(id)) },
+            )
+        }
+        composable(
+            route = Screen.SharedAlbumDetail.route,
+            arguments = listOf(navArgument("albumId") { type = NavType.StringType }),
+        ) { entry ->
+            val albumId = entry.arguments?.getString("albumId") ?: ""
+            SharedAlbumDetailScreen(
+                onBack = { navController.popBackStack() },
+                onOpenPhoto = { ref, slideshow ->
+                    navController.navigate(Screen.SharedViewer.createRoute(albumId, ref, slideshow))
+                },
+            )
+        }
+        composable(
+            route = Screen.SharedViewer.route,
+            arguments = listOf(
+                navArgument("albumId") { type = NavType.StringType },
+                navArgument("ref") { type = NavType.StringType },
+                navArgument("slideshow") { type = NavType.BoolType; defaultValue = false },
+            ),
+        ) { entry ->
+            SharedViewerScreen(
+                initialRef = entry.arguments?.getString("ref") ?: "",
+                slideshow = entry.arguments?.getBoolean("slideshow") ?: false,
+                onBack = { navController.popBackStack() },
             )
         }
         composable(

@@ -439,6 +439,9 @@ internal fun GalleryDetailView(
                                         pickingCover = true
                                     }
                                     AlbumMenuItem.DELETE -> confirmDeleteAlbum = true
+                                    // Only shared albums offer Leave (albumMenuItems).
+                                    AlbumMenuItem.LEAVE ->
+                                        android.util.Log.e("GalleryDetailView", "Leave picked on a secure album")
                                 }
                             }
                         }

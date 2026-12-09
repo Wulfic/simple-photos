@@ -2,13 +2,15 @@
  * The ⋮ menu of an opened album (Q4) — one rule for every album screen so the
  * menus cannot drift: Slideshow on every album that has photos (smart, People /
  * Pets / Memories / Trips and Secure too); Rename / Set cover / Delete only on
- * albums the user made. Web mirrors this in `web/src/gallery/albumMenu.ts`
- * (which also offers Share / Cast on a regular album — web-only features).
+ * albums the user made; a shared album (Q12c) offers Delete to its owner and
+ * Leave to a member. Web mirrors this in `web/src/gallery/albumMenu.ts` (which
+ * also offers Cast on a regular album — a web-only feature).
  */
 package com.simplephotos.ui.screens.album
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
@@ -38,6 +40,10 @@ internal enum class AlbumMenuKind {
     SECURE_LIBRARY,
     /** A built-in secure smart album (Photos / Videos / GIFs …). */
     SECURE_SMART,
+    /** A shared album the user owns (Q12c). */
+    SHARED_OWNER,
+    /** A shared album the user is a member of (Q12c). */
+    SHARED_MEMBER,
 }
 
 internal enum class AlbumMenuItem(val label: String, val icon: ImageVector) {
@@ -45,6 +51,7 @@ internal enum class AlbumMenuItem(val label: String, val icon: ImageVector) {
     RENAME("Rename", Icons.Default.Edit),
     SET_COVER("Set cover", Icons.Default.Image),
     DELETE("Delete", Icons.Default.Delete),
+    LEAVE("Leave", Icons.AutoMirrored.Filled.ExitToApp),
 }
 
 /**
@@ -59,6 +66,8 @@ internal fun albumMenuItems(kind: AlbumMenuKind, slides: Int, items: Int): List<
             if (items > 0) add(AlbumMenuItem.SET_COVER)
             add(AlbumMenuItem.DELETE)
         }
+        if (kind == AlbumMenuKind.SHARED_OWNER) add(AlbumMenuItem.DELETE)
+        if (kind == AlbumMenuKind.SHARED_MEMBER) add(AlbumMenuItem.LEAVE)
     }
 
 /** The ⋮ button and its dropdown; renders nothing when [items] is empty. */
@@ -72,7 +81,7 @@ internal fun AlbumOverflowMenu(items: List<AlbumMenuItem>, onSelect: (AlbumMenuI
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             for (item in items) {
-                val danger = item == AlbumMenuItem.DELETE
+                val danger = item == AlbumMenuItem.DELETE || item == AlbumMenuItem.LEAVE
                 val tint = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                 DropdownMenuItem(
                     text = { Text(item.label, color = tint) },

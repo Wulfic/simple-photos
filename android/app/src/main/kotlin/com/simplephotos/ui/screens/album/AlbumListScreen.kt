@@ -54,8 +54,8 @@ fun AlbumListScreen(
     onDiagnosticsClick: () -> Unit = {},
     onLogout: () -> Unit,
     onAlbumClick: (String) -> Unit = {},
-    /** Navigate into the dedicated Shared Albums screen (e.g. to view detail) */
-    onSharedAlbumClick: () -> Unit = {},
+    /** Open one shared album (Q12c). */
+    onSharedAlbumClick: (albumId: String) -> Unit = {},
     onPeople: () -> Unit = {},
     onPets: () -> Unit = {},
     onMemories: () -> Unit = {},
@@ -384,7 +384,9 @@ fun AlbumListScreen(
                             Box(modifier = Modifier.weight(1f)) {
                                 SharedAlbumCard(
                                     album = album,
-                                    onClick = { onSharedAlbumClick() }
+                                    coverUrl = album.coverPhotoRef?.takeIf { viewModel.serverBaseUrl.isNotEmpty() }
+                                        ?.let { "${viewModel.serverBaseUrl}/api/photos/$it/thumb" },
+                                    onClick = { onSharedAlbumClick(album.id) }
                                 )
                             }
                         }
@@ -629,6 +631,8 @@ private fun SmartAlbumCard(
 @Composable
 private fun SharedAlbumCard(
     album: SharedAlbumInfo,
+    /** `${base}/api/photos/{coverPhotoRef}/thumb`, or null → the counts placeholder. */
+    coverUrl: String? = null,
     onClick: () -> Unit = {}
 ) {
     Card(
@@ -646,7 +650,14 @@ private fun SharedAlbumCard(
                 color = Color.Transparent,
                 shape = MaterialTheme.shapes.small
             ) {
-                Box(
+                if (coverUrl != null) {
+                    AsyncImage(
+                        model = rememberThumbnailRequest(coverUrl, size = 512),
+                        contentDescription = album.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
@@ -683,7 +694,8 @@ private fun SharedAlbumCard(
                     maxLines = 1
                 )
                 Text(
-                    if (album.isOwner) "You" else album.ownerUsername,
+                    (if (album.isOwner) "You" else album.ownerUsername) +
+                        " · ${album.photoCount} · ${album.memberCount} member${if (album.memberCount != 1L) "s" else ""}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

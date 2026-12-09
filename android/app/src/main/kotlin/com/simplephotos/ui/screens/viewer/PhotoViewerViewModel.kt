@@ -59,8 +59,14 @@ class PhotoViewerViewModel @Inject constructor(
     val okHttpClient: OkHttpClient,
     /** Video time-to-ready lines for client_logs (O11). */
     val playbackTelemetry: PlaybackTelemetry,
+    sharingRepository: com.simplephotos.data.repository.SharingRepository,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
+
+    /** ⋮ "Add to album" → a shared album (Q12c). */
+    val sharedAdd = com.simplephotos.ui.components.SharedAddState(
+        sharingRepository, { photoRepository.expandBurstSelection(it) }, viewModelScope,
+    )
 
     companion object {
         private const val TAG = "PhotoViewerVM"

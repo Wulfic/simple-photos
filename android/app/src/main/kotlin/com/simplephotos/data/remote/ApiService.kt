@@ -416,6 +416,12 @@ interface ApiService {
         @Body request: AddSharedPhotoRequest
     ): AddSharedPhotoResponse
 
+    @POST("api/sharing/albums/{id}/photos/batch")
+    suspend fun addSharedAlbumPhotosBatch(
+        @Path("id") albumId: String,
+        @Body request: AddSharedPhotosBatchRequest
+    ): SharedBatchResult
+
     @DELETE("api/sharing/albums/{albumId}/photos/{photoId}")
     suspend fun removeSharedAlbumPhoto(
         @Path("albumId") albumId: String,

@@ -444,6 +444,7 @@ fun GalleryScreen(
 
     // ── Album Picker Dialog ─────────────────────────────────────────────────
     if (showAlbumPicker) {
+        LaunchedEffect(Unit) { viewModel.sharedAdd.loadTargets() }
         AlbumPickerDialog(
             albums = albums,
             onDismiss = { showAlbumPicker = false },
@@ -454,9 +455,15 @@ fun GalleryScreen(
             onCreateAlbum = { name ->
                 viewModel.createAlbumAndAddSelected(name)
                 showAlbumPicker = false
-            }
+            },
+            sharedAlbums = viewModel.sharedAdd.targets,
+            onSharedAlbumSelected = { album ->
+                viewModel.sharedAdd.add(album, viewModel.selectedIds.toSet()) { viewModel.clearSelection() }
+                showAlbumPicker = false
+            },
         )
     }
+    com.simplephotos.ui.components.SharedAddNotice(viewModel.sharedAdd)
 }
 
 // ── Day Header ──────────────────────────────────────────────────────────────
