@@ -504,6 +504,45 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       off/lock, leave the secure section for the regular gallery; on return show the unlock option to re-open
       it. [O7 secure token renewal, web secure token, biometric item17]
       **Owner (session 36):** lock on ANY screen-off, immediately (not tied to the phone's own lock delay / Smart Lock).
+      **Owner (session 37):** on return = the regular gallery with a short-lived "Secure Gallery locked · Unlock" bar.
+      **Measured (session 37, code read):** nothing reacts to screen-off. `SecureGalleryScreen`'s O7 observer only stops
+      token renewal at ON_STOP, so the gallery stays open and unlocked until the ~1 h token expiry. Leaving the route is
+      the only lock (VM `onCleared`). The server has `unlock` + `renew`, no revoke; the token lives only in memory
+      (`GalleryTokenHolder` + the VM), so forgetting it locks the phone. Two routes draw the screen: `secure_gallery`
+      and V1's `secure_item/…` (new window). Hole found: an unlock still in flight when the screen goes off would
+      land afterwards and re-open the gallery.
+      **Plan (Android only):** `securegallery/LockOnScreenOff.kt`: pure rule `locksOn(event, screenInteractive)` =
+      ON_PAUSE/ON_STOP with the screen off (app switch / split screen / rotation / biometric prompt = screen on ⇒ no
+      lock, O7's 1 h rule stands), plus a context-registered `ACTION_SCREEN_OFF` receiver for the case where the app
+      was already in the background when the screen went off. No PowerManager ⇒ treat as off (fail closed). VM
+      `lockForScreenOff(): Boolean` = the lockExpired reset (token + holder, thumb/GIF caches, open album) with no error
+      text, and an epoch bump so an in-flight unlock or renewal is dropped; returns whether anything was open or
+      unlocking (repeats from receiver + pause + stop are no-ops). Screen: `onLocked` only on true ⇒ NavGraph
+      `navigateHome()` + shows `SecureLockedBar` over the gallery (Unlock ⇒ Secure route, whose gate auto-prompts the
+      fingerprint; ✕; hides by itself 8 s after the app is back on screen; cleared when the route leaves the gallery).
+      Logged (tag `SecureScreenLock`).
+      Tests (watch RED): rule table; Robolectric with a hand-driven LifecycleOwner + ShadowPowerManager + a real
+      broadcast: screen-off broadcast ⇒ locks, ON_STOP screen on ⇒ not, ON_PAUSE/ON_STOP screen off ⇒ locks, disposed ⇒
+      receiver gone; epoch helper; bar (compose): text + Unlock + ✕ + auto-hide only while resumed; wiring: both routes
+      pass `onLocked`, the screen uses `LockOnScreenOff`, `unlock`/`renewToken` check the epoch.
+      **Not doing:** a server revoke endpoint (forgetting the in-memory token is the lock), web (owner: Android),
+      FLAG_SECURE / recents thumbnail, changing O7's app-switch rule.
+      **Known limit:** Android 14+ queues broadcasts to a frozen cached app until it is brought back; the ON_PAUSE/
+      ON_STOP check covers the in-front case synchronously, the queued broadcast covers the background case on return.
+      **Rollback:** revert the commit; ships in the next APK, client-only, no data.
+      **Done `e8d8285`** — LockOnScreenOffTest 6 (real broadcast + hand-driven lifecycle), SecureLockedBarTest 3,
+      SecureScreenLockWiringTest 4; watched RED on no-op stubs (8 of 12: both screen-off paths, background broadcast,
+      rule table, bar timeout, all wiring); the "must not act" cases (app switch, disposed receiver) guard against
+      over-eager fixes. Bar timeout mutation-checked (countdown while stopped ⇒ RED "must not time out while nobody can
+      see it"). Self-review found the outgoing route would draw the gate during the exit transition and auto-launch
+      the fingerprint prompt over the gallery ⇒ `lockedForScreenOff` draws nothing (+1 wiring test). JVM 766/0, lint
+      0 errors.
+      **Deploy (session 37):** box `38ec3d6` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets -Yes`
+      (APK built locally and staged; web rebuilt, unchanged; server code unchanged, no migration). Before:
+      `backup-db.sh` NAME=s37-q11 ROLLBACK_TAG=rollback-38ec3d6. Blast radius: the Android Secure Gallery on screen-off;
+      no server data. **Undo:** `docker tag simple-photos-server:rollback-38ec3d6 simple-photos-server:latest` ·
+      `git reset --hard 38ec3d6` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker
+      compose up -d --force-recreate`. Verify: HEAD, `/health`, restarts 0, served APK sha = local build, census.
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
 **Q items (APK `2750c8a2…` from the Q10 deploy, box `38ec3d6` — supersedes the Q1–Q9 / O3 APKs):**
