@@ -284,6 +284,66 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       `/api/sharing/albums` 401 JSON, `/api/no-such-endpoint` 404 JSON, served APK sha `e8ef5d53…` unchanged, migr 54
       with `added_by_user_id` + `idx_shared_album_photos_ref` (0 shared rows), photos 17,615 = backup, census 0 ERROR /
       0 WARN. Nothing for the owner to look at yet (no client UI until Q12b/Q12c).
+      **Owner (session 39):** album ⋮ Share on a regular album → REMOVE it (it made an empty shared album); members
+      get Leave, and a leaver's photos are hidden exactly like a removed member's (Q12a rule 3, rows kept); shared
+      grid = date taken, newest first (the list already orders so).
+      **Measured (session 39, code read):** the web shared grid `<img>` has no `?token=` ⇒ every tile 401s; the
+      main Viewer is keyed on IDB blob ids + owner-only actions (edit/favorite/tags/delete), a member's
+      `db.photos.get(ref)` always misses; the Slideshow's server path needs an IDB row too; `AddToAlbumModal` is
+      the one picker every selection uses (Gallery, Search, Viewer, album, SelectablePhotoGrid); shared album
+      tiles have no cover (no field); Docker Desktop is stopped; Playwright browsers are installed, the package
+      isn't.
+      **Plan — Q12b (server + web + rig; deploy together):**
+      - S1 Leave: `remove_member` also lets a member remove THEMSELF (owner can't leave their own album → 400).
+        Audit `SharedAlbumRemoveMember` with `left: true`.
+      - S2 Cover: `SharedAlbumInfo.cover_photo_ref` = the first photo `list_shared_photos` would list (same
+        predicate + order), `null` when empty.
+      - S3 Batch add: `POST /sharing/albums/{id}/photos/batch {photo_refs}` (1..=500, else 400) → `{added,
+        already, refused:[{photo_ref, reason}]}`; same per-photo checks as `add_photo` (one shared fn), refusals
+        logged. The single add stays (Android, E2E).
+      - W1 `api/sharing.ts`: full photo DTO, `cover_photo_ref`, `addPhotos` batch, `leave`; the `"blob"` default goes.
+      - W2 `AddToAlbumModal` gains a "Shared albums" section: burst-expand → IDB rows → `serverPhotoId` → batch
+        in chunks of 500 → one toast with added / already there / can't share. Pure `gallery/sharedAdd.ts`.
+      - W3 `SharedAlbumDetail`: JustifiedGrid, authed thumbs, video/GIF badges, ⋮ = Slideshow + Delete (owner) or
+        Leave (member) via `albumMenuItems("shared-owner"|"shared-member")`; remove only where `can_remove`,
+        confirmed; members panel unchanged.
+      - W4 `SharedViewer` page (`/shared/:albumId/photo/:ref`), NOT the main Viewer: photo/GIF/video from
+        `/photos/{ref}/file?token=`, swipe + arrows + keys, zoom (`useZoomPan`), Download, Remove (`can_remove`),
+        "Added by". Pure `gallery/sharedViewer.ts` for neighbour/index logic.
+      - W5 `Slideshow` takes an optional `remoteUrl(id)`: fetch that, never touch IDB.
+      - W6 Regular album ⋮ loses Share (+ its handler/picker); W7 Albums page shared tiles show the cover.
+      - R Rig `scripts/rig/`: `rig.ps1 up|seed|status|down` — compose project `sp-rig` (primary :13080, backup
+        :13081, own named volumes, configs in gitignored `scripts/rig/.run/`), built from the working tree;
+        `seed` = admin + 3 fake users + ~20 Lorem Picsum photos each via the API. `down` deletes ONLY `sp-rig`
+        volumes: dry-run by default, `-Force` to act, refuses any other project name.
+      - Tests: E2E `test_05` (leave: member 204 + their photos hidden, owner 400, stranger 403; cover = first
+        listed / null; batch: added/already/refused-secure/refused-not-owned, empty 400, 501 refs 400) watched RED;
+        vitest for `sharedAdd`, `sharedViewer`, `albumMenu` shared kinds (+ `share` gone); Playwright probe on the
+        rig: owner shares → member adds own → both see grid + viewer + download → member can't remove owner's.
+      **Not doing in Q12b:** Android (Q12c), backup replication (F14/F15), linking a regular album to a shared one,
+      a shared album's own Rename / Set cover, comments/notifications.
+      **Rollback:** image `rollback-253db37`; no migration; the old binary has no batch/leave route (web would 404
+      on those two — redeploy the old web dist with it).
+      **Q12b done (session 39):** server `90edd5f`, web `e15e958`, rig `75089b7`. Server unit 853/0, clippy `-D
+      warnings` 0, fmt clean; test_05 37/0 (+9; a mutated build — member may remove anyone, secure refs shareable —
+      failed 3, restored); 12 sharing-calling E2E files 330 passed: test_57 ×3 were Q12a breakage (blob refs) →
+      rewritten to the current contract (13/0), test_99 ×4 load-flaky (green alone). Web vitest 654/0 (+21), tsc 0.
+      Rig: `rig.ps1 up` + `seed` on Docker Desktop (rigadmin + alice/bob/carol, 20 Picsum photos each, rig-own
+      instance key); `down` dry run listed exactly the 4 `sp-rig_*` volumes, removed nothing. Playwright probe on the
+      rig 22/22: owner adds a day selection → shared album, cover on Albums, grid thumbs, viewer + ArrowRight,
+      member sees + downloads the owner's photo (no Remove on it), member adds 20 own, removes 1 after confirm,
+      ⋮ Slideshow/Leave vs Slideshow/Delete, slideshow renders a remote slide, Leave → album gone and the leaver's 20
+      hidden from the owner (20 listed). Seen, not ours: a non-admin web session calls admin routes (backup
+      mode/servers, store-key) → 403 noise; a reload within ~1 s of login lands on "Unlock Photos".
+      **Deploy (session 39):** box `253db37` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets
+      -SkipAndroid -Yes` (server + web rebuilt from git; NO migration; served APK `e8ef5d53…` stays). Before:
+      `backup-db.sh` NAME=s39-q12b ROLLBACK_TAG=rollback-253db37. Blast radius: members can remove THEMSELVES from a
+      shared album (a membership row; undo = re-add), new batch-add route, album list gains `cover_photo_ref`, web
+      shared-album UI; box has 1 user and 0 shared albums, so nothing existing changes; nothing deletes photos.
+      **Undo:** `docker tag simple-photos-server:rollback-253db37 simple-photos-server:latest` · `git reset --hard
+      253db37` · `tar -C web -xzf <B>/web-dist.tgz` · `docker compose up -d --force-recreate`. Verify: HEAD,
+      `/health`, restarts 0, migr 54, served APK sha unchanged, `/api/sharing/albums` 401 and
+      `POST /api/sharing/albums/x/photos/batch` 401 (not 405) unauthenticated, census.
 - [x] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
       secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
       secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.
