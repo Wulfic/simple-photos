@@ -10,7 +10,7 @@ simple-photos-server`, `npx vitest run` + `npx tsc -b` in `web/`,
 `.\gradlew.bat :app:testDebugUnitTest` (+ `:app:lintDebug`, 0 errors since D1), and the
 touched `tests/` E2E files.
 
-**Box state (2026-12-09 07:40Z):** CT132 runs `38ec3d6` (migr 53; Q10 APK `2750c8a2…` + web). Rollback image `rollback-b535269`, backup `s36-q10-20261209-073825`; older per-section rollbacks are listed with each Q item below. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
+**Box state (2026-12-09 09:43Z):** CT132 runs `b58349c` (migr 54; Q11 APK `e8ef5d53…` + web). Rollback image `rollback-f62d710`, backup `s38-q12a-20261209-093936`; older per-section rollbacks are listed with each Q item below. **O3 pets REBUILT** (batch `10d5ab30…`, undo in TODO-completed §4j O3; backup
 `s25-o3apply-20261208-172354`). Rollback image `rollback-71b45aa` / `rollback-6d547a4` (pre-O3) — procedure in TODO-completed §4j O3.
 GIF backfill run `aad0a54a-21b8-4484-acba-23ab04feed7b` applied (810 rows, undoable).
 
@@ -279,6 +279,11 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       054's column/index; its documented reverse only if wanted, or restore `<B>/simple-photos.db`). Verify: HEAD,
       `/health`, restarts 0, migr 54 with `added_by_user_id`, served APK sha unchanged, `/api/sharing/albums` 401
       unauthenticated, census.
+      **DEPLOYED 2026-12-09 09:43Z** box `b58349c` (backup `s38-q12a-20261209-093936`, image `rollback-f62d710` =
+      `9f4638528c47`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200,
+      `/api/sharing/albums` 401 JSON, `/api/no-such-endpoint` 404 JSON, served APK sha `e8ef5d53…` unchanged, migr 54
+      with `added_by_user_id` + `idx_shared_album_photos_ref` (0 shared rows), photos 17,615 = backup, census 0 ERROR /
+      0 WARN. Nothing for the owner to look at yet (no client UI until Q12b/Q12c).
 - [x] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
       secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
       secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.
