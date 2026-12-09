@@ -231,6 +231,39 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
 - [ ] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
       secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
       secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.
+      **Measured (session 32):** THREE writers to `db.fullPhotos`, not one: `useViewerMedia` (the photo on screen —
+      every secure photo opened lands on disk), `usePhotoPreload` (its neighbours), and the Viewer's own
+      `<SlideshowHost slideshow={slideshow} />` (no `persist={false}`, unlike SecureGallery's — a slideshow started in a
+      secure viewer caches too). Both hooks also READ the cache first, so a leftover entry is served without the
+      unlock. Not leaking: thumbnails (secure ones are memory-only and dropped on lock, `secureMedia.ts`), full GIFs
+      (`gifLoader` only reads `fullPhotos`), `cacheThumbnail` (no callers). Also found: `fullPhotos` has NO eviction
+      (the v6 comment's "LRU 200" was never written) — grows until logout; not Q13, noted only.
+      **Plan (web only, one deploy):** one module `gallery/cache/fullPhotoStore.ts` owns every `fullPhotos` read/write:
+      `persistFullPhoto(entry, ctx)` writes only when `!ctx.secure && ctx.libraryRow` (the blob is a main-library
+      `db.photos` row — secure items never are) and < 50 MB, logs a failed write; `readFullPhoto(key, ctx)` never reads
+      in a secure context; `forgetFullPhotos(ids)`; `purgeUnownedFullPhotos()` deletes every entry whose key is not a
+      `db.photos` primary key — that is exactly the secure items + photos deleted/secured since; it REFUSES on an empty
+      `db.photos` (cold start / evicted mirror), logs scanned / purged counts. Wiring: Viewer passes `secure:
+      secureGallery` to both hooks and `persist={!secureGallery}` to its SlideshowHost; Slideshow writes through the
+      store; `addPhotosToSecureGallery` forgets the secured ids (+ their storage ids); `usePhotoSync` runs the purge
+      after the first successful pass of a page load and after any pass that removed rows. The purge is a cache
+      (re-downloadable), so no undo beyond "re-open the photo".
+      Tests (watch RED): store tests on fake-indexeddb — secure ctx writes nothing / reads nothing, no library row
+      writes nothing, library photo written, purge drops the unowned key and keeps the library one, **empty mirror ⇒
+      nothing deleted**; wiring test — no `fullPhotos.put` outside the store, Viewer passes `secure`/`persist`.
+      **Not doing:** `fullPhotos` eviction (separate finding), in-memory preload revoke on lock while the viewer stays
+      open (viewer unmount already revokes), Android (its secure cache is a separate item if any).
+      **Rollback:** revert the commit + redeploy web; the purge only removes cache entries.
+      **Done `00720fe`** — store 12 tests + wiring 4 (wiring watched RED: 5 direct `fullPhotos` users, no secure flag);
+      the empty-mirror guard test watched RED with the guard mutated out. Q4's wiring test now pins the store calls
+      instead of Slideshow's old `if (persist && …)` text. Web 612/0, `tsc -b` 0, build 0.
+      **Deploy (session 32):** web only. Box `943ec79` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe
+      -SkipAssets -SkipAndroid -Yes` (server image rebuilt from git with the new web; no migration; `-SkipAssets` ⇒ the
+      served APK `d705eb0e…` stays). Before: `backup-db.sh` NAME=s32-q13 ROLLBACK_TAG=rollback-943ec79. Blast radius:
+      browser caches only (each browser purges its non-library `fullPhotos` entries on its next sync); no server data.
+      **Undo:** `docker tag simple-photos-server:rollback-943ec79 simple-photos-server:latest` · `git reset --hard
+      943ec79` · `tar -C web -xzf <B>/web-dist.tgz` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
+      restarts 0, served APK sha unchanged, the served JS bundle contains `FULL_PHOTO_CACHE`, census.
 - [x] **Q5 Multi-window: grey out "New window" at the limit** instead of saying "limit reached". [#21 todo2]
       **Measured (session 30):** Android only — the profile menu (`AppHeader.UserMenu`) is already `enabled = false` at
       the cap but relabels itself "New Window (limit reached)"; the viewers' "Open in new window" items already just grey
