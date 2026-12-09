@@ -228,6 +228,57 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       blob serving never checks `shared_album_members`; Android's shared album detail lists photo ids as TEXT (no grid,
       no viewer); web shows only plain-photo thumbs. Needs: server member access (security review), Android grid +
       viewer, then the Q4 ⋮ + Slideshow. Box today: 1 user, 0 shared albums — low priority until a second user exists.
+      **Owner (session 38):** finish it now. Members view + download + add their OWN photos; only the album owner or
+      whoever added a photo removes it. Test on THIS PC only (Docker Desktop: throwaway primary + backup from `dev`,
+      a handful of fake accounts, Lorem Picsum photos) — CT132 data is never touched. Then F14/F15 against that backup.
+      **Measured (session 38, code read):** worse than "half": NO client can add a photo to a shared album (web
+      `sharing.addPhoto` and Android `SharingRepository.addPhoto` have zero callers; web's default ref_type is
+      `"blob"`). Server: `/photos/{id}/file|thumb|web` all bind `user_id = caller`, so a member gets 404;
+      `remove_photo` lets ANY member remove ANY photo; `shared_album_photos` has no "added by" column; the list
+      returns bare ids (no size/type ⇒ a client can't lay out a grid); a photo secured or trashed after sharing
+      stays listed. Encryption is not a blocker: library media is server-decrypted with the instance key, so a
+      member can be served it once access is proven. Secure Gallery items must never be shareable.
+      **Plan — Q12a server (this section, deploy alone; migration 054):**
+      - Migration 054: `shared_album_photos.added_by_user_id TEXT` (backfill = the photo/blob owner) + index on
+        `photo_ref`. Documented reverse (DROP COLUMN / DROP INDEX), run by a unit test like 053's.
+      - One access module `sharing/access.rs`: `viewable_photo_owner(pool, photo_id, caller)` → the owner's user id
+        when the caller owns the photo OR owns/belongs to a shared album holding it (`ref_type='photo'`) AND the photo
+        passes `ELIGIBLE_PREDICATE` (secured ⇒ no access; trashed ⇒ row gone ⇒ no access). Not shared ⇒ the SAME
+        404 as a missing photo (no existence oracle).
+      - Media handlers (`/photos/{id}/file`, thumb/thumbnail, web, motion-video) resolve the owner through it and
+        bind THAT id in their photo/blob SELECTs. Every non-media photo route (metadata, edit, favorite, tags…)
+        stays owner-only — untouched.
+      - `add_photo`: `ref_type` must be `photo` (`blob` refused: no client renders it, a member can't decrypt a
+        raw client blob); the photo must be the caller's AND eligible (secure ⇒ 400); stores `added_by_user_id`.
+      - `remove_photo`: album owner, or `added_by_user_id = caller`; else 403. Logged with who/what.
+      - `list_shared_photos`: only viewable photo refs, with what a grid needs (filename, mime, media_type, width,
+        height, taken_at, duration, added_by + username, `can_remove`). `photo_count` in the album list counts the
+        same set.
+      - Tests: unit tests on the access module (owner, member, stranger, removed member, secured, trashed, blob ref);
+        E2E `test_05` grows: member downloads the owner's file/thumb (200, bytes match), stranger 404, removed member
+        404, secured photo 404 + gone from the list, member can't remove owner's photo (403), adder can, owner can,
+        `blob` ref refused, secure photo refused. Watch each RED first.
+      **Not doing in Q12a:** client UI (Q12b web, Q12c Android), leaving an album as a member, backup replication of
+      `added_by_user_id` (with F14), deleting legacy `blob` rows (box has 0 shared rows; they're just not listed).
+      **Rollback:** image `rollback-<prev>`; the old binary ignores the new column/index; 054's reverse only if
+      wanted.
+      **Later sections:** Q12b test rig on this PC + web add-to-shared + grid + viewer + ⋮ Slideshow; Q12c Android
+      the same; then F14/F15 against the local backup server.
+      **Q12a done (session 38):** `sharing/access.rs` 11 unit tests (3 watched RED with the ref_type / eligibility /
+      contributor guards cut); E2E `test_05` +11 (4 watched RED on a mutated release build: owner-only access, no
+      remove rule, no secure-add refusal). Unit 853/0, clippy `-D warnings` 0, fmt clean, test_05 28/0. The 28 E2E
+      files touching media routes: 543 passed; test_58 (21 errors: its own rebuild hit a locked .exe) and test_10 (2
+      sync failures in the batch) both green alone (21/0, 30/0).
+      **Deploy (session 38):** box `f62d710` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets
+      -SkipAndroid -Yes` (server rebuilt from git; **migration 054** runs at start: one nullable column + one index on
+      `shared_album_photos`, 0 rows on the box; web rebuilt, unchanged; served APK `e8ef5d53…` stays). Before:
+      `backup-db.sh` NAME=s38-q12a ROLLBACK_TAG=rollback-f62d710. Blast radius: who can fetch photo media (owners
+      unchanged; members of shared albums gain read); shared-album add/remove rules; nothing deletes.
+      **Undo:** `docker tag simple-photos-server:rollback-f62d710 simple-photos-server:latest` · `git reset --hard
+      f62d710` · `tar -C web -xzf <B>/web-dist.tgz` · `docker compose up -d --force-recreate` (the old binary runs with
+      054's column/index; its documented reverse only if wanted, or restore `<B>/simple-photos.db`). Verify: HEAD,
+      `/health`, restarts 0, migr 54 with `added_by_user_id`, served APK sha unchanged, `/api/sharing/albums` 401
+      unauthenticated, census.
 - [x] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
       secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
       secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.
