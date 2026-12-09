@@ -349,6 +349,42 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       both clients refresh on their next delta sync.
 - [ ] **Q7 Viewer zoom-out drifts off screen forever.** Zooming out should stay snapped to the photo (min scale
       = fit, re-centre on release) (both?).
+      **Measured (session 33, code read):** both clients, both viewers on each. *Android* `ViewerZoomState.pinch/pan`
+      (shared by the regular + secure viewer, V4) never bound the offset: pinch-centroid motion and zoomed pans
+      accumulate, and a pinch back to e.g. 1.3× keeps them — only an exact 1× re-centres. The zoom layer also sits
+      INSIDE `editDisplay`'s crop-fit layer, so on a cropped photo the offset is re-scaled by the crop transform.
+      *Web* (`useZoomPan` + `useSwipeNavigation`, one Viewer for library + secure): pan unbounded too, PLUS every wheel
+      tick and every new pinch re-sets `transformOrigin` while already scaled — moving the origin by Δ at scale s moves
+      the photo by (1−s)·Δ, which is the drift under the cursor. Also found: zooming a CROPPED photo on web drops
+      `cropZoomStyle` entirely (the style is `cropData && zoomScale <= 1`), so the cropped-away area and the saved
+      brightness reappear while zoomed.
+      **Plan (web + Android, no server; one deploy):** one zoom model on both clients, pure + tested with shared vectors
+      (like justifiedLayout): state = scale s ∈ [1, 5] + translation (x, y) in screen px, origin fixed at the centre.
+      `zoomAbout(z, s', focal)` keeps the point under the fingers/cursor fixed (t' = f − (f − t)·s'/s); every step is
+      clamped to |t| ≤ max(0, (s·box − container)/2) per axis, where box = the photo's VISIBLE 1× box (contain-fit of the
+      saved crop's aspect, swapped on a quarter turn; whole image if uncropped). So the photo can never leave the
+      screen, zooming out pulls it back in continuously, and at 1× it is exactly centred. Release below 1.05× snaps to 1×
+      (web already did; Android gains it). Double-tap zooms 2× about the tap point (Android: was the centre).
+      Web: `utils/zoomPan.ts` (pure) + hooks rewired; `transform = translate() scale()` + the crop style composed (zoom
+      outermost), `zoomOrigin` state removed. Android: `ZoomMath.kt` (pure) + `ViewerZoomState.updateBounds(...)` fed
+      by both viewers from the sizes they already have; unknown bounds ⇒ the gesture layer's own size (fail closed:
+      bounded by the container, never unbounded); zoom layer moved OUTSIDE `editDisplay` in both viewers.
+      Tests (watch RED): web vectors + a wiring test (no `transformOrigin` from state, handlers go through the pure
+      steps); Android same vectors + Robolectric: zoom in, pan far, pinch part-way out ⇒ offset within bounds.
+      **Not doing:** rubber-band / fling momentum, zoom on video, the pano/360 viewers (own pan code, already
+      clamped), the passive-listener `preventDefault` warning on wheel.
+      **Rollback:** revert the commits + redeploy (client-only; no data touched).
+      **Done:** web `73c4ccc` (model 13 tests + wiring 4; wiring watched RED 4/4 on the old hooks; clamp mutated out ⇒
+      7/13 RED incl. the zoom-out drift vector; web 629/0, `tsc -b` 0, build 0) · Android `a049666` (ZoomMath 11 + 4 Q7
+      gesture tests incl. a real-pointer "pan far, pinch part way out" Robolectric test; clamp mutated out ⇒ 9 RED;
+      wiring RED on the old viewers; JVM 730/0, lint 0 errors, release build 0).
+      **Deploy (session 33):** box `966662f` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets -Yes`
+      (web rebuilt + APK built locally and staged; server code unchanged, no migration). Before: `backup-db.sh`
+      NAME=s33-q7 ROLLBACK_TAG=rollback-966662f. Blast radius: viewer zoom on both clients; no server data.
+      **Undo:** `docker tag simple-photos-server:rollback-966662f simple-photos-server:latest` · `git reset --hard
+      966662f` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker compose up -d
+      --force-recreate`. Verify: HEAD, `/health`, restarts 0, served APK sha = local build, served JS has `zoomPan`
+      clamp (no `transformOrigin` from state), census.
 - [ ] **Q8 Secure Gallery: a "Recently added" section** like the main library.
 - [ ] **Q9 Smart albums (People, Memories, Trips): swiping in the viewer doesn't show the album's items.** Opening
       a photo then scrolling walks something else instead of that album's list. [E3/E3a viewer resolver]
