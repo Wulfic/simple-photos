@@ -16,8 +16,8 @@
  * This is a faithful Kotlin port of the server's detection so the two ingest
  * paths (web plaintext upload vs. Android encrypted backup) classify photos
  * identically. Keep it in sync with:
- *   - server/src/photos/metadata.rs :: extract_xmp_subtype
- *   - server/src/photos/metadata.rs :: apply_aspect_subtype_fallback
+ *   - server/src/photos/metadata/subtype.rs :: extract_xmp_subtype
+ *   - server/src/photos/metadata/subtype.rs :: apply_aspect_subtype_fallback_with (Strict)
  *   - server/src/photos/motion.rs  :: find_samsung_motion_offset
  *
  * ## Burst note
@@ -88,7 +88,10 @@ object MediaSubtypeDetector {
         // ── Panorama / 360° ──────────────────────────────────────────────────
         val proj = xmpStrAttr(text, "ProjectionType")?.lowercase()
         when (proj) {
-            "equirectangular" -> return MediaSubtype("equirectangular", burstId)
+            // Q6: a partial sphere (Pixel PANO_*.vr.jpg) belongs in the flat viewer.
+            "equirectangular" -> return MediaSubtype(
+                if (isPartialSphere(text)) "panorama" else "equirectangular", burstId,
+            )
             "cylindrical", "fisheye" -> return MediaSubtype("panorama", burstId)
         }
 
@@ -122,23 +125,32 @@ object MediaSubtypeDetector {
     }
 
     /**
-     * Aspect-ratio panorama fallback. Mirrors
-     * `metadata::apply_aspect_subtype_fallback` exactly (thresholds included).
+     * Aspect-ratio panorama fallback. Mirrors the server's
+     * `subtype::apply_aspect_subtype_fallback_with(.., PanoSensitivity::Strict)`
+     * (Q6): 360° = tight 2:1 and ≥ 4000 px wide, checked first; panorama = at
+     * least 2.5:1 wide; tall images never (server item #29). The old 2.0 / tall
+     * rules tagged every 20:9 camera photo (4032x1816) as a panorama.
      */
     private fun aspectFallback(width: Int, height: Int): String? {
         if (width <= 0 || height <= 0) return null
         if (maxOf(width, height) < 2048) return null
-        val w = width.toDouble()
-        val h = height.toDouble()
-        val aspect = w / h
-        val isHorizontalPano = aspect >= 2.0
-        val isVerticalPano = (1.0 / aspect) >= 2.5
-        if (!isHorizontalPano && !isVerticalPano) return null
-        return if (isHorizontalPano && aspect in 1.97..2.03 && width >= 4000) {
-            "equirectangular"
-        } else {
-            "panorama"
-        }
+        val aspect = width.toDouble() / height.toDouble()
+        if (aspect in 1.97..2.03 && width >= 4000) return "equirectangular"
+        return if (aspect >= STRICT_PANO_MIN_ASPECT) "panorama" else null
+    }
+
+    /** Server `PanoSensitivity::Strict` horizontal threshold. */
+    private const val STRICT_PANO_MIN_ASPECT = 2.5
+
+    /**
+     * True when a GPano image covers less than the full 360° width
+     * (`CroppedAreaImageWidthPixels` < 98 % of `FullPanoWidthPixels`). Either
+     * field missing ⇒ false. Mirrors the server's `is_partial_sphere`.
+     */
+    private fun isPartialSphere(text: String): Boolean {
+        val cropped = xmpStrAttr(text, "CroppedAreaImageWidthPixels")?.toLongOrNull() ?: return false
+        val full = xmpStrAttr(text, "FullPanoWidthPixels")?.toLongOrNull() ?: return false
+        return full > 0 && cropped.toDouble() < 0.98 * full.toDouble()
     }
 
     // ── XMP attribute helpers (tolerate either quote style, any prefix) ───────
