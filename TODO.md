@@ -169,7 +169,7 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       `d7405a83a7b3`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
       404 JSON, served APK sha `2c04468a…` = local build, served `JustifiedGrid-CHv1-cgr.js` = local build (has
       `isFull`), census 0 ERROR / 0 WARN.
-- [ ] **Q4 Album ⋮ menu everywhere, with Slideshow.** Every opened album gets a top-right 3-dot menu with options
+- [x] **Q4 Album ⋮ menu everywhere, with Slideshow.** Every opened album gets a top-right 3-dot menu with options
       such as Delete; **Slideshow is the big missing one** (both?). [burst-secure-search-slideshow 06-22]
       **Owner (session 29):** Secure albums too; Shared albums deferred to a new item (Q12) — box has 1 user, 0 shared albums.
       **Measured (session 29):** web — regular albums have a ⋮ (Rename · Share · Cast · Delete); regular + smart +
@@ -220,6 +220,10 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       --force-recreate` (the old binary runs with the 053 column; to also drop it: 053's documented reverse on the
       DB, or restore `<B>/simple-photos.db`). Verify: HEAD, `/health`, restarts 0, migr 53, served APK sha = local,
       census, PATCH on a non-existent id → 404 JSON (route mounted, owner-scoped).
+      **DEPLOYED 2026-12-09 00:11Z** box `a2471c7` (backup `s29-q4-20261209-000632`, image `rollback-bd47dee` =
+      `b8f613a65e9b`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, migr 53 with
+      `cover_item_id` (7 albums, 0 covers set), `/api/no-such-endpoint` 404 JSON, unauthenticated PATCH 401, served APK
+      sha `fda3f032…` = local build, census 0 ERROR / 0 WARN.
 - [ ] **Q12 Shared albums are half-built** (found in Q4, session 29). A member cannot load the owner's photos — photo /
       blob serving never checks `shared_album_members`; Android's shared album detail lists photo ids as TEXT (no grid,
       no viewer); web shows only plain-photo thumbs. Needs: server member access (security review), Android grid +
@@ -237,7 +241,11 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `2c04468a…` from the Q3 deploy, box `bd47dee` — supersedes the Q1 / Q2 / O3 APKs):**
+**Q items (APK `fda3f032…` from the Q4 deploy, box `a2471c7` — supersedes the Q1–Q3 / O3 APKs):**
+- Q4 phone + browser: every album (yours, Favorites/Videos…, a Person, a Memory, a Trip, the Secure Gallery, a
+  secure album, a secure smart album) has a ⋮ with Slideshow. Phone slideshow: advances every 5 s, skips videos,
+  tap shows ✕ / pause / speed / shuffle, screen stays on, Back or ✕ returns to the album. Your own album and a
+  secure album: Rename, Set cover (tap a photo → the album list shows it, on the OTHER client too), Delete.
 - Q1 open a secure album → phone Back = Secure Gallery list (still unlocked); in the viewer Back = the album; in
   Edit Back = leave edit; picker / selection close first.
 - Q2 gallery day headers show a circle while just browsing; one tap selects the whole day (enters selection),
