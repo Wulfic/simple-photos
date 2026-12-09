@@ -344,6 +344,12 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       253db37` · `tar -C web -xzf <B>/web-dist.tgz` · `docker compose up -d --force-recreate`. Verify: HEAD,
       `/health`, restarts 0, migr 54, served APK sha unchanged, `/api/sharing/albums` 401 and
       `POST /api/sharing/albums/x/photos/batch` 401 (not 405) unauthenticated, census.
+      **DEPLOYED 2026-12-09 10:54Z** box `03f431f` (backup `s39-q12b-20261209-105018`, image `rollback-253db37` =
+      `23bd44df3c42`). Verified: HEAD clean, restarts 0, `healthy`, `/health` 200, `/api/sharing/albums` 401,
+      batch POST 401, `/api/no-such-endpoint` 404 JSON, served APK `e8ef5d53…` unchanged, migr 54, photos 17,615 =
+      backup, shared_albums 0, census 0 ERROR / 0 WARN. A second, accidental `backup-db.sh NAME=x` run left a
+      duplicate verified backup `/root/sp-deploy-backups/x-20261209-*` (owner may delete; nothing else touched).
+      **Owner can try it now on the web** (needs a second account to share with). Next: Q12c Android.
 - [x] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
       secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
       secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.
