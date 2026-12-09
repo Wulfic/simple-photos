@@ -36,7 +36,12 @@ class AlbumMenuWiringTest {
         val nav = src("ui/navigation/NavGraph.kt")
         assertTrue(Regex("onSlideshow = \\{ photoIds -> navController.startSlideshow\\(photoIds\\) \\}").findAll(nav).count() == 4)
         assertTrue(nav.contains("Screen.PhotoViewer.createRoute(photoId, albumId, slideshow = true)"))
-        assertTrue(nav.contains("navArgument(\"slideshow\") { type = NavType.BoolType; defaultValue = false }"))
+        // The viewer's arguments are declared once in ViewerNavigation.kt (Q9) and NavGraph uses them.
+        assertTrue(nav.contains("arguments = photoViewerArguments"))
+        assertTrue(
+            src("ui/navigation/ViewerNavigation.kt")
+                .contains("navArgument(\"slideshow\") { type = NavType.BoolType; defaultValue = false }"),
+        )
     }
 
     @Test

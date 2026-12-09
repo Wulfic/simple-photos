@@ -12,7 +12,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.simplephotos.data.album.AlbumPhotoResolver
-import com.simplephotos.data.album.VIEWER_PHOTO_IDS_KEY
+import com.simplephotos.data.album.VIEWER_HANDOFF_ARG
+import com.simplephotos.data.album.takeViewerHandoff
 import com.simplephotos.data.album.pageIndexOf
 import com.simplephotos.data.local.entities.AlbumEntity
 import com.simplephotos.data.local.entities.PhotoEntity
@@ -76,16 +77,23 @@ class PhotoViewerViewModel @Inject constructor(
     /**
      * The launching grid's own resolved order, when it had one (E3a).
      *
-     * Set by `NavGraph` from the previous back-stack entry's `SavedStateHandle`
-     * before this ViewModel is constructed — nav arguments cannot carry a list,
-     * and this is Compose Navigation's channel for one. Non-null only for
+     * Taken from [com.simplephotos.data.album.ViewerHandoffStore] by the route's
+     * `handoff` nonce and kept in this ViewModel's own `SavedStateHandle` (Q9 —
+     * the E3a version rode the back-stack entry's handle, which this ViewModel
+     * never sees, so it was always null). Non-null only for
      * Search / People / Pets / Memories / Trips, whose grids come from server
      * endpoints and therefore have an order neither the album branch nor the
      * gallery branch can reproduce. Null for the gallery and for albums, which
      * the resolver already resolves identically to their grids (E3).
      */
-    private val handoffPhotoIds: List<String>? =
-        savedStateHandle.get<ArrayList<String>>(VIEWER_PHOTO_IDS_KEY)?.takeIf { it.isNotEmpty() }
+    private val handoffPhotoIds: List<String>? = takeViewerHandoff(savedStateHandle).also { ids ->
+        if (ids == null && savedStateHandle.get<String>(VIEWER_HANDOFF_ARG) != null) {
+            // A grid handed a list over but it is gone (evicted). The viewer
+            // still opens, on the resolver's gallery order — say so.
+            Log.w(TAG, "[list] handoff ${savedStateHandle.get<String>(VIEWER_HANDOFF_ARG)} " +
+                "expired; paging the resolver's list instead of the grid's")
+        }
+    }
 
     /**
      * The list the pager swipes through — [ResolvedPhotos.photos], which is
