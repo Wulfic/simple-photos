@@ -8,6 +8,7 @@ import com.simplephotos.data.decodeThumbEnvelope
 
 import android.os.SystemClock
 import android.util.Log
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -255,9 +256,12 @@ class SecureGalleryViewModel @Inject constructor(
         }
     }
 
-    /** Non-empty secure smart albums, recomputed from the aggregate feed. */
-    val smartAlbums: List<SecureSmartAlbum>
-        get() = SecureSmartAlbums.compute(allItems)
+    /**
+     * Non-empty secure smart albums, recomputed only when the feed changes:
+     * Recently Added (Q8) sorts the whole Secure Gallery (11k+ items), which must
+     * not rerun on every recomposition that reads this.
+     */
+    val smartAlbums: List<SecureSmartAlbum> by derivedStateOf { SecureSmartAlbums.compute(allItems) }
 
     // ── Picker source selection ─────────────────────────────────────────────
     // The "Add Photos" picker can draw from the full library OR a specific
