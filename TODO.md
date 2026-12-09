@@ -171,6 +171,59 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       `isFull`), census 0 ERROR / 0 WARN.
 - [ ] **Q4 Album ⋮ menu everywhere, with Slideshow.** Every opened album gets a top-right 3-dot menu with options
       such as Delete; **Slideshow is the big missing one** (both?). [burst-secure-search-slideshow 06-22]
+      **Owner (session 29):** Secure albums too; Shared albums deferred to a new item (Q12) — box has 1 user, 0 shared albums.
+      **Measured (session 29):** web — regular albums have a ⋮ (Rename · Share · Cast · Delete); regular + smart +
+      People/Pets/Memories/Trips have inline slideshow icons; the viewer's ⋮ has "Start Slideshow" in an album. Secure
+      album header has buttons (Select · Add · Delete album), no ⋮, no slideshow. Android — regular album ⋮ = Rename ·
+      Delete; smart albums, People/Pets/Memories/Trips, Secure albums: no ⋮; **no slideshow anywhere on Android**.
+      **Set cover exists nowhere:** the album manifest already syncs `cover_photo_blob_id`, but both album lists show the
+      first member; secure covers are server-computed (first feed item, N3a) and the server has no secure rename either.
+      **Plan (Tier 2, staged commits, one deploy):**
+      1. *Server* — migration 053 `encrypted_galleries.cover_item_id TEXT NULL`; `PATCH /api/galleries/secure/{id}`
+         `{name?, cover_item_id?}` behind `require_secure_access`, owner-scoped, refused on the library (kind) like
+         delete; `cover_item_id` must be an item OF that gallery (400 otherwise), `null` clears. The list SQL publishes
+         the chosen item as the cover while it is still a member, else the first feed item (no FK: removing the item
+         just falls back). Reverse documented in the header + a test that runs it; the old binary ignores the column.
+      2. *Web* — one `AlbumMenu` (⋮) on every album view: Slideshow (+ Shuffle) everywhere; Rename · Set cover ·
+         Delete on user albums (regular: + Share · Cast, as now). Secure album header: the Delete button moves into the
+         ⋮, Rename + Set cover added (PATCH). "Set cover" = pick mode ("Tap a photo to make it the cover"). Album list
+         cards honour the cover while it is a visible member (pure `albumCoverId`, any of the three ids — O9). Secure
+         slideshow must NOT write decrypted secure bytes to IndexedDB (`fullPhotos` cache) — O10 rule.
+      3. *Android slideshow* — a viewer MODE, not a new screen (reuses paging, decrypt, GIFs, bursts): `PhotoViewer`
+         route gets `slideshow`, `SecurePhotoViewer` a parameter. Pure `SlideshowPlan` (photos + GIFs only — web
+         parity; loop; shuffle order) + a timer that advances the pager (manual swipe restarts it), chrome hidden, tap
+         shows controls (pause/play · 3/5/8/10 s · shuffle · close), screen kept on; speed + shuffle remembered.
+      4. *Android menus* — ⋮ on regular (Slideshow · Rename · Set cover · Delete), smart and People/Pets/Memories/Trips
+         (Slideshow, existing actions kept), Secure albums (Slideshow; + Rename · Set cover · Delete on custom albums).
+         Album list cards + Room/manifest honour the cover (`coverPhotoLocalId` already round-trips the manifest).
+      Tests: server (PATCH auth/ownership/library refusal/foreign item → 400, list prefers the cover, falls back after
+      removal, migration reverse runs); web vitest (albumCoverId, slideshow order, menu item sets per album kind, no IDB
+      write for secure); Android JVM (SlideshowPlan order/skip/shuffle/loop, cover resolution, menu sets per kind,
+      a Robolectric pager-advance test). Watch each RED first.
+      **Not doing:** Shared albums (Q12), slideshow transitions on Android (pager slide only), videos in the slideshow
+      (web skips them too), cover for smart albums, music.
+      **Rollback:** image `rollback-<box HEAD>` + DB backup before deploy; the column is additive (reverse in 053's
+      header, only needed if a pre-053 binary must also forget covers — it runs fine with the column).
+      **Done:** server `b2e51e5` (PATCH + migr 053; 836 unit tests, cover test watched RED) · web `18ce48f` (AlbumMenu
+      everywhere, Set cover, secure rename/slideshow with persist=false; vitest 596/0, tsc 0, wiring watched RED 4/5) ·
+      Android `f33a26e` (slideshow mode in both viewers, ⋮ everywhere, cover; JVM 708/0, lint 0 errors, RED 6) ·
+      E2E `e0bad73` test_120 6/6 + secure E2E files 74/0. Also fixed on the way: Android `renameAlbum` wrote the
+      caller's possibly-stale entity back (could drop an add made since); web Slideshow's two silent catches now log.
+      **Found, not fixed (pre-existing):** the web viewer's preload (`usePhotoPreload`) caches decrypted SECURE photos
+      in IndexedDB `fullPhotos` until logout — the Q4 secure slideshow does not, the viewer still does. Owner call.
+      **Deploy (session 29):** box `bd47dee` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets`
+      (APK built locally + staged; server rebuilt — **migration 053** runs at start: one nullable column on
+      `encrypted_galleries`, 7 rows). Before: `backup-db.sh` NAME=s29-q4 ROLLBACK_TAG=rollback-bd47dee.
+      Blast radius: secure album list SQL (covers) + one new route; nothing deletes. **Undo:** `docker tag
+      simple-photos-server:rollback-bd47dee simple-photos-server:latest` · `git reset --hard bd47dee` ·
+      `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker compose up -d
+      --force-recreate` (the old binary runs with the 053 column; to also drop it: 053's documented reverse on the
+      DB, or restore `<B>/simple-photos.db`). Verify: HEAD, `/health`, restarts 0, migr 53, served APK sha = local,
+      census, PATCH on a non-existent id → 404 JSON (route mounted, owner-scoped).
+- [ ] **Q12 Shared albums are half-built** (found in Q4, session 29). A member cannot load the owner's photos — photo /
+      blob serving never checks `shared_album_members`; Android's shared album detail lists photo ids as TEXT (no grid,
+      no viewer); web shows only plain-photo thumbs. Needs: server member access (security review), Android grid +
+      viewer, then the Q4 ⋮ + Slideshow. Box today: 1 user, 0 shared albums — low priority until a second user exists.
 - [ ] **Q5 Multi-window: grey out "New window" at the limit** instead of saying "limit reached". [#21 todo2]
 - [ ] **Q6 Panoramic photos still misdetected** (both directions? measure). [item07 pano false positives 07-01]
 - [ ] **Q7 Viewer zoom-out drifts off screen forever.** Zooming out should stay snapped to the photo (min scale
