@@ -231,7 +231,7 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
 - [ ] **Q13 Web viewer caches decrypted SECURE photos on disk** (found in Q4). `usePhotoPreload` writes decrypted
       secure neighbours into IndexedDB `fullPhotos` until logout. **Owner (session 30): memory only** — decrypted
       secure bytes never touch IndexedDB; a re-swipe may re-download. Also purge any secure entries already cached.
-- [ ] **Q5 Multi-window: grey out "New window" at the limit** instead of saying "limit reached". [#21 todo2]
+- [x] **Q5 Multi-window: grey out "New window" at the limit** instead of saying "limit reached". [#21 todo2]
       **Measured (session 30):** Android only — the profile menu (`AppHeader.UserMenu`) is already `enabled = false` at
       the cap but relabels itself "New Window (limit reached)"; the viewers' "Open in new window" items already just grey
       out. Not a counter bug: MainActivity has two entry points only (launcher, New Window — no PendingIntents), and
@@ -248,6 +248,9 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       simple-photos-server:latest` · `git reset --hard a2471c7` · `tar -C web -xzf <B>/web-dist.tgz` ·
       `cp <B>/simple-photos.apk downloads/` · `docker compose up -d --force-recreate`. Verify: HEAD, `/health`,
       restarts 0, served APK sha = local build, census.
+      **DEPLOYED 2026-12-09 00:27Z** box `57211e0` (backup `s30-q5-20261209-002504`, image `rollback-a2471c7` =
+      `46ddd32b0160`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
+      404 JSON, served APK sha `3cbe9473…` = local build = downloaded, census 0 ERROR / 0 WARN.
 - [ ] **Q6 Panoramic photos still misdetected** (both directions? measure). [item07 pano false positives 07-01]
 - [ ] **Q7 Viewer zoom-out drifts off screen forever.** Zooming out should stay snapped to the photo (min scale
       = fit, re-centre on release) (both?).
@@ -260,7 +263,9 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       it. [O7 secure token renewal, web secure token, biometric item17]
 
 ## 3. Owed checks (shipped + deployed; only the look is left)
-**Q items (APK `fda3f032…` from the Q4 deploy, box `a2471c7` — supersedes the Q1–Q3 / O3 APKs):**
+**Q items (APK `3cbe9473…` from the Q5 deploy, box `57211e0` — supersedes the Q1–Q4 / O3 APKs):**
+- Q5 phone: open a second window (profile menu → New Window), then in either window the profile menu shows
+  "New Window" greyed out (no "limit reached"); close one window → it is tappable again.
 - Q4 phone + browser: every album (yours, Favorites/Videos…, a Person, a Memory, a Trip, the Secure Gallery, a
   secure album, a secure smart album) has a ⋮ with Slideshow. Phone slideshow: advances every 5 s, skips videos,
   tap shows ✕ / pause / speed / shuffle, screen stays on, Back or ✕ returns to the album. Your own album and a
