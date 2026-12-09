@@ -25,6 +25,7 @@ import BurstStrip from "../components/viewer/BurstStrip";
 import MotionVideoOverlay from "../components/viewer/MotionVideoOverlay";
 import PanoramaViewer from "../components/viewer/PanoramaViewer";
 import useZoomPan from "../hooks/useZoomPan";
+import { visibleContentSize, zoomTransform } from "../utils/zoomPan";
 import usePhotoPreload from "../hooks/usePhotoPreload";
 import { resolveViewerHint, streamBlobIdOf } from "../api/mediaStream";
 import useViewerMedia from "../hooks/useViewerMedia";
@@ -341,14 +342,20 @@ export default function Viewer() {
   } = useViewerEdit(viewerContainerRef);
 
   // ── Zoom state (from hook) ─────────────────────────────────────────────
+  // Zoom is bounded to what is visible at 1× — the saved crop, rotated (Q7).
+  const getZoomContentSize = useCallback(() => {
+    const img = viewImgRef.current;
+    if (!img) return null;
+    const crop = cropData ? { x: cropData.x, y: cropData.y, w: cropData.width, h: cropData.height } : null;
+    return visibleContentSize(img.naturalWidth, img.naturalHeight, crop, cropData?.rotate ?? 0);
+  }, [cropData, viewImgRef]);
   const {
-    zoomScale, setZoomScale,
-    zoomOrigin, setZoomOrigin,
-    panOffset, setPanOffset,
-    lastTapTime, pinchStartDist, pinchStartScale, panStart,
+    zoom, setZoom, zoomScale,
+    getBounds, focalFromClient,
+    lastTapTime, pinchStart, panStart,
     handleDoubleClickZoom,
     handleWheel,
-  } = useZoomPan(id, editMode, viewerContainerRef);
+  } = useZoomPan(id, editMode, viewerContainerRef, getZoomContentSize);
 
   // ── Preload cache for adjacent photos ──────────────────────────────────
   // Secure items never enter `db.photos`, so the preloader can only learn that
@@ -641,11 +648,9 @@ export default function Viewer() {
 
   // ── Swipe / pinch / double-tap (from hook) ─────────────────────────────
   const { swiped, handleTouchStart, handleTouchMove, handleTouchEnd } = useSwipeNavigation({
-    editMode, zoomScale,
-    setZoomScale: (fn) => setZoomScale(fn(zoomScale)),
-    setZoomOrigin, panOffset, setPanOffset,
-    pinchStartDist, pinchStartScale, panStart, lastTapTime,
-    viewerContainerRef, goPrev, goNext,
+    editMode, zoom, setZoom, getBounds, focalFromClient,
+    pinchStart, panStart, lastTapTime,
+    goPrev, goNext,
     showInfoPanel, setShowInfoPanel,
     navigateBack: () => navigate(-1),
   });
@@ -999,10 +1004,13 @@ export default function Viewer() {
                       ...(transformParts.length > 0 ? { transform: transformParts.join(" ") } : {}),
                     };
                   })() : {
-                    ...(cropData && zoomScale <= 1 ? cropZoomStyle : {}),
+                    // The saved crop stays on while zoomed (it used to drop, showing
+                    // the cropped-away area); the zoom is the OUTER transform, about
+                    // the centre, in screen px (Q7).
+                    ...(cropData ? cropZoomStyle : {}),
                     ...(zoomScale > 1 ? {
-                      transform: `scale(${zoomScale}) translate(${panOffset.x / zoomScale}px, ${panOffset.y / zoomScale}px)`,
-                      transformOrigin: `${zoomOrigin.x}% ${zoomOrigin.y}%`,
+                      transform: `${zoomTransform(zoom)}${cropData && cropZoomStyle.transform ? ` ${cropZoomStyle.transform}` : ""}`,
+                      transformOrigin: "50% 50%",
                       cursor: "grab",
                     } : {}),
                   }),
