@@ -252,6 +252,57 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       `46ddd32b0160`). Verified: HEAD clean, restarts 0, `healthy`, `/health` + `/api/health` 200, `/api/no-such-endpoint`
       404 JSON, served APK sha `3cbe9473…` = local build = downloaded, census 0 ERROR / 0 WARN.
 - [ ] **Q6 Panoramic photos still misdetected** (both directions? measure). [item07 pano false positives 07-01]
+      **Measured (session 31)** read-only on a DB snapshot + the files (scratchpad `q6_measure.sh`, `q6_probe.sh`):
+      38 photos tagged (33 panorama, 5 equirectangular). **28 of the 33 panoramas are phone backups and all 28 are
+      wrong:** 22 Samsung S21+ `4032x1816` (20:9 camera mode, ordinary photos) and 6 tall Tumblr images in the Secure
+      Gallery (`~760x2048`). The SAME 20:9 photos imported via the server are untagged (33 of them) — so the same kind
+      of photo shows PANO or not depending on how it arrived. **Cause:** Android's `MediaSubtypeDetector.aspectFallback`
+      still has the pre-July rules (wide ≥ 2.0, tall ≥ 2.5 = pano); the server dropped both (item #7 Strict 2.5, #29 no
+      tall rule) and `register-encrypted` stores the phone's subtype verbatim. **360° viewer on flat panos:** 3 Pixel
+      `PANO_*.vr.jpg` files declare `ProjectionType=equirectangular` but cover only part of the sphere (cropped 660 of
+      9266 px wide) — they open in the sphere viewer; 2 of them are vertical. The 2 full spheres (8192x4096,
+      8704x4352) are right. **Missed panos: no evidence.** Server rows ≥ 2.5 left untagged are all < 2048 px (FB/web
+      banners). Samsung panos carry a `Panorama_Shot_Info` trailer marker: 2 of 588 server-side Samsung photos have
+      it, both already tagged — no Samsung pano is missed there. Odd one: HTC `IMAG0334.jpg` 3348x1590 (2015), no marker.
+      Also: Android's chunked-upload path only scans a header prefix, so trailer markers (Samsung motion AND pano)
+      are never seen on that path.
+      **Owner (session 31, shown the examples):** un-tag all 28 (undoable); partial spheres → flat panorama viewer
+      (360° only when the photo covers the full width); no known missed pano — IMAG0334 stays as is.
+      **Plan (Tier 1+, server + Android, one deploy):**
+      1. *Server detection* — `extract_xmp_subtype`: `ProjectionType=equirectangular` whose
+         `CroppedAreaImageWidthPixels` < 98 % of `FullPanoWidthPixels` is a PARTIAL sphere ⇒ `panorama`. Fields missing ⇒
+         `equirectangular` as now.
+      2. *Server repair* — `repair_pano_subtypes_v2` at boot, latched `pano_repair_v2` (next to the #29 repair):
+         (a) phone rows (`file_path=''`, bytes unreadable) tagged `panorama` with known dims are re-judged by the Strict
+         dimension rule — `None` ⇒ un-tag; (b) server rows tagged `equirectangular` re-read their XMP — partial ⇒
+         `panorama`. Never touches `none` (manual), unknown dims, or rows whose tag changed meanwhile (`WHERE subtype =
+         old`). One `BEGIN IMMEDIATE` transaction: the updates + an undo record `pano_repair_v2_undo` (JSON id/old/new)
+         + the latch; error ⇒ rollback, no latch, retry next boot. `PANO_REPAIR_V2_UNDO_SQL` restores it (tested).
+         Clients pick it up through the `photos` UPDATE trigger → change log → delta sync (Android applies null too).
+         Expected on the box: 28 un-tagged + 3 equirectangular → panorama (dry-run the SELECT on a snapshot first).
+      3. *Android detection* — `MediaSubtypeDetector` gets the server's Strict rule (360° 2:1 ≥ 4000 first, then ≥ 2.5
+         wide, never tall) and the partial-sphere rule. Same vectors as the server tests.
+      Tests (watch RED first): server — partial/full sphere XMP, repair un-tags 4032x1816 + tall phone rows, keeps
+      a ≥ 2.5 phone pano, `none`, unknown dims, server panorama rows; latch ⇒ second run no-op; undo SQL restores.
+      Android — 4032x1816 / 762x2048 ⇒ null, 12096x3216 ⇒ panorama, 8192x4096 ⇒ 360°, partial XMP ⇒ panorama.
+      **Not doing:** Samsung `Panorama_Shot_Info` marker detection (no missed pano found; revisit on a report); the
+      chunked-upload trailer gap (separate item); changing the `ai_enabled=false` Loose mode; IMAG0334.
+      **Rollback:** image `rollback-<box HEAD>` + DB backup before deploy; data: `PANO_REPAIR_V2_UNDO_SQL` (in subtype.rs)
+      on the live DB, or per photo via the info panel's type override. Old binaries ignore the latch/undo keys.
+      **Done:** server `83d4e4e` (partial-sphere rule + `pano_repair.rs`; 6 new tests, 3 watched RED on the partial
+      sphere; full suite 842/0, clippy 0) · Android `ca4d779` (Strict + partial rule; 5 new tests, 3 RED: 20:9, tall,
+      partial; JVM 715/0, lint 0 errors). **Dry-run on a fresh live snapshot:** owner has no `ai_enabled` override ⇒
+      Strict; (a) selects exactly the 28 measured rows (0 phone panoramas kept); (b) 5 server 360° rows, the XMP probe
+      says 3 partial (`.vr.jpg`) ⇒ panorama, 2 full spheres stay.
+      **Deploy (session 31):** box `57211e0` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets -Yes`
+      (APK built locally + staged; server rebuilt; no migration). The repair runs once at start. Before: `backup-db.sh`
+      NAME=s31-q6 ROLLBACK_TAG=rollback-57211e0. Blast radius: `photo_subtype` on 31 rows (badge + which viewer opens);
+      nothing deleted. **Undo:** data — `PANO_REPAIR_V2_UNDO_SQL` on the live DB (or restore `<B>/simple-photos.db`);
+      code — `docker tag simple-photos-server:rollback-57211e0 simple-photos-server:latest` · `git reset --hard 57211e0`
+      · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker compose up -d
+      --force-recreate` (the old binary ignores the latch; it would NOT re-tag). Verify: HEAD, `/health`, restarts 0,
+      served APK sha = local, census, log line `[pano-repair] … committed` with untagged=28 to_flat_panorama=3, DB:
+      0 phone panoramas below 2.5:1, 2 equirectangular, `pano_repair_v2_undo` has 31 entries.
 - [ ] **Q7 Viewer zoom-out drifts off screen forever.** Zooming out should stay snapped to the photo (min scale
       = fit, re-centre on release) (both?).
 - [ ] **Q8 Secure Gallery: a "Recently added" section** like the main library.
