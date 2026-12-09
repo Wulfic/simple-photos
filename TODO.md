@@ -390,6 +390,37 @@ named it; "both?" = check web too. Prior notes to read first are in brackets.
       404, served APK sha `a5b6dd51…` = local build, served JS: 1 chunk with the centre-origin zoom, 0 with the old
       pointer-following origin, census 0 ERROR / 0 WARN.
 - [ ] **Q8 Secure Gallery: a "Recently added" section** like the main library.
+      **Measured (session 34):** the main library's "Recently Added" is a smart album pinned FIRST on the Albums page
+      (web `smart-recent`, Android `smart-recents`): the 100 newest TILES by add time (bursts collapsed before the cap),
+      cover = newest added, a user-chosen sort only reorders those 100. The Secure Gallery list already shows secure
+      smart albums (Photos / GIFs / Videos / Audio) from twin pure modules `secureSmartAlbums.ts` / `SecureSmartAlbums.kt`;
+      both pages then do `filter(allItems, id)` → collapse bursts → `sortSecureItems` (null = keep order), and the grid,
+      viewer pager and slideshow read that list. Both DTOs already carry `added_at`; on the Secure Gallery feed it is the
+      photo's OLDEST membership = when it entered Secure (server `collapse_by_clone`; migr 048 copied the original times).
+      Live DB snapshot (read-only): 11,434 secure photos, 11,434 distinct `added_at` (11-26 8,111 · 08-07 3,250 · 12-08 39
+      · 12-01 27 · 12-03 7); the 100th newest has no tie. Formats: µs and ns fractions, all `+00:00`.
+      **Plan (web + Android, no server; one deploy):** a `secure-smart-recent` "Recently Added" def, FIRST in both def
+      lists. `filter`: stable sort by `added_at` DESC (text compare — the server's own `ORDER BY gi.added_at`; ties keep
+      the feed's date order), then keep the first 100 TILES (tile = `burst_id` or the item) with every frame of a kept
+      burst, so the page's collapse + burst badge still work. `compute`: count = tiles kept (≤ 100, like the main one),
+      cover = newest added. Nothing else changes: title, deep link, ⋮/Slideshow, removal (= Move out of Secure, like any
+      smart view) and sort already key off `isSmart`/the def list.
+      Tests (watch RED): same vectors both clients — added order ≠ date order ⇒ recents ordered by added_at; 105 items ⇒
+      100; a burst counts once and keeps all its frames; a burst past the cap is dropped whole; count/cover; def order.
+      **Not doing:** a server endpoint (the full feed is already loaded), a "Recently Added" source in the add pickers,
+      changing the raw counts of the other secure smart albums.
+      **Rollback:** revert the commits + redeploy (client-only; no data touched).
+      **Done:** web `df7cb3f` · Android `26c3039` — 8 new tests per client on shared vectors, watched RED (8 of 18 on
+      each); web cap mutated out ⇒ 4 RED. Also: the smart albums are now memoised on the feed on both clients (web
+      `useMemo`; Android `derivedStateOf` instead of a getter) — Recently Added sorts all 11k+ items and must not rerun on
+      every render/recomposition. Web 637/0, `tsc -b` 0, build 0; JVM 738/0, lint 0 errors.
+      **Deploy (session 34):** box `eae3abe` → `dev` HEAD via `deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets -Yes`
+      (web rebuilt + APK built locally and staged; server code unchanged, no migration). Before: `backup-db.sh`
+      NAME=s34-q8 ROLLBACK_TAG=rollback-eae3abe. Blast radius: the Secure Gallery album list + one new smart view on both
+      clients; no server data. **Undo:** `docker tag simple-photos-server:rollback-eae3abe simple-photos-server:latest` ·
+      `git reset --hard eae3abe` · `tar -C web -xzf <B>/web-dist.tgz` · `cp <B>/simple-photos.apk downloads/` · `docker
+      compose up -d --force-recreate`. Verify: HEAD, `/health`, restarts 0, served APK sha = local build, served JS has
+      `secure-smart-recent`, census.
 - [ ] **Q9 Smart albums (People, Memories, Trips): swiping in the viewer doesn't show the album's items.** Opening
       a photo then scrolling walks something else instead of that album's list. [E3/E3a viewer resolver]
 - [ ] **Q10 Android: screen off ⇒ playing video must pause** (it keeps playing). [O5 autoplay]
