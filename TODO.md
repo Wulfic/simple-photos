@@ -124,7 +124,7 @@ crash since 12-02). Goal: a full suite whose reds are all explained, and the sta
       Verified after the fixes: test_06/18/20/68/93 together 118 passed, 2 failed (= test_18 scan, S2); unit 860/0,
       clippy 0, fmt clean. **Open flake:** the new unit test `a_jpeg_named_tiff_converts_through_convert_file` failed
       3× in full `cargo test` right after the change, then 0/18 runs — its Err now carries FFmpeg's reason if it recurs.
-- [ ] **S2 Order-dependent reds** (test_18 scan, test_10, test_121, test_99, test_06 backup): run each after the
+- [x] **S2 Order-dependent reds — DONE `b29d396` (session 44)** (test_18 scan, test_10, test_121, test_99, test_06 backup): run each after the
       files that precede it in the full order, find the leaking state, fix the test (or the server, if test_121
       shows a real F15 gap). **S3 Windows env** (test_15, test_72) as in the table.
       **S2 findings (session 44)** — all test-side; no server change:
