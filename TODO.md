@@ -178,6 +178,12 @@ crash since 12-02). Goal: a full suite whose reds are all explained, and the sta
       deny.toml): **RUSTSEC-2026-0459** SQLite WAL — no patched bundled-sqlcipher exists (0.39 ships SQLite 3.53.4),
       needs an attacker-written DB+WAL; **RUSTSEC-2026-0543** chrono unmaintained, no fix. CI builds pin Rust **1.88** —
       0 crates declare a newer MSRV; our own code is checked with `cargo +1.88 clippy`.
+      **Deployed (session 45) 10:03Z:** box `2864905` → `2b0b92c` (`deploy-fresh.ps1 -Branch dev -NoWipe -SkipAssets
+      -Yes`, `-DryRun` first). Backup `s45-v180-20261210-095213` (quick_check ok, counts = live: 17,618 photos / 22,748
+      secure / 54,301 blobs, migr 54), image `rollback-2864905` = `ab99eb84`. Verified: v1.8.0 in log + setup/status,
+      new image `3198f2fc`, served APK `edcac5e9…` = local build, R2 string in binary, census 0 ERROR / 0 WARN, no new
+      migration. Box disk 84% (6.6 GB free) — unchanged by the build. Docker's dep-cache stub stage now prints
+      cargo "unused dependency" warnings for every crate (newer cargo in `rust:1`) — noise, not the real build.
       **Rollback:** box = `docker tag simple-photos-server:rollback-2864905 …:latest` + DB backup s45-v180; release = the
       pipeline is the only writer to main (previous main tip `e15bfaf` stays reachable via its sha / reflog on GitHub).
 **Not doing:** new features; changing server behaviour to suit a stale test; CI wiring.
