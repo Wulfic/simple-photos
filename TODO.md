@@ -95,6 +95,45 @@ image + verification); APK built for the owner; one O/Q item per section, stop a
       0 ERROR, 30 WARN = the purge's own start/complete pair × 15. Container not restarted. The GIF undo endpoint now
       answers "purged" for these runs — by design.
 
+**Session 43 (2026-12-09) — owner picked "Full E2E health pass". Stop after each section.**
+Last full run was 11-25 (F8): 54 failed / 59 errors, all pre-existing (44 errors = tests opening the SQLCipher DB
+with plain `sqlite3`); every section since ran only its touched files. Box is clean (census 0 ERROR; no client
+crash since 12-02). Goal: a full suite whose reds are all explained, and the stale ones fixed.
+- [ ] **S1 Measure (no code change).** Explicit `cargo build --release` in PowerShell; verify the exe is HEAD's
+      (mtime + contains the R2 string "Move out of Secure" — the conftest 5-min reuse / worktree-exe traps). Full
+      `pytest tests -rA` streamed to a scratchpad log (no `--maxfail`, no `Select-Object` buffering). Every failure
+      re-run alone ×2 ⇒ classify: **stale test** (asserts pre-change behaviour / harness bug, e.g. plain sqlite3 on
+      SQLCipher), **flake** (passes alone / intermittent), **env** (needs SMB creds, GPU…), **server bug**. Result =
+      a table here (file, count, class, cause, planned fix). Then STOP and report.
+      **S1 DONE (session 43).** Full run on `95c9c46`: **1650 passed / 24 failed / 20 errors / 31 skipped, 55 min**
+      (11-25: 54 failed / 59 errors). Each failing file re-run alone. Fixed while measuring (needed real data):
+      | File | n | Class | Cause | Status |
+      |---|---|---|---|---|
+      | test_20 TIFF date ×2 | 2 | **server bug (Windows)** | `\\?\` canonical path ⇒ FFmpeg decodes by extension; JPEG-as-.tiff 500 | **fixed `8e30b58`** |
+      | test_93 cache headers | 15 E | stale fixture | its red TIFF = `generate_test_tiff()` bytes ⇒ dedup into test_18's row | **fixed `e6a8c8f`** |
+      | test_68 pano aspect | 4 | stale test | asserted 2.0 + tall rules; server Strict 2.5 since July/#29/Q6 | **fixed `e6a8c8f`** |
+      | test_06 decryptable_primary | 1 | stale test | compared vs `new_blob_id`, which IS the published id since Z1f | **fixed `e6a8c8f`** |
+      | test_18 audio ×6 (alone only) | 6 | order-dependent | `audio_backup_enabled` default off; passed only after test_13 | **fixed `e6a8c8f`** |
+      | test_18 scan ×2–3 | 3 | order-dependent | pass alone (4/4); fail after test_06…: admin list `[]` / registered 0 | **S2** |
+      | test_10 recovery sync | 1 | order-dependent | 153 photos vs expected 135 — counts other files' photos; passes alone | **S2** |
+      | test_121 unchanged 2nd sync | 1 | order-dependent | re-sent 1 item (F15 assert); passes alone — check it's not a real F15 hole | **S2** |
+      | test_99 diag ×4 | 4 | order-dependent | `POST …/backup/servers/:id/sync` 400; passes alone | **S2** |
+      | test_06 decryptable_on_backup | 1 | order-dependent | backup 404 for the item blob; passes alone | **S2** |
+      | test_15 storage disconnect ×7 | 7 | env (Windows) | `chmod 0o000` on a dir is a no-op on Windows | **S3**: simulate by renaming the root away (portable), not a skip |
+      | test_72 docker primary ×5 | 5 E | env (Windows) | `os.getuid()` + `--network host` are Linux-only | **S3**: port-map + host.docker.internal on Windows, or explicit skip if that can't work |
+      Verified after the fixes: test_06/18/20/68/93 together 118 passed, 2 failed (= test_18 scan, S2); unit 860/0,
+      clippy 0, fmt clean. **Open flake:** the new unit test `a_jpeg_named_tiff_converts_through_convert_file` failed
+      3× in full `cargo test` right after the change, then 0/18 runs — its Err now carries FFmpeg's reason if it recurs.
+- [ ] **S2 Order-dependent reds** (test_18 scan, test_10, test_121, test_99, test_06 backup): run each after the
+      files that precede it in the full order, find the leaking state, fix the test (or the server, if test_121
+      shows a real F15 gap). **S3 Windows env** (test_15, test_72) as in the table.
+- [ ] **S2+ Fix by cluster** — one commit per cluster, decided from S1's table. Rules: never delete a test or
+      weaken it to green; a stale test is rewritten to the current, deliberate behaviour (cite the decision); a
+      server bug gets RED-first proof; env-gated tests skip with an explicit reason, never silently.
+- [ ] **Sz Deploy** — only after the suite is explained; ships the pending R1 (box sh) + R2 (409 text) too.
+**Not doing:** new features; changing server behaviour to suit a stale test; CI wiring.
+**Rollback:** S1 changes nothing; each fix commit reverts alone.
+
 **Waiting on an event**
 - [ ] **N2 Server stops answering until restarted** (browser spins then times out; process alive).
       N2a watchdog deployed 11-26 (`af5ffca`), diagnostics only. **On the next death:** grep
