@@ -159,7 +159,7 @@ crash since 12-02). Goal: a full suite whose reds are all explained, and the sta
 - [ ] **S2+ Fix by cluster** — one commit per cluster, decided from S1's table. Rules: never delete a test or
       weaken it to green; a stale test is rewritten to the current, deliberate behaviour (cite the decision); a
       server bug gets RED-first proof; env-gated tests skip with an explicit reason, never silently.
-- [ ] **Sz Deploy + release v1.8.0 (session 45, owner: "deploy and push to main as version 1.8.0").**
+- [x] **Sz Deploy + release v1.8.0 — DONE (session 45, owner: "deploy and push to main as version 1.8.0").**
       "Push to main" = the existing tag pipeline (pipeline.yml): CodeQL → security → CI → **sync dev→main
       (release-clean, force-with-lease)** → .deb/.exe/.apk → GitHub release → `cleanup-releases` deletes every other
       release + v* tag (keeps v1.8.0 + assets-models). NOT a hand push to main (would skip the CodeQL/audit gate).
@@ -184,6 +184,11 @@ crash since 12-02). Goal: a full suite whose reds are all explained, and the sta
       new image `3198f2fc`, served APK `edcac5e9…` = local build, R2 string in binary, census 0 ERROR / 0 WARN, no new
       migration. Box disk 84% (6.6 GB free) — unchanged by the build. Docker's dep-cache stub stage now prints
       cargo "unused dependency" warnings for every crate (newer cargo in `rust:1`) — noise, not the real build.
+      **Released:** tag `v1.8.0` on `656085f`, pipeline run 48521256444 all 31 jobs green (CodeQL ×4, security gate,
+      gitleaks, CI incl. 1.88 + E2E smoke). main = `bf8d070` "sync: dev → main (release-clean)" (no tests/TODO/AGENTS).
+      Release "Simple Photos 1.8.0" (Latest): .exe 91.8 MB, .apk 13.9 MB (release build ≠ box debug APK), .deb 80.7 MB,
+      SHA256SUMS. cleanup-releases left only v1.8.0 + assets-models (v1.7.1 etc. gone by design; local copies dropped
+      by my `fetch --prune-tags` — commits remain on dev, e.g. `git tag v1.7.1 992e8a8`).
       **Rollback:** box = `docker tag simple-photos-server:rollback-2864905 …:latest` + DB backup s45-v180; release = the
       pipeline is the only writer to main (previous main tip `e15bfaf` stays reachable via its sha / reflog on GitHub).
 **Not doing:** new features; changing server behaviour to suit a stale test; CI wiring.
