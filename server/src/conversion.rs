@@ -878,14 +878,22 @@ pub async fn convert_file(
         return Err("Output path escapes its parent directory".into());
     }
 
-    let input_str = canonical_input
+    // Hand FFmpeg the plain form of the path. On Windows `canonicalize` returns
+    // a verbatim `\\?\C:\…` path, and FFmpeg then picks the decoder from the
+    // extension instead of probing the bytes: a JPEG named `.tiff`/`.heic`
+    // converts fine from `C:\…` but fails "Invalid data" from `\\?\C:\…`
+    // (session 43, test_20). `simplified` keeps the verbatim form only where
+    // the plain one would mean something else, and is a no-op off Windows.
+    let input_str = dunce::simplified(&canonical_input)
         .to_str()
         .ok_or("Invalid input path encoding")?;
-    let output_str = canonical_output
+    let output_str = dunce::simplified(&canonical_output)
         .to_str()
         .ok_or("Invalid output path encoding")?;
 
-    let success = match target.category {
+    // `Err(reason)` carries FFmpeg's own error (exit status + stderr tail) so
+    // the caller's log / 500 says WHY; the video path logs its reason itself.
+    let outcome: Result<(), String> = match target.category {
         MediaCategory::Image => convert_image(input_str, output_str).await,
         MediaCategory::Video => {
             let gpu = gpu_config();
@@ -901,14 +909,16 @@ pub async fn convert_file(
                 None,
             )
             .await
+            .then_some(())
+            .ok_or_else(|| "video transcode failed (see the GPU transcode log)".to_string())
         }
         MediaCategory::Audio => convert_audio(input_str, output_str).await,
     };
 
-    if !success {
+    if let Err(reason) = outcome {
         let _ = tokio::fs::remove_file(&canonical_output).await;
         return Err(format!(
-            "Conversion failed for '{}' → .{}",
+            "Conversion failed for '{}' → .{}: {reason}",
             canonical_input
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -938,23 +948,50 @@ pub async fn convert_file(
 /// demuxer and decodes the still image with the built-in HEVC decoder, so no
 /// libheif build flag is needed. (RAW camera formats are intentionally
 /// unsupported — they'd require per-vendor decoders we don't ship.)
-async fn convert_image(input: &str, output: &str) -> bool {
+async fn convert_image(input: &str, output: &str) -> Result<(), String> {
     tracing::debug!(input = %input, output = %output, "Image conversion: starting JPEG conversion");
     // FFmpeg: high-quality JPEG output (-q:v 2 ≈ 92% quality).
     let mut cmd = crate::process::background_command("ffmpeg");
     cmd.args(["-y", "-i", input, "-q:v", "2", output])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let ffmpeg =
-        crate::process::status_with_timeout(&mut cmd, std::time::Duration::from_secs(600)).await;
+        .stdout(std::process::Stdio::null());
+    let result =
+        crate::process::run_with_timeout(&mut cmd, std::time::Duration::from_secs(600)).await;
 
-    let ok = matches!(ffmpeg, Ok(s) if s.success());
-    if ok {
-        tracing::debug!(input = %input, "Image conversion: FFmpeg JPEG conversion succeeded");
-    } else {
-        tracing::warn!(input = %input, "Image conversion failed");
+    match ffmpeg_failure_reason(&result) {
+        None => {
+            tracing::debug!(input = %input, "Image conversion: FFmpeg JPEG conversion succeeded");
+            Ok(())
+        }
+        Some(reason) => {
+            tracing::warn!(input = %input, ffmpeg_error = %reason, "Image conversion failed");
+            Err(reason)
+        }
     }
-    ok
+}
+
+/// `None` when an FFmpeg run succeeded; otherwise why it failed — the exit
+/// status plus the last lines of its stderr, or the spawn/timeout error.
+///
+/// Every converter used to discard stderr (`Stdio::null()`), so a failed
+/// conversion logged only "failed" and a 500 with no cause (session 43: TIFF
+/// uploads failing intermittently on Windows were undiagnosable).
+fn ffmpeg_failure_reason(result: &Result<std::process::Output, String>) -> Option<String> {
+    match result {
+        Ok(out) if out.status.success() => None,
+        Ok(out) => Some(format!(
+            "{}; stderr tail:\n{}",
+            out.status,
+            stderr_tail(&out.stderr, 10)
+        )),
+        Err(e) => Some(e.clone()),
+    }
+}
+
+/// The last `n` lines of a process's stderr, lossily decoded.
+fn stderr_tail(stderr: &[u8], n: usize) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
 /// Transcode a video to an explicit ladder rung (#49).
@@ -1092,19 +1129,7 @@ pub(crate) async fn convert_video(
             }
 
             // Log the actual FFmpeg error so operators can diagnose failures.
-            let ffmpeg_stderr = match &result {
-                Ok(out) => String::from_utf8_lossy(&out.stderr).to_string(),
-                Err(e) => e.clone(),
-            };
-            let last_lines: String = ffmpeg_stderr
-                .lines()
-                .rev()
-                .take(10)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("\n");
+            let last_lines = ffmpeg_failure_reason(&result).unwrap_or_default();
 
             if !fallback_to_cpu {
                 tracing::error!(
@@ -1149,29 +1174,31 @@ pub(crate) async fn convert_video(
         video_threads,
         rung,
     ))
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null());
-    let status = crate::process::status_with_timeout(&mut cmd, CPU_TRANSCODE_TIMEOUT).await;
-    let ok = matches!(status, Ok(s) if s.success());
-    if ok {
-        tracing::info!(
-            input = %input,
-            elapsed_ms = cpu_start.elapsed().as_millis(),
-            "GPU transcode: CPU software encoding succeeded"
-        );
-    } else {
-        tracing::error!(
-            input = %input,
-            elapsed_ms = cpu_start.elapsed().as_millis(),
-            "GPU transcode: CPU software encoding failed"
-        );
+    .stdout(std::process::Stdio::null());
+    let result = crate::process::run_with_timeout(&mut cmd, CPU_TRANSCODE_TIMEOUT).await;
+    match ffmpeg_failure_reason(&result) {
+        None => {
+            tracing::info!(
+                input = %input,
+                elapsed_ms = cpu_start.elapsed().as_millis(),
+                "GPU transcode: CPU software encoding succeeded"
+            );
+            true
+        }
+        Some(reason) => {
+            tracing::error!(
+                input = %input,
+                elapsed_ms = cpu_start.elapsed().as_millis(),
+                ffmpeg_error = %reason,
+                "GPU transcode: CPU software encoding failed"
+            );
+            false
+        }
     }
-    ok
 }
 
 /// Audio → MP3 (LAME).
-async fn convert_audio(input: &str, output: &str) -> bool {
-    tracing::debug!(input = %input, output = %output, "Audio conversion: starting MP3 conversion");
+async fn convert_audio(input: &str, output: &str) -> Result<(), String> {
     tracing::debug!(input = %input, output = %output, "Audio conversion: starting MP3 conversion");
     let mut cmd = crate::process::background_command("ffmpeg");
     cmd.args([
@@ -1184,12 +1211,17 @@ async fn convert_audio(input: &str, output: &str) -> bool {
         "192k",
         output,
     ])
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null());
-    let status =
-        crate::process::status_with_timeout(&mut cmd, std::time::Duration::from_secs(600)).await;
+    .stdout(std::process::Stdio::null());
+    let result =
+        crate::process::run_with_timeout(&mut cmd, std::time::Duration::from_secs(600)).await;
 
-    matches!(status, Ok(s) if s.success())
+    match ffmpeg_failure_reason(&result) {
+        None => Ok(()),
+        Some(reason) => {
+            tracing::warn!(input = %input, ffmpeg_error = %reason, "Audio conversion failed");
+            Err(reason)
+        }
+    }
 }
 
 // ── Conversion status endpoint ───────────────────────────────────────────────
@@ -1365,6 +1397,100 @@ pub async fn conversion_retry_failed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stderr_tail_keeps_only_the_last_lines() {
+        assert_eq!(stderr_tail(b"a\nb\nc\nd\n", 2), "c\nd");
+        assert_eq!(stderr_tail(b"only", 10), "only");
+        assert_eq!(stderr_tail(b"", 10), "");
+    }
+
+    #[test]
+    fn ffmpeg_failure_reason_passes_spawn_errors_through() {
+        let err: Result<std::process::Output, String> =
+            Err("process spawn/io failed: not found".into());
+        assert_eq!(
+            ffmpeg_failure_reason(&err).as_deref(),
+            Some("process spawn/io failed: not found")
+        );
+    }
+
+    /// Session 43: a failed conversion must say WHY. Runs real FFmpeg on a
+    /// missing input and asserts its own error text reaches the reason (it
+    /// used to be discarded via `Stdio::null()`). Skips without FFmpeg.
+    #[tokio::test]
+    async fn a_failed_image_conversion_reports_ffmpeg_stderr() {
+        let probe = tokio::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .await;
+        if !matches!(&probe, Ok(o) if o.status.success()) {
+            eprintln!("ffmpeg not installed — skipping");
+            return;
+        }
+        // Nothing is created: the input is missing, so FFmpeg never opens the output.
+        let tag = uuid::Uuid::new_v4();
+        let missing = std::env::temp_dir().join(format!("sp_{tag}_does_not_exist.tiff"));
+        let out = std::env::temp_dir().join(format!("sp_{tag}_out.jpg"));
+        let mut cmd = crate::process::background_command("ffmpeg");
+        cmd.args([
+            "-y",
+            "-i",
+            missing.to_str().expect("utf8"),
+            out.to_str().expect("utf8"),
+        ])
+        .stdout(std::process::Stdio::null());
+        let result =
+            crate::process::run_with_timeout(&mut cmd, std::time::Duration::from_secs(30)).await;
+        let reason = ffmpeg_failure_reason(&result).expect("conversion of a missing file fails");
+        assert!(
+            reason.contains("does_not_exist.tiff"),
+            "reason should carry FFmpeg's own error line, got: {reason}"
+        );
+        let err = convert_image(missing.to_str().unwrap(), out.to_str().unwrap())
+            .await
+            .expect_err("a missing input cannot convert");
+        assert!(err.contains("does_not_exist.tiff"), "got: {err}");
+    }
+
+    /// Session 43 (test_20 E2E 500): a JPEG saved under a `.tiff` name must
+    /// still convert. On Windows `canonicalize` yields `\\?\C:\…`, and FFmpeg
+    /// given that form decodes by extension ("Invalid data found") instead of
+    /// probing the bytes. RED on Windows before `dunce::simplified`; on other
+    /// hosts it guards the same contract. Skips without FFmpeg.
+    #[tokio::test]
+    async fn a_jpeg_named_tiff_converts_through_convert_file() {
+        let probe = tokio::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .await;
+        if !matches!(&probe, Ok(o) if o.status.success()) {
+            eprintln!("ffmpeg not installed — skipping");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("sp_conv_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let input = dir.join("mislabelled.tiff");
+        let output = dir.join("mislabelled.jpg");
+        let mut jpeg = Vec::new();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([200, 30, 30]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                image::ImageFormat::Jpeg,
+            )
+            .expect("encode jpeg");
+        std::fs::write(&input, &jpeg).expect("write input");
+
+        let target = conversion_target("mislabelled.tiff").expect(".tiff converts");
+        let result = convert_file(&input, &output, &target, None).await;
+        let produced = std::fs::metadata(&output).map(|m| m.len()).unwrap_or(0);
+        // Only this test's own uuid-named directory, under the OS temp dir.
+        assert!(dir.starts_with(std::env::temp_dir()));
+        std::fs::remove_dir_all(&dir).expect("clean up test dir");
+
+        assert_eq!(result, Ok(()), "JPEG bytes under a .tiff name must convert");
+        assert!(produced > 0, "converted JPEG must be non-empty");
+    }
 
     /// Serializes tests that mutate the global conversion-progress atomics so
     /// cargo's parallel test threads don't race on shared state. Poison-tolerant

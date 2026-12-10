@@ -11,6 +11,8 @@ readme = "../README.md"
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
+# Plain (non-`\\?\`) Windows paths for FFmpeg — conversion.rs, session 43.
+dunce = "1.0.5"
 tower-http = { version = "0.6", features = ["cors", "trace", "limit", "fs", "compression-gzip", "compression-br"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "tls-rustls"] }
 # SQLCipher: encrypt the entire database at rest.  sqlx's SQLite driver links
