@@ -169,10 +169,26 @@ crash since 12-02). Goal: a full suite whose reds are all explained, and the sta
       3. Box: `backup-db.sh` NAME=s45-v180 ROLLBACK_TAG=rollback-2864905. Deploy `deploy-fresh.ps1 -Branch dev -NoWipe
          -SkipAssets -Yes` (`-DryRun` first). Verify box HEAD, health, census, served APK hash.
       4. `git tag -a v1.8.0` on the bump commit, push the tag; watch the pipeline to sync + release.
+      **Pre-gate finding (step 2):** fmt/clippy/860 unit green, but blocking `cargo audit` = 27 vulns + 5 warnings
+      published since v1.7.1 (Aug) ⇒ the tag would have died at the security gate. Fixed in one deps commit:
+      `cargo update -p` h2/quinn-proto/quinn-udp/rustls/rustls-webpki/serde_json/url(2.5.9 precise)/webpki-roots/
+      webpki-root-certs/tokio(1.54.1)/rustix/der/pin-project-lite; zip 2 → 9 (resolver: 9.4.1, MSRV-aware, ≥ fix
+      floor 9.0.5; no code change). rustls pinned **0.23.47** (0.23.48 deprecates `ring::default_provider`; ≥ 0.23.46
+      floor of all 4 rustls advisories). Allowlisted with reasons (audit flags ×2 in security-audit.yml, audit.toml,
+      deny.toml): **RUSTSEC-2026-0459** SQLite WAL — no patched bundled-sqlcipher exists (0.39 ships SQLite 3.53.4),
+      needs an attacker-written DB+WAL; **RUSTSEC-2026-0543** chrono unmaintained, no fix. CI builds pin Rust **1.88** —
+      0 crates declare a newer MSRV; our own code is checked with `cargo +1.88 clippy`.
       **Rollback:** box = `docker tag simple-photos-server:rollback-2864905 …:latest` + DB backup s45-v180; release = the
       pipeline is the only writer to main (previous main tip `e15bfaf` stays reachable via its sha / reflog on GitHub).
 **Not doing:** new features; changing server behaviour to suit a stale test; CI wiring.
 **Rollback:** S1 changes nothing; each fix commit reverts alone.
+
+**Dependency follow-ups (found releasing v1.8.0, session 45) — not started, owner to prioritise**
+- [ ] **D1 rustls provider → aws-lc-rs.** rustls 0.23.48 deprecates `ring::default_provider` (no post-quantum kx);
+      we pinned 0.23.47. Next rustls advisory will force it. Needs its own TLS tests (listener + reqwest + ACME).
+- [ ] **D2 chrono → jiff or time.** RUSTSEC-2026-0543 (unmaintained) is allowlisted; remove it from all three lists
+      when done.
+- [ ] **D3 sqlx 0.9 / SQLCipher on SQLite ≥ 3.54** — then drop the RUSTSEC-2026-0459 allowlist entry.
 
 **Waiting on an event**
 - [ ] **N2 Server stops answering until restarted** (browser spins then times out; process alive).

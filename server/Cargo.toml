@@ -75,7 +75,7 @@ http-body = "1"
 http-body-util = "0.1"
 byteorder = "1"
 futures-util = "0.3"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 ort = { version = "2.0.0-rc.12", features = ["ndarray"] }
 ndarray = "0.17"
 # Force vendored OpenSSL so ort-sys's ureq build dep doesn't need system headers

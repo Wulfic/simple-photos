@@ -8,7 +8,12 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 # in non-ignored crates always fail the check; notice is now informational.
 unmaintained = "workspace"
 yanked = "warn"
-ignore = []
+# Same allowlist and reasons as server/audit.toml (the CI `cargo audit --ignore`
+# flags in security-audit.yml are the enforced copy — keep all three in step).
+ignore = [
+    { id = "RUSTSEC-2026-0459", reason = "SQLite WAL read; no patched bundled-sqlcipher exists, server opens only its own DB" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no patched version; jiff/time migration tracked in TODO.md" },
+]
 
 [licenses]
 # `unlicensed` / `copyleft` keys removed in cargo-deny 0.16+: an explicit
