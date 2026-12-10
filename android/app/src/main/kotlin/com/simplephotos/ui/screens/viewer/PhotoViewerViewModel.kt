@@ -12,8 +12,10 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.simplephotos.data.album.AlbumPhotoResolver
-import com.simplephotos.data.album.VIEWER_PHOTO_IDS_KEY
+import com.simplephotos.data.album.VIEWER_HANDOFF_ARG
+import com.simplephotos.data.album.takeViewerHandoff
 import com.simplephotos.data.album.pageIndexOf
+import com.simplephotos.data.local.entities.AlbumEntity
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.local.entities.SyncStatus
 import com.simplephotos.data.remote.dto.FullMetadataResponse
@@ -27,6 +29,9 @@ import android.util.Log
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -52,8 +57,16 @@ class PhotoViewerViewModel @Inject constructor(
     private val aiRepository: AiRepository,
     private val resolver: AlbumPhotoResolver,
     val okHttpClient: OkHttpClient,
+    /** Video time-to-ready lines for client_logs (O11). */
+    val playbackTelemetry: PlaybackTelemetry,
+    sharingRepository: com.simplephotos.data.repository.SharingRepository,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
+
+    /** ⋮ "Add to album" → a shared album (Q12c). */
+    val sharedAdd = com.simplephotos.ui.components.SharedAddState(
+        sharingRepository, { photoRepository.expandBurstSelection(it) }, viewModelScope,
+    )
 
     companion object {
         private const val TAG = "PhotoViewerVM"
@@ -64,19 +77,29 @@ class PhotoViewerViewModel @Inject constructor(
     /** Album context — non-null when viewer was opened from an album. */
     val albumId: String? = savedStateHandle["albumId"]
 
+    /** Opened from an album's ⋮ → Slideshow (Q4): the viewer runs in slideshow mode. */
+    val startSlideshow: Boolean = savedStateHandle["slideshow"] ?: false
+
     /**
      * The launching grid's own resolved order, when it had one (E3a).
      *
-     * Set by `NavGraph` from the previous back-stack entry's `SavedStateHandle`
-     * before this ViewModel is constructed — nav arguments cannot carry a list,
-     * and this is Compose Navigation's channel for one. Non-null only for
+     * Taken from [com.simplephotos.data.album.ViewerHandoffStore] by the route's
+     * `handoff` nonce and kept in this ViewModel's own `SavedStateHandle` (Q9 —
+     * the E3a version rode the back-stack entry's handle, which this ViewModel
+     * never sees, so it was always null). Non-null only for
      * Search / People / Pets / Memories / Trips, whose grids come from server
      * endpoints and therefore have an order neither the album branch nor the
      * gallery branch can reproduce. Null for the gallery and for albums, which
      * the resolver already resolves identically to their grids (E3).
      */
-    private val handoffPhotoIds: List<String>? =
-        savedStateHandle.get<ArrayList<String>>(VIEWER_PHOTO_IDS_KEY)?.takeIf { it.isNotEmpty() }
+    private val handoffPhotoIds: List<String>? = takeViewerHandoff(savedStateHandle).also { ids ->
+        if (ids == null && savedStateHandle.get<String>(VIEWER_HANDOFF_ARG) != null) {
+            // A grid handed a list over but it is gone (evicted). The viewer
+            // still opens, on the resolver's gallery order — say so.
+            Log.w(TAG, "[list] handoff ${savedStateHandle.get<String>(VIEWER_HANDOFF_ARG)} " +
+                "expired; paging the resolver's list instead of the grid's")
+        }
+    }
 
     /**
      * The list the pager swipes through — [ResolvedPhotos.photos], which is
@@ -289,6 +312,51 @@ class PhotoViewerViewModel @Inject constructor(
                 onDeleted()
             } catch (e: Exception) {
                 error = e.message
+            }
+        }
+    }
+
+    // ── ⋮ "Add to album" (V2) ───────────────────────────────────────────
+    /** Regular albums, for the viewer's album picker. Secured photos never reach
+     *  this viewer (they live in the secure viewer), so this list is safe to offer. */
+    val albums: StateFlow<List<AlbumEntity>> = albumRepository.getAllAlbums()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * File [photo] (its whole burst, as the grids do) into [targetAlbumId] and
+     * publish the manifest. [onDone] gets the album's name for the confirmation.
+     */
+    fun addToAlbum(photo: PhotoEntity, targetAlbumId: String, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                val name = withContext(Dispatchers.IO) {
+                    val ids = photoRepository.expandBurstSelection(listOf(photo.localId))
+                    albumRepository.addPhotosAndPublish(ids, targetAlbumId)
+                    albumRepository.getAlbum(targetAlbumId)?.name ?: "album"
+                }
+                Log.i(TAG, "Added ${photo.localId} to album $targetAlbumId")
+                onDone(name)
+            } catch (e: Exception) {
+                Log.e(TAG, "Add to album failed: photo=${photo.localId} album=$targetAlbumId", e)
+                error = "Add to album failed: ${e.message}"
+            }
+        }
+    }
+
+    /** Create an album named [name] and file [photo] into it — see [addToAlbum]. */
+    fun createAlbumAndAdd(photo: PhotoEntity, name: String, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val created = albumRepository.createAlbum(name)
+                    val ids = photoRepository.expandBurstSelection(listOf(photo.localId))
+                    albumRepository.addPhotosAndPublish(ids, created.localId)
+                }
+                Log.i(TAG, "Created album '$name' with ${photo.localId}")
+                onDone(name)
+            } catch (e: Exception) {
+                Log.e(TAG, "Create album + add failed: photo=${photo.localId}", e)
+                error = "Create album failed: ${e.message}"
             }
         }
     }
@@ -632,6 +700,19 @@ class PhotoViewerViewModel @Inject constructor(
                     "serverPhotoId=$serverCopyId, dims=${copyEntity.width}×${copyEntity.height}, " +
                     "blobId=${copyEntity.serverBlobId}, thumbBlobId=${copyEntity.thumbnailBlobId}, " +
                     "syncStatus=${copyEntity.syncStatus}, cropMetadata=${copyEntity.cropMetadata}")
+
+                // File the copy into every album holding the original (O9).
+                // NonCancellable: the manifests must finish publishing even if
+                // the user leaves the viewer.
+                if (serverCopyId != null) {
+                    val filed = withContext(Dispatchers.IO + NonCancellable) {
+                        albumRepository.addCopyToOriginalsAlbums(photo, copyId)
+                    }
+                    if (filed.failed.isNotEmpty()) {
+                        error = "Copy saved, but it could not be added to: " +
+                            filed.failed.joinToString(", ") + ". Add it from the album menu."
+                    }
+                }
 
                 // For server copies, prefer the server-generated thumbnail
                 // (correct orientation, edits baked in). Fall back to

@@ -19,6 +19,9 @@ import { trashPhotos } from "../utils/trashPhotos";
 import { getErrorMessage } from "../utils/formatters";
 import { toast } from "../store/toast";
 import { GallerySkeleton } from "../components/skeletons";
+import { useGifAutoplay } from "../gallery/hooks/useGifAutoplay";
+import { searchGifSource, tileNeedsFullGif } from "../gallery/utils/gifDetection";
+import { isAnimatedGif } from "../utils/gifSniff";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -39,8 +42,14 @@ interface SearchResult {
   burst_id?: string | null;
   /** Frame count of the burst group, as reported by the server. */
   burst_count?: number | null;
+  /** The photo's encrypted blob — where its full GIF is loaded from (W1). */
+  encrypted_blob_id?: string | null;
   /** For encrypted results, a local object URL for the thumbnail */
   _localThumbUrl?: string;
+  /** Local results: whether that cached thumbnail is itself an animated GIF. */
+  _thumbAnimated?: boolean;
+  /** Local results: the blob the cached photo is stored under. */
+  _gifBlobId?: string;
   /** Resolved burst frame count for the badge (server count ∪ local frames). */
   _burstCount?: number;
 }
@@ -239,11 +248,13 @@ export default function Search() {
 
             if (fuzzyMatch(searchableText, trimmed)) {
               let localThumbUrl: string | undefined;
+              let thumbAnimated: boolean | undefined;
               const thumb = await resolveThumb(photo);
               if (thumb) {
                 localThumbUrl = URL.createObjectURL(
                   new Blob([thumb.data], { type: thumb.mime }),
                 );
+                thumbAnimated = isAnimatedGif(thumb.data);
               }
               matches.push({
                 id: photo.blobId,
@@ -260,6 +271,8 @@ export default function Search() {
                 tags: [],
                 burst_id: photo.burstId ?? null,
                 _localThumbUrl: localThumbUrl,
+                _thumbAnimated: thumbAnimated,
+                _gifBlobId: photo.storageBlobId ?? photo.blobId,
               });
             }
           }
@@ -495,6 +508,7 @@ export default function Search() {
           <AddToAlbumModal
             blobIds={[...selectedIds]}
             onClose={() => setShowAddToAlbum(false)}
+            onSharedAdded={() => { setShowAddToAlbum(false); clearSelection(); }}
             onAdded={(_album, count) => {
               setShowAddToAlbum(false);
               toast.success(`Added ${count} item${count !== 1 ? "s" : ""} to album`);
@@ -535,9 +549,10 @@ function SearchResultTile({
   onToggleSelect: () => void;
   onLongPress: () => void;
 }) {
-  const isGif = result.media_type === "gif";
   const [visible, setVisible] = useState(false);
   const [thumbSrc, setThumbSrc] = useState<string | null>(null);
+  /** Whether the shown thumbnail is itself animated; undefined = not sniffed yet. */
+  const [thumbAnimated, setThumbAnimated] = useState<boolean | undefined>(result._thumbAnimated);
   const tileRef = useRef<HTMLDivElement>(null);
   const longPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didLongPress = useRef(false);
@@ -564,7 +579,7 @@ function SearchResultTile({
     }
   }
 
-  // One-shot viewport observer for all tiles — thumbnail IS the animated GIF for GIFs.
+  // One-shot viewport observer: start loading the thumbnail near the viewport.
   useEffect(() => {
     const el = tileRef.current;
     if (!el) return;
@@ -581,10 +596,9 @@ function SearchResultTile({
     return () => observer.disconnect();
   }, []);
 
-  // Fetch and display thumbnail when visible.
-  // For GIFs: the server thumbnail endpoint returns an animated GIF, and
-  // _localThumbUrl (encrypted gallery) points to the full animated blob.
-  // Either way the thumbnail itself plays the animation — no extra load needed.
+  // Fetch and display thumbnail when visible. A GIF whose thumbnail is a still
+  // (phone uploads store the first frame as JPEG) then animates from its full
+  // file via useGifAutoplay below (W1, TODO §4g).
   useEffect(() => {
     if (!visible) return;
     if (result._localThumbUrl) {
@@ -608,17 +622,31 @@ function SearchResultTile({
         if (!res.ok || cancelled) return;
         const blob = await res.blob();
         if (cancelled) return;
+        if (result.media_type === "gif") {
+          const animated = isAnimatedGif(new Uint8Array(await blob.arrayBuffer()));
+          if (cancelled) return;
+          setThumbAnimated(animated);
+        }
         objectUrl = URL.createObjectURL(blob);
         setThumbSrc(objectUrl);
-      } catch {
-        // Thumbnail load failed
+      } catch (err) {
+        console.warn("[Search] thumbnail load failed", result.id, err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
       }
     })();
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [visible, result.id, result._localThumbUrl]);
+  }, [visible, result.id, result._localThumbUrl, result.media_type]);
+
+  const gifSource = searchGifSource(result);
+  const gif = useGifAutoplay(
+    tileRef,
+    gifSource.blobId,
+    gifSource.serverPhotoId,
+    visible && tileNeedsFullGif(result.media_type, thumbAnimated),
+  );
+  const shown = gif.fullGifUrl ?? thumbSrc;
 
   return (
     <div
@@ -656,9 +684,9 @@ function SearchResultTile({
           </svg>
         )}
       </button>
-      {thumbSrc ? (
+      {shown ? (
         <img
-          src={thumbSrc}
+          src={shown}
           alt={result.filename}
           className="w-full h-full object-cover"
           loading="lazy"

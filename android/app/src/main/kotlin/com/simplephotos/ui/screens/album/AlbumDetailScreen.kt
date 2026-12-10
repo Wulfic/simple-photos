@@ -4,7 +4,6 @@
  */
 package com.simplephotos.ui.screens.album
 
-import android.net.Uri
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +14,7 @@ import com.simplephotos.ui.components.JustifiedGrid
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,12 +35,15 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import coil.compose.AsyncImage
 import com.simplephotos.ui.components.AlbumPickerDialog
+import com.simplephotos.ui.components.AlbumSortMenu
 import com.simplephotos.ui.components.CloudBackupBadge
+import com.simplephotos.ui.components.FastScroller
+import com.simplephotos.ui.components.asFastScrollTarget
+import com.simplephotos.ui.components.fastScrollLabel
 import com.simplephotos.ui.components.TileSelectionCircle
 import com.simplephotos.ui.components.rememberThumbnailRequest
 import com.simplephotos.ui.navigation.DetailNavBar
-import com.simplephotos.data.album.AlbumSortDir
-import com.simplephotos.data.album.AlbumSortField
+import com.simplephotos.ui.screens.viewer.SlideshowPlan
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.local.entities.SyncStatus
 import java.io.File
@@ -54,11 +57,11 @@ import androidx.compose.ui.res.painterResource
 fun AlbumDetailScreen(
     onBack: () -> Unit,
     onPhotoClick: (String) -> Unit = {},
+    /** ⋮ → Slideshow (Q4): open the viewer on [startPhotoId] in slideshow mode. */
+    onSlideshow: (startPhotoId: String) -> Unit = {},
     viewModel: AlbumDetailViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
-    var menuExpanded by remember { mutableStateOf(false) }
-    var sortMenuExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -162,41 +165,12 @@ fun AlbumDetailScreen(
                             )
                         }
                     },
-                    // Add-items `+` and a ⋮ overflow menu (Rename · Delete),
-                    // replacing the standalone trashcan (#35).
+                    // Add-items `+` and the shared ⋮ (Q4): Slideshow on every
+                    // album; Rename · Set cover · Delete on the user's own (#35).
                     actions = {
-                        // Sort control (#52) — shown for every album kind. The menu
-                        // stays open on tap so a second tap on the active field
-                        // reverses its direction (mirrors web's toggle); dismiss by
-                        // tapping outside.
-                        Box {
-                            val d = viewModel.displaySort
-                            TextButton(onClick = { sortMenuExpanded = true }) {
-                                Text(
-                                    (if (d.field == AlbumSortField.DATE) "Date" else "Name") +
-                                        (if (d.dir == AlbumSortDir.ASC) " ↑" else " ↓")
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = sortMenuExpanded,
-                                onDismissRequest = { sortMenuExpanded = false }
-                            ) {
-                                listOf(
-                                    AlbumSortField.DATE to "Date",
-                                    AlbumSortField.NAME to "Name",
-                                ).forEach { (field, label) ->
-                                    val active = d.field == field
-                                    val arrow = if (d.dir == AlbumSortDir.ASC) " ↑" else " ↓"
-                                    DropdownMenuItem(
-                                        text = { Text(label + if (active) arrow else "") },
-                                        onClick = { viewModel.selectSortField(field) },
-                                        trailingIcon = if (active) {
-                                            { Icon(Icons.Default.Check, contentDescription = null) }
-                                        } else null,
-                                    )
-                                }
-                            }
-                        }
+                        // Sort control (#52) — shown for every album kind; shared
+                        // with secure albums (N9).
+                        AlbumSortMenu(viewModel.displaySort) { viewModel.selectSortField(it) }
                         if (!viewModel.isSmartAlbum) {
                             IconButton(onClick = { viewModel.openAddPanel() }) {
                                 Icon(
@@ -205,43 +179,26 @@ fun AlbumDetailScreen(
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
-                            Box {
-                                IconButton(onClick = { menuExpanded = true }) {
-                                    Icon(
-                                        Icons.Default.MoreVert,
-                                        contentDescription = "More options",
-                                        modifier = Modifier.size(24.dp)
-                                    )
+                        }
+                        AlbumOverflowMenu(
+                            albumMenuItems(
+                                if (viewModel.isSmartAlbum) AlbumMenuKind.SMART else AlbumMenuKind.USER,
+                                slides = viewModel.photos.count { SlideshowPlan.isSlide(it.mediaType) },
+                                items = viewModel.photos.size,
+                            )
+                        ) { item ->
+                            when (item) {
+                                AlbumMenuItem.SLIDESHOW ->
+                                    viewModel.photos.firstOrNull()?.let { onSlideshow(it.localId) }
+                                AlbumMenuItem.RENAME -> viewModel.showRenameDialog = true
+                                AlbumMenuItem.SET_COVER -> {
+                                    viewModel.clearSelection()
+                                    viewModel.pickingCover = true
                                 }
-                                DropdownMenu(
-                                    expanded = menuExpanded,
-                                    onDismissRequest = { menuExpanded = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Rename") },
-                                        onClick = {
-                                            menuExpanded = false
-                                            viewModel.showRenameDialog = true
-                                        },
-                                        leadingIcon = {
-                                            Icon(Icons.Default.Edit, contentDescription = null)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                        onClick = {
-                                            menuExpanded = false
-                                            viewModel.showDeleteConfirm = true
-                                        },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                            )
-                                        },
-                                    )
-                                }
+                                AlbumMenuItem.DELETE -> viewModel.showDeleteConfirm = true
+                                // Only shared albums offer Leave (albumMenuItems).
+                                AlbumMenuItem.LEAVE ->
+                                    android.util.Log.e("AlbumDetailScreen", "Leave picked on a non-shared album ${viewModel.albumId}")
                             }
                         }
                     },
@@ -254,7 +211,9 @@ fun AlbumDetailScreen(
     ) { padding ->
         Box(modifier = Modifier.padding(padding).fillMaxSize()) {
             when {
-                viewModel.loading -> {
+                // Spinner only for a first, empty load: a reload after an add
+                // or remove keeps the grid on screen, and its place (O8).
+                viewModel.loading && viewModel.photos.isEmpty() -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
                 viewModel.showAddPanel && !viewModel.isSmartAlbum -> {
@@ -321,21 +280,39 @@ fun AlbumDetailScreen(
                                 )
                             }
                         } else {
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(100.dp),
-                                contentPadding = PaddingValues(2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                items(viewModel.allPhotos, key = { it.localId }) { photo ->
-                                    val selected = photo.localId in viewModel.selectedToAdd
-                                    AddPhotoTile(
-                                        photo = photo,
-                                        serverBaseUrl = viewModel.serverBaseUrl,
-                                        isSelected = selected,
-                                        onClick = { viewModel.toggleSelection(photo.localId) }
-                                    )
+                            val pickerGrid = rememberLazyGridState()
+                            com.simplephotos.ui.components.AnchoredGridEffect(
+                                state = pickerGrid,
+                                anchor = viewModel.pickerAnchor,
+                                keys = remember(viewModel.allPhotos) { viewModel.allPhotos.map { it.localId } },
+                            )
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(100.dp),
+                                    state = pickerGrid,
+                                    contentPadding = PaddingValues(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    items(viewModel.allPhotos, key = { it.localId }) { photo ->
+                                        val selected = photo.localId in viewModel.selectedToAdd
+                                        AddPhotoTile(
+                                            photo = photo,
+                                            serverBaseUrl = viewModel.serverBaseUrl,
+                                            isSelected = selected,
+                                            onClick = { viewModel.toggleSelection(photo.localId) }
+                                        )
+                                    }
                                 }
+                                // N6: the picker lists the whole library.
+                                FastScroller(
+                                    target = remember(pickerGrid) { pickerGrid.asFastScrollTarget() },
+                                    modifier = Modifier.matchParentSize(),
+                                    labelFor = { i ->
+                                        viewModel.allPhotos.getOrNull(i)
+                                            ?.let { fastScrollLabel(null, it.takenAt, it.filename) }
+                                    }
+                                )
                             }
                         }
                     }
@@ -373,6 +350,21 @@ fun AlbumDetailScreen(
                     Column(modifier = Modifier.fillMaxSize()) {
                         // #35: the photo-count text and the separate Add-Photos
                         // header row are gone — adding is the header `+`.
+                        if (viewModel.pickingCover) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("Tap a photo to make it the album cover", fontSize = 13.sp)
+                                    TextButton(onClick = { viewModel.pickingCover = false }) { Text("Cancel") }
+                                }
+                            }
+                        }
 
                         // Justified grid matches the main gallery layout so
                         // albums look the same as the Photos page.
@@ -383,8 +375,10 @@ fun AlbumDetailScreen(
                                 else 1f
                             },
                             getKey = { it.localId },
+                            anchor = viewModel.gridAnchor,
                             targetRowHeight = com.simplephotos.ui.components.rememberGalleryRowHeight(),
                             gap = 2.dp,
+                            scrollLabel = { p -> fastScrollLabel(viewModel.displaySort, p.takenAt, p.filename) },
                         ) { photo, widthDp, heightDp ->
                             AlbumPhotoTile(
                                 photo = photo,
@@ -392,8 +386,11 @@ fun AlbumDetailScreen(
                                 isSelectionMode = viewModel.isSelectionMode,
                                 isSelected = photo.localId in viewModel.selectedIds,
                                 onTap = {
-                                    if (viewModel.isSelectionMode) viewModel.toggleSelect(photo.localId)
-                                    else onPhotoClick(photo.localId)
+                                    when {
+                                        viewModel.pickingCover -> viewModel.setCover(photo)
+                                        viewModel.isSelectionMode -> viewModel.toggleSelect(photo.localId)
+                                        else -> onPhotoClick(photo.localId)
+                                    }
                                 },
                                 onLongPress = { viewModel.enterSelectionMode(photo.localId) },
                                 modifier = Modifier.size(widthDp, heightDp),
@@ -469,6 +466,7 @@ fun AlbumDetailScreen(
     // "+ Add to album" for the current selection (Z1). The photos stay in THIS
     // album — the picker merges into the target's manifest and touches no other.
     if (viewModel.showAddToAlbum && viewModel.selectedIds.isNotEmpty()) {
+        LaunchedEffect(Unit) { viewModel.sharedAdd.loadTargets() }
         AlbumPickerDialog(
             albums = viewModel.addToAlbumTargets,
             subtitle = "${if (viewModel.selectedIds.size != 1) "They stay" else "It stays"} in " +
@@ -476,8 +474,14 @@ fun AlbumDetailScreen(
             onDismiss = { viewModel.showAddToAlbum = false },
             onAlbumSelected = { viewModel.addSelectedToAlbum(it) },
             onCreateAlbum = { viewModel.createAlbumAndAddSelected(it) },
+            sharedAlbums = viewModel.sharedAdd.targets,
+            onSharedAlbumSelected = { album ->
+                viewModel.showAddToAlbum = false
+                viewModel.sharedAdd.add(album, viewModel.selectedIds.toSet()) { viewModel.clearSelection() }
+            },
         )
     }
+    com.simplephotos.ui.components.SharedAddNotice(viewModel.sharedAdd)
 
     // Delete album confirmation
     if (viewModel.showDeleteConfirm) {
@@ -517,13 +521,18 @@ private fun AddPhotoTile(
             .clickable(onClick = onClick)
     ) {
         val isGif = photo.mediaType == "gif"
-        val imageModel: Any? = when {
-            isGif && photo.localPath != null -> Uri.parse(photo.localPath)
-            isGif && photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.localPath != null -> photo.localPath
-            else -> null
-        }
+        // GIFs animate from whatever source can (G) — see GifTileSource.
+        val imageModel: Any? = com.simplephotos.ui.components.rememberGridImageModel(
+            mediaType = photo.mediaType,
+            localPath = photo.localPath,
+            thumbnailPath = photo.thumbnailPath,
+            serverBlobId = photo.serverBlobId,
+            fallback = when {
+                photo.thumbnailPath != null -> File(photo.thumbnailPath)
+                photo.localPath != null -> photo.localPath
+                else -> null
+            },
+        )
 
         if (imageModel != null) {
             AsyncImage(
@@ -589,13 +598,18 @@ private fun AlbumPhotoTile(
             )
     ) {
         val isGif = photo.mediaType == "gif"
-        val imageModel: Any? = when {
-            isGif && photo.localPath != null -> Uri.parse(photo.localPath)
-            isGif && photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.localPath != null -> photo.localPath
-            else -> null
-        }
+        // GIFs animate from whatever source can (G) — see GifTileSource.
+        val imageModel: Any? = com.simplephotos.ui.components.rememberGridImageModel(
+            mediaType = photo.mediaType,
+            localPath = photo.localPath,
+            thumbnailPath = photo.thumbnailPath,
+            serverBlobId = photo.serverBlobId,
+            fallback = when {
+                photo.thumbnailPath != null -> File(photo.thumbnailPath)
+                photo.localPath != null -> photo.localPath
+                else -> null
+            },
+        )
 
         if (imageModel != null) {
             AsyncImage(

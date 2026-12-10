@@ -110,8 +110,12 @@ pub async fn sync_metadata_to_backup(
         };
 
     // ── shared_album_photos ──────────────────────────────────────────────
-    let shared_photos: Vec<(String, String, String, String, String)> = match sqlx::query_as(
-        "SELECT id, album_id, photo_ref, ref_type, added_at FROM shared_album_photos",
+    // added_by_user_id (migration 054) decides who may remove a photo; a
+    // restore without it would leave only album owners able to (F14).
+    type SharedPhotoRow = (String, String, String, String, String, Option<String>);
+    let shared_photos: Vec<SharedPhotoRow> = match sqlx::query_as(
+        "SELECT id, album_id, photo_ref, ref_type, added_at, added_by_user_id \
+         FROM shared_album_photos",
     )
     .fetch_all(pool)
     .await
@@ -189,13 +193,14 @@ pub async fn sync_metadata_to_backup(
 
     let shared_photos_json: Vec<serde_json::Value> = shared_photos
         .iter()
-        .map(|(id, album_id, photo_ref, ref_type, added_at)| {
+        .map(|(id, album_id, photo_ref, ref_type, added_at, added_by)| {
             serde_json::json!({
                 "id": id,
                 "album_id": album_id,
                 "photo_ref": photo_ref,
                 "ref_type": ref_type,
                 "added_at": added_at,
+                "added_by_user_id": added_by,
             })
         })
         .collect();

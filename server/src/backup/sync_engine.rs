@@ -8,13 +8,13 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
 
-use super::models::{resolve_backup_url, BackupServer};
+use super::models::{resolve_backup_url, BackupServer, EncryptedPhotoRow, EncryptedTrashRow};
 use super::sync_blobs::sync_blobs;
 use super::sync_galleries::sync_secure_galleries_to_backup;
 use super::sync_metadata::sync_metadata_to_backup;
 use super::sync_transfer::{
-    build_photo_headers, build_trash_headers, fetch_remote_ids, send_file, update_sync_log,
-    PhotoToSync, TrashToSync,
+    build_photo_headers, build_trash_headers, fetch_remote_ids, is_row_only, send_file, send_rows,
+    update_sync_log, PhotoToSync, TrashToSync,
 };
 use super::sync_users::{sync_user_deletions_to_backup, sync_users_to_backup};
 
@@ -67,10 +67,11 @@ impl SyncCounters {
 /// **Phase 0a:** Purge photos deleted on the primary from the backup gallery.
 /// **Phase 0:** Sync user accounts (must run before photos/trash for FK integrity).
 /// **Phase 0b:** Sync user deletions.
-/// **Phase 1:** Delta-transfer photos the remote doesn't have.
-/// **Phase 2:** Sync secure gallery metadata (full-state JSON) — must run before
-///             blobs/metadata so the backup has gallery exclusion data before any
-///             encrypted_blob_id or encrypted blobs arrive (prevents timing flash).
+/// **Phase 2:** Sync secure gallery metadata (full-state JSON) — runs FIRST of
+///             the transfers, so the backup has gallery exclusion data before any
+///             photo row, encrypted_blob_id or encrypted blob arrives (F14).
+/// **Phase 1:** Delta-transfer photos the remote doesn't have (secured `moved`
+///             photos included).
 /// **Phase 3:** Delta-transfer client-encrypted blobs.
 /// **Phase 4:** Sync metadata tables — edit_copies, photo_metadata, shared albums (full-state JSON).
 /// **Phase 5:** Delta-transfer trash items.
@@ -134,12 +135,26 @@ pub async fn run_sync(
     }
 
     // ── Delta: fetch IDs the remote already has ──────────────────────────
-    let remote_photo_ids: HashSet<String> =
-        fetch_remote_ids(ctx.client, &ctx.base_url, "/backup/list", ctx.api_key).await;
+    // `?scope=delta`: every id the remote holds, secure ones included (F15).
+    // A remote older than that ignores the param and hides its secure ids, so
+    // they are re-sent each run — wasteful, never lossy.
+    let delta = super::serve::DELTA_SCOPE;
+    let remote_photo_ids: HashSet<String> = fetch_remote_ids(
+        ctx.client,
+        &ctx.base_url,
+        &format!("/backup/list?scope={delta}"),
+        ctx.api_key,
+    )
+    .await;
     let remote_trash_ids: HashSet<String> =
         fetch_remote_ids(ctx.client, &ctx.base_url, "/backup/list-trash", ctx.api_key).await;
-    let remote_blob_ids: HashSet<String> =
-        fetch_remote_ids(ctx.client, &ctx.base_url, "/backup/list-blobs", ctx.api_key).await;
+    let remote_blob_ids: HashSet<String> = fetch_remote_ids(
+        ctx.client,
+        &ctx.base_url,
+        &format!("/backup/list-blobs?scope={delta}"),
+        ctx.api_key,
+    )
+    .await;
 
     // ── Phase 0a: purge photos deleted on the primary ────────────────────
     // Skipped during recovery: the backup is pushing *to* the primary, so
@@ -169,20 +184,17 @@ pub async fn run_sync(
         .await;
     }
 
-    // ── Phase 1 & 2: transfer photos and trash ───────────────────────────
+    // ── Phases 2, 1, 3, 4, 5: memberships first, then the data ───────────
     let mut counters = SyncCounters::new();
 
-    sync_photos(&ctx, &remote_photo_ids, &mut counters).await;
-
     // ── Phase 2: sync secure gallery metadata ────────────────────────────
-    // Must run BEFORE blobs and metadata so the backup has gallery
-    // exclusion data (encrypted_gallery_items rows) before encrypted blobs
-    // or encrypted_blob_id updates arrive.  This prevents a timing window
-    // where a pre-synced photo briefly appears in the backup's regular
-    // gallery between receiving its encrypted_blob_id (via photo_states)
-    // and receiving the gallery metadata that filters it out.
-    // Placeholder blobs are created server-side for FK constraints.
+    // Runs BEFORE photos, blobs and metadata, so the backup holds a secured
+    // photo's membership before the photo's row, blobs or encrypted_blob_id
+    // update arrive: a moved photo is hidden from the backup's library the
+    // moment it lands (F14), with no window where it shows.
     sync_secure_galleries_to_backup(ctx.pool, ctx.client, &ctx.base_url, ctx.api_key).await;
+
+    sync_photos(&ctx, &remote_photo_ids, &mut counters).await;
 
     // ── Phase 3: sync client-encrypted blobs ─────────────────────────────
     // E2EE data uploaded by clients — irreplaceable, only the client has
@@ -378,18 +390,22 @@ async fn sync_photos(
     let audio_enabled = crate::photos::utils::audio_backup_enabled(ctx.pool).await;
 
     // Sync registered media — minus audio if the backup toggle is off.
-    // Exclude secure-gallery clones: the `encrypted_gallery_items` table
-    // tracks cloned blob_ids and the original_blob_ids they shadow.  The
-    // primary's gallery-listing endpoints already filter these out; the
-    // sync engine must do the same so the backup never receives clone rows
-    // that would appear as duplicates.
+    // Exclude only legacy CLONE memberships (a clone row and the original it
+    // shadowed) — the clone era's behaviour, unchanged. A MOVED photo (S2,
+    // migration 044; every secure item since) IS the secure item: its row is
+    // the only one there is, so it travels like any photo and the backup hides
+    // it through its own membership rows, which phase 2 sends first (F14).
     let photos: Vec<PhotoToSync> = {
         let base_query =
             "SELECT id, user_id, filename, file_path, mime_type, media_type, size_bytes, taken_at, latitude, longitude, \
              width, height, duration_secs, camera_model, is_favorite, photo_hash, \
              crop_metadata, created_at, encrypted_blob_id, encrypted_thumb_blob_id FROM photos \
-             WHERE id NOT IN (SELECT blob_id FROM encrypted_gallery_items) \
-               AND id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items WHERE original_blob_id IS NOT NULL)";
+             WHERE (id NOT IN (SELECT blob_id FROM encrypted_gallery_items WHERE storage_mode = 'clone') \
+                AND id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items \
+                               WHERE original_blob_id IS NOT NULL AND storage_mode = 'clone') \
+                OR id IN (SELECT blob_id FROM encrypted_gallery_items WHERE storage_mode = 'moved') \
+                OR id IN (SELECT original_blob_id FROM encrypted_gallery_items \
+                          WHERE original_blob_id IS NOT NULL AND storage_mode = 'moved'))";
         let query_string: String = if audio_enabled {
             base_query.to_string()
         } else {
@@ -412,14 +428,45 @@ async fn sync_photos(
         .filter(|p| !remote_photo_ids.contains(&p.id))
         .collect();
 
+    // Rows with no plaintext file (Android uploads, encrypted Save Copies) have
+    // nothing for `send_file` to read — their bytes go in phase 3 as blobs. They
+    // travel as rows (TODO.md F9).
+    let (row_only, with_file): (Vec<&&PhotoToSync>, Vec<&&PhotoToSync>) = photos_to_sync
+        .iter()
+        .partition(|p| is_row_only(&p.file_path));
+
     tracing::info!(
-        "Backup sync to '{}': {}/{} photos need transfer (delta)",
+        "Backup sync to '{}': {}/{} photos need transfer (delta): {} as files, {} as rows",
         ctx.server.name,
         photos_to_sync.len(),
-        photos.len()
+        photos.len(),
+        with_file.len(),
+        row_only.len()
     );
 
-    for photo in &photos_to_sync {
+    if !row_only.is_empty() {
+        let rows: Vec<(String, EncryptedPhotoRow)> = row_only
+            .iter()
+            .map(|p| {
+                let tags = all_tags.get(&p.id).cloned().unwrap_or_default();
+                (p.id.clone(), p.to_row(tags))
+            })
+            .collect();
+        record_row_outcomes(
+            send_rows(
+                ctx.client,
+                &ctx.base_url,
+                ctx.api_key,
+                "/backup/receive-photo-rows",
+                &rows,
+            )
+            .await,
+            "photo row",
+            counters,
+        );
+    }
+
+    for photo in &with_file {
         let tags = all_tags.get(&photo.id).cloned().unwrap_or_default();
         let headers = build_photo_headers(photo, &tags);
         match send_file(
@@ -449,7 +496,8 @@ async fn sync_trash(
     let trash_items: Vec<TrashToSync> = match sqlx::query_as::<_, TrashToSync>(
         "SELECT id, photo_id, user_id, filename, file_path, mime_type, media_type, size_bytes, taken_at, latitude, longitude, \
          width, height, duration_secs, camera_model, is_favorite, photo_hash, \
-         crop_metadata, deleted_at, expires_at FROM trash_items",
+         crop_metadata, deleted_at, expires_at, encrypted_blob_id, encrypted_thumb_blob_id \
+         FROM trash_items",
     )
     .fetch_all(ctx.pool)
     .await
@@ -466,14 +514,39 @@ async fn sync_trash(
         .filter(|t| !remote_trash_ids.contains(&t.id))
         .collect();
 
+    let (row_only, with_file): (Vec<&&TrashToSync>, Vec<&&TrashToSync>) = trash_to_sync
+        .iter()
+        .partition(|t| is_row_only(&t.file_path));
+
     tracing::info!(
-        "Backup sync to '{}': {}/{} trash items need transfer (delta)",
+        "Backup sync to '{}': {}/{} trash items need transfer (delta): {} as files, {} as rows",
         ctx.server.name,
         trash_to_sync.len(),
-        trash_items.len()
+        trash_items.len(),
+        with_file.len(),
+        row_only.len()
     );
 
-    for item in &trash_to_sync {
+    if !row_only.is_empty() {
+        let rows: Vec<(String, EncryptedTrashRow)> = row_only
+            .iter()
+            .map(|t| (t.id.clone(), t.to_row()))
+            .collect();
+        record_row_outcomes(
+            send_rows(
+                ctx.client,
+                &ctx.base_url,
+                ctx.api_key,
+                "/backup/receive-trash-rows",
+                &rows,
+            )
+            .await,
+            "trash row",
+            counters,
+        );
+    }
+
+    for item in &with_file {
         let headers = build_trash_headers(item);
         match send_file(
             ctx.client,
@@ -494,6 +567,21 @@ async fn sync_trash(
 }
 
 // ── Small helpers ────────────────────────────────────────────────────────────
+
+/// Fold per-row outcomes from [`send_rows`] into the run's counters. A row
+/// carries no bytes of its own (they travel as blobs), so it adds 0 bytes.
+fn record_row_outcomes(
+    outcomes: Vec<(String, Option<String>)>,
+    kind: &str,
+    counters: &mut SyncCounters,
+) {
+    for (id, err) in outcomes {
+        match err {
+            None => counters.record_success(0),
+            Some(e) => counters.record_failure(&id, kind, e),
+        }
+    }
+}
 
 /// Pre-fetch all photo tags in one query (avoids N+1 in the transfer loop).
 async fn fetch_all_photo_tags(pool: &sqlx::SqlitePool) -> HashMap<String, Vec<String>> {

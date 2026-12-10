@@ -18,7 +18,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import android.util.Log
 import android.widget.Toast
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -30,6 +41,7 @@ import com.simplephotos.data.remote.dto.*
 import com.simplephotos.R
 import com.simplephotos.ui.components.SpButton
 import com.simplephotos.ui.components.SpButtonVariant
+import com.simplephotos.ui.components.ThumbnailSizeMenu
 import androidx.compose.ui.res.painterResource
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -299,6 +311,83 @@ fun SettingsScreen(
                 }
             }
 
+            // ── Backup (N11) ─────────────────────────────────────────────
+            SettingsCard(title = "Backup", icon = Icons.Default.CloudUpload) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp)) {
+                        Text("Wi-Fi only")
+                        Text(
+                            if (viewModel.wifiOnlyBackup) "Automatic backup waits for Wi-Fi"
+                            else "Automatic backup also uses mobile data",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = viewModel.wifiOnlyBackup,
+                        onCheckedChange = { viewModel.toggleWifiOnlyBackup() }
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                // N11c — battery optimisation off = Android lets a background pass
+                // keep its foreground service instead of cutting it at ~10 min.
+                // Re-read on every resume: the user grants it in a system dialog.
+                // NOT `LifecycleResumeEffect` — it crashes on this Compose UI (N12).
+                val backupLifecycle = LocalLifecycleOwner.current
+                DisposableEffect(backupLifecycle) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshBackgroundBackup()
+                    }
+                    backupLifecycle.lifecycle.addObserver(observer)
+                    onDispose { backupLifecycle.lifecycle.removeObserver(observer) }
+                }
+                val backupContext = LocalContext.current
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp)) {
+                        Text("Background backup")
+                        Text(
+                            when (viewModel.backgroundBackupAllowed) {
+                                true -> "Allowed — large backups keep going with the app closed"
+                                false -> "Limited — Android pauses large backups after ~10 minutes in the background"
+                                null -> "Checking…"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (viewModel.backgroundBackupAllowed == false) {
+                        TextButton(onClick = {
+                            val ask = Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${backupContext.packageName}")
+                            )
+                            try {
+                                backupContext.startActivity(ask)
+                            } catch (e: ActivityNotFoundException) {
+                                // Some vendors drop the direct dialog: open the list instead.
+                                Log.w("SettingsScreen", "no battery-optimisation dialog; opening the list", e)
+                                try {
+                                    backupContext.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                } catch (e2: ActivityNotFoundException) {
+                                    Log.e("SettingsScreen", "no battery-optimisation settings screen at all", e2)
+                                    Toast.makeText(backupContext,
+                                        "Open Android Settings → Apps → Simple Photos → Battery → Unrestricted",
+                                        Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }) { Text("Allow") }
+                    }
+                }
+            }
+
             // ── Display ──────────────────────────────────────────────────
             SettingsCard(title = "Display", icon = Icons.Default.GridView) {
                 Text(
@@ -315,38 +404,15 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f, fill = false).padding(end = 12.dp)) {
                         Text("Thumbnail Size")
                         Text(
-                            if (viewModel.thumbnailSize == "large") "Large — fewer, bigger thumbnails"
-                            else "Normal — more thumbnails per row",
+                            viewModel.thumbnailSize.description,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Row(
-                        modifier = Modifier.wrapContentWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            "Normal",
-                            style = MaterialTheme.typography.labelSmall,
-                            softWrap = false,
-                            maxLines = 1,
-                            color = if (viewModel.thumbnailSize == "normal") MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Switch(
-                            checked = viewModel.thumbnailSize == "large",
-                            onCheckedChange = { viewModel.toggleThumbnailSize() }
-                        )
-                        Text(
-                            "Large",
-                            style = MaterialTheme.typography.labelSmall,
-                            softWrap = false,
-                            maxLines = 1,
-                            color = if (viewModel.thumbnailSize == "large") MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    ThumbnailSizeMenu(
+                        selected = viewModel.thumbnailSize,
+                        onSelect = viewModel::chooseThumbnailSize,
+                    )
                 }
                 Spacer(Modifier.height(16.dp))
                 // ── Cellular data saver (#49) ────────────────────────────
@@ -416,14 +482,26 @@ fun SettingsScreen(
                 )
             }
 
-            // ── Free Up Space ────────────────────────────────────────────
-            val context = LocalContext.current
+            // ── Free Up Space (V6) ───────────────────────────────────────
             var showFreeUpDialog by remember { mutableStateOf(false) }
+            // Android 11+: the system's own delete confirmation. RESULT_OK means
+            // the system deleted the files; anything else means it did not.
+            val deleteLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartIntentSenderForResult()
+            ) { result -> viewModel.onDeleteRequestResult(result.resultCode == Activity.RESULT_OK) }
+            val pendingDelete = viewModel.pendingDeleteRequest
+            LaunchedEffect(pendingDelete, viewModel.deleteRequestLaunched) {
+                if (pendingDelete != null && !viewModel.deleteRequestLaunched) {
+                    viewModel.onDeleteRequestLaunched()
+                    deleteLauncher.launch(IntentSenderRequest.Builder(pendingDelete).build())
+                }
+            }
 
             SettingsCard(title = "Free Up Space", icon = Icons.Default.CleaningServices) {
                 if (viewModel.freeableCount > 0) {
                     Text(
-                        "${viewModel.freeableCount} photos already backed up to the server can be removed from this device, freeing up ${formatBytes(viewModel.freeableBytes)}.",
+                        "${viewModel.freeableCount} photos and videos verified on the server can be removed from this device, freeing up ${formatBytes(viewModel.freeableBytes)}." +
+                            if (viewModel.freeableSecured > 0) " ${viewModel.freeableSecured} of them are in your Secure Gallery." else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -460,14 +538,18 @@ fun SettingsScreen(
                     title = { Text("Free Up Space?") },
                     text = {
                         Text(
-                            "This will permanently delete ${viewModel.freeableCount} photos and videos from your device that have already been backed up to the server.\n\nYou'll free up approximately ${formatBytes(viewModel.freeableBytes)}.\n\nThis cannot be undone. The files will still be available on your server."
+                            "This will permanently delete up to ${viewModel.freeableCount} photos and videos from this device" +
+                                (if (viewModel.freeableSecured > 0) ", including ${viewModel.freeableSecured} in your Secure Gallery" else "") +
+                                ". Each file is re-checked against the server copy first; anything that doesn't match is kept.\n\n" +
+                                "You'll free up approximately ${formatBytes(viewModel.freeableBytes)}. They also leave your phone's own gallery app.\n\n" +
+                                "This cannot be undone on the device. The files stay on your server."
                         )
                     },
                     confirmButton = {
                         Button(
                             onClick = {
                                 showFreeUpDialog = false
-                                viewModel.freeUpSpace(context) { _ -> }
+                                viewModel.freeUpSpace()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                         ) {

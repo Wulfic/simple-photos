@@ -1,17 +1,20 @@
 /**
  * GIF autoplay hook — extracted from MediaTile + SecureGalleryTile.
  *
- * Manages the IntersectionObserver lifecycle for large GIFs that need
- * full-blob loading for animation (their thumbnail is a static JPEG).
+ * For GIFs whose thumbnail is a still: when the tile scrolls into view the
+ * full animated GIF is requested via `requestFullGif()`; when it scrolls out,
+ * the display swaps back to the thumbnail.
+ *
+ * The URL belongs to `fullGifCache`, not to this hook (N3): the hook pins it
+ * while mounted and unpins on unmount, so scrolling back to a GIF reuses the
+ * download instead of repeating it. A tile that leaves the viewport before its
+ * download started releases its place in the queue.
  *
  * State machine: idle → loading → playing → paused → error
- *
- * When the tile scrolls into view the full animated GIF is loaded via
- * `loadFullGif()`.  When it scrolls out, the display swaps back to the
- * static thumbnail to save memory.
  */
 import { useState, useEffect, useRef, type RefObject } from "react";
-import { loadFullGif } from "../../utils/gifLoader";
+import { requestFullGif } from "../../utils/gifLoader";
+import { fullGifCache } from "../cache/fullGifCache";
 
 export type GifAutoplayState = "idle" | "loading" | "playing" | "paused" | "error";
 
@@ -40,7 +43,8 @@ export function useGifAutoplay(
 ): GifAutoplayResult {
   const [state, setState] = useState<GifAutoplayState>("idle");
   const [inView, setInView] = useState(false);
-  const fullGifUrlRef = useRef<string | null>(null);
+  /** The URL this tile has pinned, and the blob it was pinned for. */
+  const heldRef = useRef<{ blobId: string; url: string } | null>(null);
   const [fullGifUrl, setFullGifUrl] = useState<string | null>(null);
 
   // IntersectionObserver for viewport tracking
@@ -59,32 +63,46 @@ export function useGifAutoplay(
     return () => observer.disconnect();
   }, [enabled, rootMargin, tileRef]);
 
-  // Load full GIF when scrolling into view
+  // Load the full GIF when it scrolls into view. Leaving the viewport before
+  // the download starts drops it from the queue.
   useEffect(() => {
-    if (!enabled || !inView || fullGifUrlRef.current || !blobId) return;
+    if (!enabled || !inView || !blobId) return;
+    if (heldRef.current?.blobId === blobId) return;
 
     let cancelled = false;
     setState("loading");
-
-    loadFullGif(blobId, serverPhotoId).then((url) => {
-      if (cancelled) return;
-      if (url) {
-        fullGifUrlRef.current = url;
+    setFullGifUrl(null); // never show the previous blob's GIF for this one
+    const ticket = requestFullGif(blobId, serverPhotoId);
+    ticket.promise.then(
+      (url) => {
+        if (cancelled) return;
+        if (!url) {
+          setState("error");
+          return;
+        }
+        fullGifCache.pin(blobId);
+        heldRef.current = { blobId, url };
         setFullGifUrl(url);
         setState("playing");
-      } else {
-        setState("error");
-      }
-    });
+      },
+      (err: unknown) => {
+        console.warn(`[GIF_AUTOPLAY] full GIF ${blobId} failed:`, err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
+        if (!cancelled) setState("error");
+      },
+    );
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      ticket.release();
+    };
   }, [enabled, inView, blobId, serverPhotoId]);
 
   // Swap between full GIF (in view) and null (out of view → caller shows thumbnail)
   useEffect(() => {
-    if (!enabled || !fullGifUrlRef.current) return;
+    const held = heldRef.current;
+    if (!enabled || !held) return;
     if (inView) {
-      setFullGifUrl(fullGifUrlRef.current);
+      setFullGifUrl(held.url);
       setState("playing");
     } else {
       setFullGifUrl(null);
@@ -92,15 +110,16 @@ export function useGifAutoplay(
     }
   }, [enabled, inView]);
 
-  // Cleanup on unmount
+  // Release the pin on unmount or when the tile switches to another blob.
   useEffect(() => {
     return () => {
-      if (fullGifUrlRef.current) {
-        URL.revokeObjectURL(fullGifUrlRef.current);
-        fullGifUrlRef.current = null;
+      const held = heldRef.current;
+      if (held) {
+        fullGifCache.unpin(held.blobId);
+        heldRef.current = null;
       }
     };
-  }, []);
+  }, [blobId]);
 
   if (!enabled) {
     return { fullGifUrl: null, state: "idle", inView: false };

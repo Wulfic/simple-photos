@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items as lazyItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.People
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -47,6 +48,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.simplephotos.R
 import com.simplephotos.data.local.entities.AlbumEntity
+import com.simplephotos.data.remote.dto.SharedAlbumInfo
 
 /**
  * @param albums albums offered as targets. The caller decides what to exclude —
@@ -56,6 +58,8 @@ import com.simplephotos.data.local.entities.AlbumEntity
  * @param subtitle optional line under the title. Z1's album-detail caller uses
  *   it to say the photos stay in the current album too, which is the whole point
  *   of the control being an add rather than a move.
+ * @param sharedAlbums shared albums listed under the user's own (Q12c) — see
+ *   [SharedAddState]. Shown only when [onSharedAlbumSelected] is given.
  */
 @Composable
 fun AlbumPickerDialog(
@@ -64,7 +68,10 @@ fun AlbumPickerDialog(
     onAlbumSelected: (String) -> Unit,
     onCreateAlbum: (String) -> Unit,
     subtitle: String? = null,
+    sharedAlbums: List<SharedAlbumInfo> = emptyList(),
+    onSharedAlbumSelected: ((SharedAlbumInfo) -> Unit)? = null,
 ) {
+    val shared = if (onSharedAlbumSelected != null) sharedAlbums else emptyList()
     var showCreateField by remember { mutableStateOf(false) }
     var newAlbumName by remember { mutableStateOf("") }
 
@@ -82,7 +89,7 @@ fun AlbumPickerDialog(
                     )
                 }
 
-                if (albums.isEmpty() && !showCreateField) {
+                if (albums.isEmpty() && shared.isEmpty() && !showCreateField) {
                     Text(
                         "No albums yet. Create one to get started.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -114,6 +121,51 @@ fun AlbumPickerDialog(
                                     )
                                     Spacer(Modifier.width(12.dp))
                                     Text(album.name, style = MaterialTheme.typography.bodyLarge)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                if (shared.isNotEmpty() && onSharedAlbumSelected != null) {
+                    Text(
+                        "Shared albums",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
+                    )
+                    LazyColumn(modifier = Modifier.heightIn(max = 160.dp)) {
+                        lazyItems(shared, key = { "shared-${it.id}" }) { album ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSharedAlbumSelected(album) },
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.People,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column {
+                                        Text(album.name, style = MaterialTheme.typography.bodyLarge)
+                                        if (!album.isOwner) {
+                                            Text(
+                                                "by ${album.ownerUsername}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

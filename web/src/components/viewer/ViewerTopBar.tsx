@@ -1,6 +1,7 @@
 /**
  * Viewer top toolbar — back, favorite, info, edit up front; tags, slideshow,
- * download and delete/remove tucked into a 3-dot overflow menu (todo1 #3).
+ * new window, add to album, download and delete/remove tucked into a 3-dot
+ * overflow menu (todo1 #3, V1, V2).
  */
 import { useState, useRef, useEffect } from "react";
 import type { MediaType } from "../../db";
@@ -34,8 +35,22 @@ export interface ViewerTopBarProps {
   onDownload: () => void;
   onDelete: () => void;
   onRemoveFromAlbum: () => void;
+  /**
+   * Secure viewer only (F4): shown when set, independently of `isBackupServer`
+   * — secure mode passes that flag to hide favorite/tags/delete, and removal
+   * from the secure album is the one membership action it does offer (Android
+   * parity). The caller leaves it unset where removal is not possible.
+   */
+  onRemoveFromSecureAlbum?: () => void;
   onStartSlideshow?: () => void;
   hasSlideshow?: boolean;
+  /** V1: open this photo in a second window. Unset = not offered. */
+  onOpenInNewWindow?: () => void;
+  /**
+   * V2: add this photo to an album. The caller decides WHICH picker — a secured
+   * photo only ever gets the secure-album one. Unset = not offered.
+   */
+  onAddToAlbum?: () => void;
 }
 
 export default function ViewerTopBar({
@@ -58,8 +73,11 @@ export default function ViewerTopBar({
   onDownload,
   onDelete,
   onRemoveFromAlbum,
+  onRemoveFromSecureAlbum,
   onStartSlideshow,
   hasSlideshow,
+  onOpenInNewWindow,
+  onAddToAlbum,
 }: ViewerTopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -182,6 +200,30 @@ export default function ViewerTopBar({
                   Start Slideshow
                 </button>
               )}
+              {onOpenInNewWindow && (
+                <button
+                  onClick={() => { onOpenInNewWindow(); setMenuOpen(false); }}
+                  className={menuItemClass}
+                  role="menuitem"
+                >
+                  <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M14 4h6v6m0-6L10 14M18 13v6a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h6" />
+                  </svg>
+                  Open in new window
+                </button>
+              )}
+              {onAddToAlbum && (
+                <button
+                  onClick={() => { onAddToAlbum(); setMenuOpen(false); }}
+                  className={menuItemClass}
+                  role="menuitem"
+                >
+                  <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V7zm9 3v6m-3-3h6" />
+                  </svg>
+                  Add to album
+                </button>
+              )}
               <button
                 onClick={() => { onDownload(); setMenuOpen(false); }}
                 disabled={!mediaUrl || isRenderingVideo}
@@ -215,6 +257,22 @@ export default function ViewerTopBar({
                       Delete
                     </button>
                   )}
+                </>
+              )}
+              {onRemoveFromSecureAlbum && (
+                <>
+                  <div className="border-t border-edge my-1" />
+                  {/* Names the action only. Whether the photo returns to the
+                      regular gallery depends on its other secure albums, and
+                      the dialog this opens is what says which (Z1d). */}
+                  <button
+                    onClick={() => { onRemoveFromSecureAlbum(); setMenuOpen(false); }}
+                    className="w-full text-left px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 flex items-center gap-2 transition-colors"
+                    role="menuitem"
+                  >
+                    <AppIcon name="trashcan" />
+                    Remove from secure album
+                  </button>
                 </>
               )}
             </div>

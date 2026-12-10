@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.simplephotos.data.album.PHOTO_FEED_ORDER
 import com.simplephotos.data.SecureBlobIds
 import com.simplephotos.ui.components.SelectionState
 import androidx.datastore.core.DataStore
@@ -26,7 +27,6 @@ import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.data.repository.SecureGalleryRepository
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_DIAGNOSTIC_LOGGING
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_USERNAME
-import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_THUMBNAIL_SIZE
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -45,10 +45,9 @@ private const val TAG = "GalleryViewModel"
 internal fun groupPhotosByDay(photos: List<PhotoEntity>): List<Pair<String, List<PhotoEntity>>> {
     val fmt = SimpleDateFormat("EEEE, MMMM d, yyyy", Locale.getDefault())
     return photos
-        // Primary: newest first. Secondary: filename ASC for deterministic
-        // ordering when multiple photos share the exact same takenAt.
-        // This matches the server's ORDER BY COALESCE(taken_at, created_at) DESC, filename ASC
-        .sortedWith(compareByDescending<PhotoEntity> { it.takenAt }.thenBy { it.filename })
+        // Newest first; a takenAt tie breaks on the base name (O9) — the
+        // server's and the library query's order.
+        .sortedWith(PHOTO_FEED_ORDER)
         .groupBy { fmt.format(Date(it.takenAt)) }
         .toList()
 }
@@ -89,9 +88,14 @@ class GalleryViewModel @Inject constructor(
     private val albumRepository: AlbumRepository,
     private val backupFolderRepository: BackupFolderRepository,
     private val secureGalleryRepository: SecureGalleryRepository,
+    sharingRepository: com.simplephotos.data.repository.SharingRepository,
     val dataStore: DataStore<Preferences>
 ) : ViewModel() {
-    val photos = photoRepository.getAllPhotos()
+    /** "Add to album" → a shared album (Q12c). */
+    val sharedAdd = com.simplephotos.ui.components.SharedAddState(
+        sharingRepository, { photoRepository.expandBurstSelection(it) }, viewModelScope,
+    )
+    val photos = photoRepository.getLibraryPhotos()
     /** Exposed for banner composables that need to poll the server. */
     val apiService get() = photoRepository.apiService
 
@@ -118,13 +122,12 @@ class GalleryViewModel @Inject constructor(
     var username by mutableStateOf("")
         private set
 
-    // Thumbnail size preference ("normal" or "large")
-    var thumbnailSize by mutableStateOf("normal")
-        private set
-
     // Blob IDs that belong to secure galleries — filtered from the main gallery
     var secureBlobIds by mutableStateOf(emptySet<String>())
         private set
+
+    /** Grid position, kept here so it outlives the grid's composition (O8). */
+    val gridAnchor = com.simplephotos.ui.components.ScrollAnchor()
 
     /**
      * True once [secureBlobIds] is a real answer rather than its initial empty
@@ -164,7 +167,6 @@ class GalleryViewModel @Inject constructor(
                 val prefs = dataStore.data.first()
                 serverBaseUrl = url
                 username = prefs[KEY_USERNAME] ?: ""
-                thumbnailSize = prefs[KEY_THUMBNAIL_SIZE] ?: "normal"
             } catch (e: Exception) {
                 error = "Init failed: ${e.message}"
             }
@@ -268,14 +270,7 @@ class GalleryViewModel @Inject constructor(
                 // Expand any collapsed burst representative to its full stack so
                 // the whole burst is added, not just the cover frame.
                 val ids = withContext(Dispatchers.IO) { photoRepository.expandBurstSelection(selectedIds) }
-                withContext(Dispatchers.IO) {
-                    albumRepository.addPhotosToAlbum(ids.toList(), albumId)
-                    // Publish the new membership. Without this the photos joined
-                    // the album on this device only — every other device kept the
-                    // old manifest, and the album's own next manifest sync would
-                    // eventually overwrite the local addition away.
-                    albumRepository.getAlbum(albumId)?.let { albumRepository.syncAlbum(it) }
-                }
+                withContext(Dispatchers.IO) { albumRepository.addPhotosAndPublish(ids.toList(), albumId) }
                 clearSelection()
             } catch (e: Exception) {
                 error = "Add to album failed: ${e.message}"
@@ -289,12 +284,7 @@ class GalleryViewModel @Inject constructor(
                 val album = withContext(Dispatchers.IO) { albumRepository.createAlbum(name) }
                 // Expand burst representatives so the entire stack is added.
                 val ids = withContext(Dispatchers.IO) { photoRepository.expandBurstSelection(selectedIds) }
-                withContext(Dispatchers.IO) {
-                    albumRepository.addPhotosToAlbum(ids.toList(), album.localId)
-                    // A brand-new album exists only locally until its manifest is
-                    // uploaded — see addSelectedToAlbum.
-                    albumRepository.getAlbum(album.localId)?.let { albumRepository.syncAlbum(it) }
-                }
+                withContext(Dispatchers.IO) { albumRepository.addPhotosAndPublish(ids.toList(), album.localId) }
                 clearSelection()
             } catch (e: Exception) {
                 error = "Create album failed: ${e.message}"
@@ -435,6 +425,24 @@ class GalleryViewModel @Inject constructor(
     fun deletePhoto(photo: PhotoEntity) {
         viewModelScope.launch {
             try { withContext(Dispatchers.IO) { photoRepository.deletePhoto(photo) } } catch (e: Exception) { error = e.message }
+        }
+    }
+
+    /**
+     * Arm the background backups and run one pass now (N11a), both on the
+     * network the user's Wi-Fi-only setting allows. Failures are logged; the
+     * gallery still opens.
+     */
+    fun startBackups(context: android.content.Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val wifiOnly = com.simplephotos.sync.SyncScheduler.readWifiOnly(dataStore)
+            try {
+                com.simplephotos.sync.SyncScheduler.schedule(appContext, wifiOnly)
+                com.simplephotos.sync.SyncScheduler.triggerNow(appContext, wifiOnly, userInitiated = false)
+            } catch (e: Exception) {
+                Log.e("GalleryViewModel", "could not start backups (wifiOnly=$wifiOnly)", e)
+            }
         }
     }
 

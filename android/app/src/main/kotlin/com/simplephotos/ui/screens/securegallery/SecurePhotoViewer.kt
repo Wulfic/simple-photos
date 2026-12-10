@@ -17,19 +17,24 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -48,15 +53,41 @@ import com.simplephotos.data.media.shouldOfferPicker
 import com.simplephotos.data.remote.dto.SecureGalleryItem
 import com.simplephotos.data.remote.dto.toDomain
 import com.simplephotos.ui.screens.viewer.MAX_PANO_DECODE_PX
+import com.simplephotos.ui.screens.viewer.SlideshowControls
+import com.simplephotos.ui.screens.viewer.SlideshowDriver
+import com.simplephotos.ui.screens.viewer.rememberSlideshowState
+import com.simplephotos.ui.screens.viewer.MediaBlobDataSource
 import com.simplephotos.ui.screens.viewer.PanoramaOverlay
+import com.simplephotos.ui.screens.viewer.PauseWhenHidden
+import com.simplephotos.ui.screens.viewer.PlayWhileActive
+import com.simplephotos.ui.screens.viewer.EnforceVideoTrim
 import com.simplephotos.ui.screens.viewer.VideoControlsOverlay
+import com.simplephotos.ui.screens.viewer.VideoSurface
+import com.simplephotos.ui.screens.viewer.ViewerCropOverlay
+import com.simplephotos.ui.screens.viewer.ViewerEditPanel
+import com.simplephotos.ui.screens.viewer.ViewerEditState
+import com.simplephotos.ui.screens.viewer.editBrightnessFilter
+import com.simplephotos.ui.screens.viewer.editDisplay
+import com.simplephotos.ui.screens.viewer.zoomContentSize
+import com.simplephotos.ui.screens.viewer.editStartFrom
+import com.simplephotos.ui.screens.viewer.isEditableMediaType
+import com.simplephotos.ui.screens.viewer.rememberViewerEditState
+import com.simplephotos.ui.screens.viewer.parseCropInfo
+import com.simplephotos.ui.screens.viewer.rememberViewerZoomState
+import com.simplephotos.ui.navigation.rememberCanOpenNewWindow
+import com.simplephotos.ui.navigation.rememberNewWindowLauncher
+import com.simplephotos.ui.screens.viewer.viewerVerticalSwipe
+import com.simplephotos.ui.screens.viewer.viewerZoomGestures
+import com.simplephotos.ui.screens.viewer.viewerZoomTransform
 import com.simplephotos.ui.screens.viewer.describeImageBytes
 import android.net.Uri
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -78,7 +109,17 @@ internal fun SecurePhotoViewer(
     // The FULL (un-collapsed) item list, so the burst filmstrip can resolve
     // every frame of a burst (the pager only swipes between covers).
     allItems: List<SecureGalleryItem> = items,
+    // V1: the route that reopens [item] in a new window (through the secure
+    // password gate), or null when there is none to offer.
+    newWindowRoute: (SecureGalleryItem) -> String? = { null },
+    // V2: file the photo into another SECURE album (never a regular one).
+    onAddToAlbum: ((SecureGalleryItem) -> Unit)? = null,
+    // Q4: opened from the album's ⋮ → Slideshow — the pager advances on a
+    // timer, the chrome stays hidden, a tap shows the slideshow controls.
+    slideshow: Boolean = false,
 ) {
+    val openNewWindow = rememberNewWindowLauncher()
+    val canOpenNewWindow = rememberCanOpenNewWindow()
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)),
         pageCount = { items.size }
@@ -92,7 +133,51 @@ internal fun SecurePhotoViewer(
     // from stealing the horizontal drag (otherwise panning flips pages). Reset
     // whenever the page changes so a swipe away always re-enables paging.
     var panoLive by remember { mutableStateOf(false) }
-    LaunchedEffect(pagerState.currentPage) { panoLive = false }
+    // True only when that live view also consumes the VERTICAL axis (360° sphere,
+    // tall pano) — the swipe commands step aside then. A wide pano pans
+    // horizontally and stays dismissable, as in the regular viewer.
+    var panoLiveVertical by remember { mutableStateOf(false) }
+    // The active page is zoomed in: its single-finger pan must not read as a
+    // swipe command (V4, #9). Reported by the active page only.
+    var pageZoomed by remember { mutableStateOf(false) }
+    // Single tap on a photo hides / shows the chrome, as in the regular viewer.
+    var showChrome by remember { mutableStateOf(!slideshow) }
+    val slideshowState = if (slideshow) rememberSlideshowState() else null
+    if (slideshowState != null) {
+        val mediaTypes = remember(items) { items.map { it.mediaType } }
+        SlideshowDriver(slideshowState, pagerState, mediaTypes)
+    }
+    // The regular viewer's edit session (V5, shared ViewerEditState.kt).
+    val edit = rememberViewerEditState()
+    // Q1: system Back leaves the edit first, then closes the viewer back to its
+    // album — never pops the Secure Gallery route (that landed in the regular
+    // gallery). The info sheet and dialogs are windows with their own Back.
+    BackHandler {
+        if (edit.editMode) edit.editMode = false else onBack()
+    }
+    // Intrinsic size of the active page's image, for the crop overlay; -1 = unknown.
+    var activeMediaW by remember { mutableFloatStateOf(-1f) }
+    var activeMediaH by remember { mutableFloatStateOf(-1f) }
+    // The item on screen, by id. A save refreshes the live list, and a copy
+    // shares its original's date, so the list can shift under the pager: keep
+    // showing the same item rather than whatever now sits at this index.
+    var anchorId by remember { mutableStateOf(items.getOrNull(pagerState.currentPage)?.id) }
+    LaunchedEffect(pagerState.currentPage) {
+        panoLive = false
+        panoLiveVertical = false
+        edit.editMode = false
+        // Per item, as the regular viewer resets it per photo: `enter` only fills
+        // an unknown duration, so a previous video's would otherwise carry over.
+        edit.mediaDuration = 0f
+        activeMediaW = -1f
+        activeMediaH = -1f
+        anchorId = items.getOrNull(pagerState.currentPage)?.id
+    }
+    LaunchedEffect(items) {
+        val id = anchorId ?: return@LaunchedEffect
+        val page = SecureDeepLink.pageFor(items, allItems, id) ?: return@LaunchedEffect
+        if (page != pagerState.currentPage) pagerState.scrollToPage(page)
+    }
 
     // Immersive full-screen parity with the regular viewer
     // (PhotoViewerScreen): hide the system bars so the video controls (and the
@@ -213,96 +298,189 @@ internal fun SecurePhotoViewer(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            // The regular viewer's swipe commands (V4, shared ViewerGestures.kt):
+            // up → Info, down → back. Off while the page owns vertical drags.
+            .viewerVerticalSwipe(
+                enabled = !(panoLiveVertical || pageZoomed || showInfo || edit.editMode),
+                onSwipeUp = { if (items.isNotEmpty()) showInfo = true },
+                onSwipeDown = onBack,
+            )
     ) {
+        // Room around the media so the crop handles at its edges stay grabbable
+        // (the regular viewer's 32dp).
+        val cropPadding by animateDpAsState(
+            targetValue = if (edit.editMode && edit.editTab == "crop") 32.dp else 0.dp,
+            label = "secureCropPadding",
+        )
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = !panoLive,
-            modifier = Modifier.fillMaxSize()
+            userScrollEnabled = !panoLive && !edit.editMode,
+            modifier = Modifier.fillMaxSize().padding(cropPadding)
         ) { page ->
+            val isActive = pagerState.currentPage == page
             SecureMediaPage(
                 item = effectiveItem(items[page]),
                 viewModel = viewModel,
-                onPanoLiveModeChange = { live ->
-                    if (pagerState.currentPage == page) panoLive = live
-                }
+                isActivePage = isActive,
+                // Only the active page previews the live edit.
+                edit = edit.takeIf { isActive && it.editMode },
+                onMediaSizeLoaded = { w, h ->
+                    if (isActive) { activeMediaW = w; activeMediaH = h }
+                },
+                // The player's measured length fills the Trim range when the
+                // item has no stored duration (V5 follow-up).
+                onDurationKnown = { d -> if (isActive) edit.durationKnown(d) },
+                onPanoLiveModeChange = { live, usesVertical ->
+                    if (pagerState.currentPage == page) {
+                        panoLive = live
+                        panoLiveVertical = live && usesVertical
+                    }
+                },
+                // Only the active page drives the gate, so an adjacent page
+                // resetting its zoom can't clobber it. (#9)
+                onZoomChange = { z -> if (pagerState.currentPage == page) pageZoomed = z },
+                onTap = {
+                    if (slideshowState != null) slideshowState.controlsVisible = !slideshowState.controlsVisible
+                    else showChrome = !showChrome
+                },
             )
         }
 
-        // Back button overlay
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier
-                .statusBarsPadding()
-                .padding(8.dp)
-                .align(Alignment.TopStart)
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                tint = Color.White
+        val editTarget = items.getOrNull(pagerState.currentPage)?.let { effectiveItem(it) }
+        if (edit.editMode && edit.editTab == "crop" && editTarget != null) {
+            ViewerCropOverlay(
+                corners = edit.cropCorners,
+                onCornersChange = { edit.cropCorners = it },
+                mediaWidth = if (activeMediaW > 0f) activeMediaW else (editTarget.width ?: 0).toFloat(),
+                mediaHeight = if (activeMediaH > 0f) activeMediaH else (editTarget.height ?: 0).toFloat(),
+                rotate = edit.rotate,
+                modifier = Modifier.fillMaxSize().padding(cropPadding),
             )
         }
 
-        // Overflow (⋮) menu — Info + Download (read-only parity with the
-        // regular/web viewers, #31) plus Remove when the album is editable.
-        if (items.isNotEmpty()) {
-            Box(
+        // Chrome (back, Edit, ⋮) — hidden / shown by a single tap on a photo;
+        // always shown while editing, so Done stays reachable.
+        if (showChrome || edit.editMode) {
+            // Back button overlay
+            IconButton(
+                onClick = onBack,
                 modifier = Modifier
                     .statusBarsPadding()
                     .padding(8.dp)
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopStart)
             ) {
-                IconButton(onClick = { overflowOpen = true }) {
-                    Icon(
-                        Icons.Default.MoreVert,
-                        contentDescription = "More options",
-                        tint = Color.White
-                    )
-                }
-                MaterialTheme(
-                    shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp))
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White
+                )
+            }
+
+            // Overflow (⋮) menu — Info + Download (read-only parity with the
+            // regular/web viewers, #31) plus Remove when the album is editable.
+            if (items.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(8.dp)
+                        .align(Alignment.TopEnd)
                 ) {
-                    DropdownMenu(
-                        expanded = overflowOpen,
-                        onDismissRequest = { overflowOpen = false }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (editTarget != null && isEditableMediaType(editTarget.mediaType)) {
+                            TextButton(onClick = {
+                                if (edit.editMode) {
+                                    edit.editMode = false
+                                } else {
+                                    edit.enter(editTarget.cropMetadata, editTarget.mediaType, editTarget.durationSecs)
+                                }
+                            }) {
+                                Text(
+                                    if (edit.editMode) "Done" else "Edit",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                        IconButton(onClick = { overflowOpen = true }) {
+                            Icon(
+                                Icons.Default.MoreVert,
+                                contentDescription = "More options",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                    MaterialTheme(
+                        shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp))
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("Info") },
-                            onClick = { overflowOpen = false; showInfo = true },
-                            leadingIcon = {
-                                Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Download") },
-                            onClick = {
-                                overflowOpen = false
-                                items.getOrNull(pagerState.currentPage)?.let { downloadCurrent(effectiveItem(it)) }
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                        )
-                        if (onRemove != null) {
+                        DropdownMenu(
+                            expanded = overflowOpen,
+                            onDismissRequest = { overflowOpen = false }
+                        ) {
                             DropdownMenuItem(
-                                text = { Text("Remove from secure album", color = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    overflowOpen = false
-                                    // Raises the shared confirmation in
-                                    // GalleryDetailView — see the note where this
-                                    // viewer's own dialog used to be.
-                                    items.getOrNull(pagerState.currentPage)
-                                        ?.let { onRemove.invoke(it) }
-                                },
+                                text = { Text("Info") },
+                                onClick = { overflowOpen = false; showInfo = true },
                                 leadingIcon = {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp))
                                 }
                             )
+                            val current = items.getOrNull(pagerState.currentPage)
+                            val windowRoute = current?.let(newWindowRoute)
+                            if (windowRoute != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Open in new window") },
+                                    enabled = canOpenNewWindow,
+                                    onClick = {
+                                        overflowOpen = false
+                                        openNewWindow(windowRoute)
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+                                )
+                            }
+                            if (onAddToAlbum != null && current != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Add to album") },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onAddToAlbum(current)
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Download") },
+                                onClick = {
+                                    overflowOpen = false
+                                    items.getOrNull(pagerState.currentPage)?.let { downloadCurrent(effectiveItem(it)) }
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                            )
+                            if (onRemove != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Remove from secure album", color = MaterialTheme.colorScheme.error) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        // Raises the shared confirmation in
+                                        // GalleryDetailView — see the note where this
+                                        // viewer's own dialog used to be.
+                                        items.getOrNull(pagerState.currentPage)
+                                            ?.let { onRemove.invoke(it) }
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -311,7 +489,7 @@ internal fun SecurePhotoViewer(
 
         // Burst filmstrip — step through the frames of the current burst.
         val curCover = items.getOrNull(pagerState.currentPage)
-        if (curCover != null && !panoLive) {
+        if (curCover != null && !panoLive && showChrome && !edit.editMode) {
             val frames = framesFor(curCover)
             if (frames.size > 1) {
                 SecureBurstStrip(
@@ -322,6 +500,85 @@ internal fun SecurePhotoViewer(
                 )
             }
         }
+
+        slideshowState?.let { ss ->
+            SlideshowControls(
+                state = ss,
+                position = "${pagerState.currentPage + 1} / ${items.size}",
+                onClose = onBack,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
+        // Edit panel (V5) — the regular viewer's, saving through the secure
+        // paths: Save → the item's crop_metadata; Save Copy → a rendered copy
+        // filed in the Secure Gallery + the original's secure albums.
+        ViewerEditPanel(
+            visible = edit.editMode && editTarget != null,
+            editTab = edit.editTab,
+            onEditTabChange = { edit.editTab = it },
+            brightnessValue = edit.brightness,
+            onBrightnessChange = { edit.brightness = it },
+            rotateValue = edit.rotate,
+            onRotateLeft = { edit.rotateLeft() },
+            onRotateRight = { edit.rotateRight() },
+            trimStart = edit.trimStart,
+            onTrimStartChange = { edit.trimStart = it },
+            trimEnd = edit.trimEnd,
+            onTrimEndChange = { edit.trimEnd = it },
+            mediaDuration = edit.mediaDuration,
+            mediaType = editTarget?.mediaType ?: "photo",
+            hasSavedEdit = editTarget?.cropMetadata != null,
+            onSave = { editTarget?.let { saveSecureEdit(it, edit, viewModel, context) } },
+            onSaveCopy = { editTarget?.let { saveSecureCopy(it, edit, viewModel, context) } },
+            onReset = {
+                editTarget?.let { viewModel.setItemCrop(it, null) }
+                edit.resetToDefaults()
+            },
+            onCancel = { edit.editMode = false },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+}
+
+/**
+ * Save the edit onto the secure item (its `crop_metadata`; applied at display
+ * time). A GIF edit becomes a Save Copy instead, exactly as in the regular
+ * viewer: a metadata-only edit never re-bakes the animated tile (#18). A reset
+ * (no edit) clears the stored one.
+ */
+private fun saveSecureEdit(
+    item: SecureGalleryItem,
+    edit: ViewerEditState,
+    viewModel: SecureGalleryViewModel,
+    context: android.content.Context,
+) {
+    val meta = edit.metadataJson()
+    if (item.mediaType == "gif" && meta != null) {
+        saveSecureCopy(item, edit, viewModel, context)
+        return
+    }
+    viewModel.setItemCrop(item, meta) { edit.editMode = false }
+}
+
+/**
+ * Save Copy (V5): the server renders the edit into a new photo filed in the
+ * Secure Gallery + every secure album holding this one. Edit mode stays open
+ * on failure so the edit is not lost; the error is also in the album's banner.
+ */
+private fun saveSecureCopy(
+    item: SecureGalleryItem,
+    edit: ViewerEditState,
+    viewModel: SecureGalleryViewModel,
+    context: android.content.Context,
+) {
+    viewModel.saveSecureCopy(item, edit.metadataJson()) { ok ->
+        if (ok) edit.editMode = false
+        android.widget.Toast.makeText(
+            context,
+            if (ok) "Copy saved to Secure Gallery" else "Save Copy failed",
+            android.widget.Toast.LENGTH_SHORT,
+        ).show()
     }
 }
 
@@ -392,8 +649,11 @@ private fun SecureBurstThumb(
     LaunchedEffect(item.blobId) {
         try {
             val data = viewModel.downloadThumb(item.blobId, item.encryptedThumbBlobId)
-            bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
-        } catch (_: Exception) {
+            bitmap = decodeThumbBitmap(data)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("SecurePhotoViewer", "burst thumb failed for ${item.blobId}", e)
             bitmap = null
         }
     }
@@ -442,7 +702,16 @@ private fun SecureBurstThumb(
 private fun SecureMediaPage(
     item: SecureGalleryItem,
     viewModel: SecureGalleryViewModel,
-    onPanoLiveModeChange: (Boolean) -> Unit,
+    isActivePage: Boolean,
+    // The live edit session when THIS page is being edited, else null (V5).
+    edit: ViewerEditState?,
+    // The media's intrinsic size once known — the crop overlay's frame.
+    onMediaSizeLoaded: (Float, Float) -> Unit,
+    // A video's length (seconds) once its player knows it.
+    onDurationKnown: (Float) -> Unit,
+    onPanoLiveModeChange: (live: Boolean, usesVerticalDrag: Boolean) -> Unit,
+    onZoomChange: (Boolean) -> Unit,
+    onTap: () -> Unit,
 ) {
     val sub = item.photoSubtype
     val isVideo = item.mediaType == "video"
@@ -450,7 +719,7 @@ private fun SecureMediaPage(
     val isMotion = sub == "motion" && !isVideo
 
     if (isVideo) {
-        SecureVideoPage(item, viewModel)
+        SecureVideoPage(item, viewModel, isActivePage, edit, onMediaSizeLoaded, onDurationKnown)
         return
     }
 
@@ -483,7 +752,37 @@ private fun SecureMediaPage(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    // Pinch / double-tap zoom and tap-for-chrome: the regular viewer's gesture
+    // layer, shared (V4). Videos keep their own tap-for-controls, as in the
+    // regular viewer, which doesn't zoom video either.
+    val zoom = rememberViewerZoomState(isActivePage, onZoomChange)
+
+    // The stored edit, drawn as the regular viewer draws it (V5 — this page used
+    // to ignore it, so a cropped secure photo opened uncropped); while editing,
+    // the live rotation / brightness instead.
+    val saved = remember(item.cropMetadata) { parseCropInfo(item.cropMetadata) }
+    var intrinsicW by remember(item.blobId) { mutableFloatStateOf(-1f) }
+    var intrinsicH by remember(item.blobId) { mutableFloatStateOf(-1f) }
+    val editing = edit != null
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .viewerZoomGestures(zoom, onTap = onTap),
+        contentAlignment = Alignment.Center,
+    ) {
+        val baseW = if (intrinsicW > 0f) intrinsicW else (item.width ?: 0).toFloat()
+        val baseH = if (intrinsicH > 0f) intrinsicH else (item.height ?: 0).toFloat()
+        val containerW = constraints.maxWidth.toFloat()
+        val containerH = constraints.maxHeight.toFloat()
+        val display = Modifier.editDisplay(saved, editing, edit?.rotate ?: 0, baseW, baseH, containerW, containerH)
+        // Zoom bounds = what is visible at 1× (Q7).
+        val zoomContent = zoomContentSize(saved, editing, edit?.rotate ?: 0, baseW, baseH)
+        SideEffect {
+            zoom.updateBounds(zoomContent?.first ?: 0f, zoomContent?.second ?: 0f, containerW, containerH)
+        }
+        val brightnessFilter = editBrightnessFilter(saved, editing, edit?.brightness ?: 0f)
         when {
             loading -> CircularProgressIndicator(color = Color.White)
             failed || decrypted == null -> Text("Failed to decrypt", color = Color.White)
@@ -497,8 +796,10 @@ private fun SecureMediaPage(
                         allowHardware = !isPano,
                     ),
                     contentDescription = "Secure photo",
-                    modifier = Modifier.fillMaxSize(),
+                    // Zoom OUTSIDE the crop fit: screen-px pan on the shown photo (Q7).
+                    modifier = Modifier.fillMaxSize().viewerZoomTransform(zoom).then(display),
                     contentScale = ContentScale.Fit,
+                    colorFilter = brightnessFilter,
                     onState = { state ->
                         if (state is AsyncImagePainter.State.Error) {
                             val t = state.result.throwable
@@ -510,6 +811,12 @@ private fun SecureMediaPage(
                             imageError = "Unable to display this image"
                         } else if (state is AsyncImagePainter.State.Success) {
                             imageError = null
+                            val size = state.painter.intrinsicSize
+                            if (size.width > 0f && size.height > 0f) {
+                                intrinsicW = size.width
+                                intrinsicH = size.height
+                                onMediaSizeLoaded(size.width, size.height)
+                            }
                         }
                     }
                 )
@@ -526,7 +833,7 @@ private fun SecureMediaPage(
                         intrinsicHeight = (item.height ?: 0).toFloat(),
                         is360 = sub == "equirectangular",
                         contentDescription = "Secure panorama",
-                        onLiveModeChange = { live, _ -> onPanoLiveModeChange(live) },
+                        onLiveModeChange = onPanoLiveModeChange,
                     )
                 } else if (isMotion) {
                     SecureMotionOverlay(jpegBytes = decrypted!!, blobKey = item.blobId)
@@ -537,25 +844,24 @@ private fun SecureMediaPage(
 }
 
 /**
- * Plays a decrypted secure video. The blob is streamed-decrypted to a temp file
- * (ExoPlayer needs a file/URI, not a ByteArray) and deleted on dispose.
+ * Plays a secure video by STREAMING it (`spblob://` → the server's decrypting
+ * Range route, see `MediaBlobDataSource`) — O11. It used to decrypt the whole
+ * blob to a temp file before the first frame (and a second whole file per
+ * quality switch); now playback starts after the first few MiB and no
+ * plaintext copy is ever written to the cache dir.
+ *
+ * The player is prepared only once its page is on screen: a neighbouring page
+ * would otherwise buffer up to ExoPlayer's default 50 s of a video nobody is
+ * watching (hundreds of MB at 4K) — the old path downloaded neighbours whole.
+ * Becoming the active page also starts playback, and leaving it pauses (O5,
+ * [PlayWhileActive]) — a secure video used to start only on a tap.
  *
  * ## The quality picker (#49 remainder)
  *
- * Unlike the main viewer, this page cannot stream a rung through
- * `MediaBlobDataSource` — the whole secure path is decrypt-to-a-temp-file — so a
- * quality switch is a **second download**, not a re-point. Three consequences,
- * each of which is a bug if skipped:
- *
- * 1. The playhead and play/pause state are captured before the swap and restored
- *    after, exactly as `VideoPlayer` does. A quality change that restarts the
- *    video reads as the player crashing.
- * 2. The *previous* file is deleted only once the new one exists, so a failed
- *    switch leaves the current quality playing rather than a blank page.
- * 3. Every decrypted file is wiped on dispose, including one produced by a
- *    switch. A rendition is as much plaintext as the original; leaving a 1080p
- *    copy in the cache dir would defeat the album as thoroughly as leaving the
- *    4K one.
+ * A quality switch re-points the same player at the rung's blob, starting at the
+ * current position and keeping play/pause — a change that restarts the video
+ * reads as the player crashing. A rung that fails to play falls back to the
+ * original at the same position instead of an error screen.
  *
  * Selecting "Original" (`isSource`) means *this item's own payload*, not the
  * source rung's `blobId` — that id names the hidden original's blob, which is a
@@ -566,73 +872,120 @@ private fun SecureMediaPage(
 private fun SecureVideoPage(
     item: SecureGalleryItem,
     viewModel: SecureGalleryViewModel,
+    isActivePage: Boolean,
+    edit: ViewerEditState?,
+    onMediaSizeLoaded: (Float, Float) -> Unit,
+    onDurationKnown: (Float) -> Unit,
 ) {
     val context = LocalContext.current
-    var videoFile by remember(item.blobId) { mutableStateOf<File?>(null) }
-    var loading by remember(item.blobId) { mutableStateOf(true) }
+    var ready by remember(item.blobId) { mutableStateOf(false) }
     var failed by remember(item.blobId) { mutableStateOf(false) }
 
     // Which rung is on screen; null = this item's own payload ("Original").
     var selectedRendition by remember(item.blobId) { mutableStateOf<Rendition?>(null) }
     var switching by remember(item.blobId) { mutableStateOf(false) }
-    // Playback state carried across a source swap.
-    var pendingResume by remember(item.blobId) { mutableStateOf<Pair<Long, Boolean>?>(null) }
 
+    val crop = remember(item.cropMetadata) { parseCropInfo(item.cropMetadata) }
+    // The saved trim (seconds; 0 = unset). editStartFrom with no duration keeps
+    // an unset end at 0, i.e. "to the end of the clip".
+    val savedTrim = remember(item.cropMetadata) { editStartFrom(item.cropMetadata, 0f) }
     val ladder = remember(item.blobId, item.renditions) { item.renditions.toDomain() }
     val offerable = remember(ladder) { offerableRenditions(ladder) }
     val hasPicker = remember(ladder) { shouldOfferPicker(ladder) }
 
-    LaunchedEffect(item.blobId) {
-        loading = true; failed = false
-        try {
-            videoFile = viewModel.downloadAndDecryptToFile(item.blobId, "mp4")
-        } catch (e: Exception) {
-            android.util.Log.e("SecureVideoPage", "decrypt video failed blobId=${item.blobId}", e)
-            failed = true
-        } finally {
-            loading = false
-        }
-    }
-
-    // Wipe the decrypted plaintext when leaving the page (confidentiality).
-    DisposableEffect(videoFile) {
-        val f = videoFile
-        onDispose { f?.delete() }
-    }
-
-    val player = remember(videoFile) {
-        videoFile?.let { f ->
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(Uri.fromFile(f)))
+    val player = remember(item.blobId) {
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(
+                    MediaBlobDataSource.Factory(
+                        context, viewModel.encryptedBlobStream, viewModel.okHttpClient,
+                    )
+                )
+            )
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(MediaBlobDataSource.uriFor(item.blobId)))
                 // Loop instead of stopping after one play (#22), matching the
                 // main gallery video viewer.
                 repeatMode = Player.REPEAT_MODE_ALL
-                prepare()
                 playWhenReady = false
             }
+    }
+    DisposableEffect(player) {
+        val detachTelemetry = viewModel.playbackTelemetry.attach(player, "secure")
+        onDispose {
+            detachTelemetry()
+            player.release()
         }
     }
-    DisposableEffect(player) { onDispose { player?.release() } }
+    // Load and play when the page is on screen (see the class note); pause when
+    // it is swiped away (O5).
+    PlayWhileActive(player, isActivePage, canPlay = !failed)
+    // Q10: screen off / Home pauses it; it stays paused on return.
+    PauseWhenHidden(player)
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    ready = true
+                    switching = false
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                val rung = selectedRendition
+                if (rung != null) {
+                    // A rung that cannot play must not strand the page: back to
+                    // the original where the rung stopped.
+                    android.util.Log.e(
+                        "SecureVideoPage",
+                        "${rung.shortEdge}p rung failed for ${item.blobId} — back to the original",
+                        error,
+                    )
+                    val position = player.currentPosition
+                    val playing = player.playWhenReady
+                    selectedRendition = null
+                    switching = false
+                    player.setMediaItem(MediaItem.fromUri(MediaBlobDataSource.uriFor(item.blobId)), position)
+                    player.prepare()
+                    player.playWhenReady = playing
+                } else {
+                    android.util.Log.e("SecureVideoPage", "secure video failed blobId=${item.blobId}", error)
+                    switching = false
+                    failed = true
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
 
-    // Restore the playhead once the swapped-in file is ready. Keyed on the file
-    // rather than the player so it also covers the initial load being replaced.
-    LaunchedEffect(player, videoFile) {
-        val p = player ?: return@LaunchedEffect
-        val resume = pendingResume ?: return@LaunchedEffect
-        pendingResume = null
-        val (position, wasPlaying) = resume
-        // A rendition has the same duration as its source, so the playhead
-        // transfers directly. Clamped anyway: #46's salvage re-encode of a
-        // corrupt source is legitimately shorter than the original.
-        val duration = p.duration
-        p.seekTo(if (duration > 0) minOf(position, duration - 100L).coerceAtLeast(0L) else position)
-        p.playWhenReady = wasPlaying
+    // Frame size for the crop overlay — the raw size, as the regular player reports it.
+    // Also the length, for the Trim range. Re-keyed on isActivePage: the viewer
+    // drops reports from a page that isn't on screen, so a page that got ready
+    // while it was still the neighbour must report again when it is swiped to.
+    val sizeCallback by rememberUpdatedState(onMediaSizeLoaded)
+    val durationCallback by rememberUpdatedState(onDurationKnown)
+    DisposableEffect(player, isActivePage) {
+        val p = player
+        fun report(w: Int, h: Int) { if (w > 0 && h > 0) sizeCallback(w.toFloat(), h.toFloat()) }
+        fun reportDuration() { if (p.duration > 0) durationCallback(p.duration / 1000f) }
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                report(videoSize.width, videoSize.height)
+            }
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) reportDuration()
+            }
+        }
+        p.addListener(listener)
+        report(p.videoSize.width, p.videoSize.height)
+        if (p.playbackState == Player.STATE_READY) reportDuration()
+        onDispose { p.removeListener(listener) }
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         when {
-            loading -> CircularProgressIndicator(color = Color.White)
-            failed || player == null -> Text("Unable to play this video", color = Color.White)
+            failed -> Text("Unable to play this video", color = Color.White)
             else -> {
                 val activePlayer = player
                 // Custom controls parity with the regular viewer
@@ -660,11 +1013,35 @@ private fun SecureVideoPage(
                     }
                 }
 
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx -> android.view.TextureView(ctx) },
-                    update = { v -> activePlayer.setVideoTextureView(v) }
+                // The regular viewer's surface, not a bare TextureView: a bare
+                // one ignores the container rotation and stretches to fill, so a
+                // portrait phone video (landscape frames + rotate=90) played
+                // sideways and squashed (V3). Saved crop/rotate/brightness on
+                // the secure item apply here exactly as on a regular video.
+                // While editing: the live rotation / brightness on the full frame.
+                VideoSurface(
+                    player = activePlayer,
+                    rotation = edit?.rotate ?: crop?.rotate ?: 0,
+                    brightness = edit?.brightness ?: crop?.brightness ?: 0f,
+                    crop = crop,
+                    photoWidth = item.width ?: 0,
+                    photoHeight = item.height ?: 0,
+                    editMode = edit != null,
                 )
+
+                // The saved trim, or the live one while editing — the regular
+                // viewer's enforcement (V5 follow-up: this page used to play
+                // and loop the whole clip regardless). Active page only: a
+                // neighbour's paused player needs no poll, and becoming active
+                // re-runs the effect, which seeks a ready player to the start.
+                if (isActivePage) {
+                    EnforceVideoTrim(
+                        player = activePlayer,
+                        trimStart = edit?.trimStart ?: savedTrim.trimStart,
+                        trimEnd = edit?.trimEnd ?: savedTrim.trimEnd,
+                        editMode = edit != null,
+                    )
+                }
 
                 // Tap catcher toggles the controls (sits above the video,
                 // below the controls overlay so its widgets stay tappable).
@@ -677,7 +1054,11 @@ private fun SecureVideoPage(
                         ) { showControls = !showControls }
                 )
 
-                val scope = rememberCoroutineScope()
+                // Until the first frames arrive (and during a quality switch).
+                if (isActivePage && (!ready || switching)) {
+                    CircularProgressIndicator(color = Color.White)
+                }
+
                 VideoControlsOverlay(
                     player = activePlayer,
                     visible = showControls,
@@ -690,51 +1071,35 @@ private fun SecureVideoPage(
                         val alreadyOnSource = selectedRendition == null && target.isSource
                         val alreadyOnTarget = target.shortEdge == selectedRendition?.shortEdge
                         // Re-picking what is already playing must be a no-op, or
-                        // the user pays a full re-download to arrive where they
-                        // already were — and, worse, loses their place doing it.
+                        // the player re-buffers to arrive where it already was.
                         if (switching || alreadyOnSource || alreadyOnTarget) return@VideoControlsOverlay
 
-                        val resume = activePlayer.currentPosition to activePlayer.isPlaying
-                        val previous = videoFile
                         // "Original" is this item's own payload, NOT the source
                         // rung's blobId (which names the hidden original's blob).
                         val targetBlob = if (target.isSource) item.blobId else target.blobId
                         if (targetBlob == null) {
                             // A null blobId means an unencrypted install, where
-                            // the bytes live behind the file route. The secure
-                            // path has no plaintext branch, and offerable rungs
-                            // are filtered on exactly this — so reaching here is
-                            // a bug in the filter, not a user-visible state.
+                            // the bytes live behind the file route. Offerable
+                            // rungs are filtered on exactly this — so reaching
+                            // here is a bug in the filter, not a user state.
                             android.util.Log.w(
                                 "SecureVideoPage",
-                                "rung ${target.shortEdge} has no blob to fetch; ignoring"
+                                "rung ${target.shortEdge} has no blob to stream; ignoring"
                             )
                             return@VideoControlsOverlay
                         }
+                        // Re-point, starting where the user was; ExoPlayer seeks
+                        // as part of the new item, so nothing restarts.
+                        val position = activePlayer.currentPosition
+                        val playing = activePlayer.isPlaying
                         switching = true
-                        scope.launch {
-                            try {
-                                val next = viewModel.downloadAndDecryptToFile(targetBlob, "mp4")
-                                pendingResume = resume
-                                selectedRendition = target.takeIf { !it.isSource }
-                                videoFile = next
-                                // Only now: a failed switch must leave the
-                                // current quality playing, not a deleted file.
-                                if (previous != next) previous?.delete()
-                            } catch (e: Exception) {
-                                // Every failure path logs — a silent revert looks
-                                // exactly like the picker being ignored, which is
-                                // unreportable.
-                                android.util.Log.e(
-                                    "SecureVideoPage",
-                                    "quality switch to ${target.shortEdge}p failed " +
-                                        "(blobId=$targetBlob)",
-                                    e
-                                )
-                            } finally {
-                                switching = false
-                            }
-                        }
+                        selectedRendition = target.takeIf { !it.isSource }
+                        activePlayer.setMediaItem(
+                            MediaItem.fromUri(MediaBlobDataSource.uriFor(targetBlob)),
+                            position,
+                        )
+                        activePlayer.prepare()
+                        activePlayer.playWhenReady = playing
                     }
                 )
             }
@@ -785,6 +1150,8 @@ private fun SecureMotionOverlay(
         }
     }
     DisposableEffect(player) { onDispose { player?.release() } }
+    // Q10: the muted loop stops while hidden and picks up again on return.
+    PauseWhenHidden(player, resumeOnReturn = true)
     LaunchedEffect(playing, player) { player?.playWhenReady = playing }
 
     Box(modifier = Modifier.fillMaxSize()) {

@@ -2,7 +2,7 @@ import { useAuthStore } from "../store/auth";
 import { clearAllUserData } from "../db";
 import { thumbMemoryCache } from "../utils/gallery";
 import { clearKey } from "../crypto/crypto";
-import { getGalleryToken } from "../utils/galleryToken";
+import { clearGalleryToken, getGalleryToken } from "../utils/galleryToken";
 
 export const BASE = "/api";
 
@@ -49,6 +49,32 @@ export function isHttpStatus(err: unknown, status: number): boolean {
 /** True when `err` is a 409 Conflict — "this already exists", not a failure. */
 export function isConflict(err: unknown): boolean {
   return isHttpStatus(err, 409);
+}
+
+/** Response header the server sets on every gallery-token 401 (O7). */
+export const GALLERY_LOCKED_HEADER = "x-gallery-locked";
+
+/**
+ * O7: a 401 marked {@link GALLERY_LOCKED_HEADER} comes from the secure-gallery
+ * gate — the unlock token is missing or expired; the ACCOUNT session is fine.
+ * Refreshing the access token cannot fix it (it used to: one refresh per
+ * failing secure tile), and logging out would be wrong. Drop the unlock token —
+ * only if it is still the one this request sent, so a refusal of a
+ * pre-renewal token can't wipe its replacement — which fires the clear
+ * listeners (the Secure Gallery page drops to its password gate).
+ *
+ * Returns the error to throw, or null when `res` is not such a 401.
+ */
+async function galleryLockedError(
+  res: Response,
+  sentToken: string | null | undefined,
+): Promise<ApiError | null> {
+  if (res.status !== 401 || !res.headers.get(GALLERY_LOCKED_HEADER)) return null;
+  const body = await res.json().catch(() => null) as { error?: string } | null;
+  const message = body?.error || "Invalid or expired gallery token. Unlock the gallery again.";
+  console.warn("[API] secure gallery token refused — locking the Secure Gallery", res.status);
+  if (sentToken && getGalleryToken() === sentToken) clearGalleryToken();
+  return new ApiError(message, 401);
 }
 
 // ── Single-flight refresh deduplication ──────────────────────────────────────
@@ -123,6 +149,9 @@ export async function request<T>(
       : err.error || "Too many requests. Please wait and try again.";
     throw new Error(msg);
   }
+
+  const locked = await galleryLockedError(res, headers["X-Gallery-Token"]);
+  if (locked) throw locked;
 
   // ── Automatic token refresh on 401 ──────────────────────────────────────
   // Skip refresh logic for auth endpoints — their 401s are real errors
@@ -270,6 +299,9 @@ export async function downloadRaw(url: string, signal?: AbortSignal): Promise<Ar
 
   const res = await fetch(url, { headers, signal });
 
+  const locked = await galleryLockedError(res, gt);
+  if (locked) throw locked;
+
   if (res.status === 401) {
     const refreshed = await tryRefresh();
     if (refreshed) {
@@ -321,6 +353,9 @@ export async function postRaw(path: string, body: string): Promise<Blob> {
     });
 
   let res = await doFetch(accessToken);
+
+  const locked = await galleryLockedError(res, gt);
+  if (locked) throw locked;
 
   if (res.status === 401) {
     const refreshed = await tryRefresh();

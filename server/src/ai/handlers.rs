@@ -15,6 +15,7 @@ use crate::error::AppError;
 use crate::gallery::eligibility::ELIGIBLE_PREDICATE;
 use crate::state::AppState;
 
+use super::merge;
 use super::models::*;
 use super::tagging;
 
@@ -171,6 +172,11 @@ pub async fn ai_reprocess(
                     .bind(&auth.user_id)
                     .execute(&state.pool)
                     .await?;
+                sqlx::query("DELETE FROM pet_scans WHERE photo_id = ?1 AND user_id = ?2")
+                    .bind(id)
+                    .bind(&auth.user_id)
+                    .execute(&state.pool)
+                    .await?;
 
                 // Remove from processed list so the background processor picks it up
                 let result = sqlx::query(
@@ -222,6 +228,10 @@ pub async fn ai_reprocess(
                 .bind(&auth.user_id)
                 .execute(&state.pool)
                 .await?;
+            sqlx::query("DELETE FROM pet_scans WHERE user_id = ?1")
+                .bind(&auth.user_id)
+                .execute(&state.pool)
+                .await?;
 
             sqlx::query("DELETE FROM pet_clusters WHERE user_id = ?1")
                 .bind(&auth.user_id)
@@ -270,25 +280,13 @@ pub async fn list_face_clusters(
     // Smart-album rule: require at least 2 distinct photos before surfacing a
     // person card. This prevents random faces in group photos / crowds from
     // creating noisy single-photo "People" entries.
-    let clusters = fetch_face_clusters(&state.pool, &auth.user_id).await?;
-
-    // #48(b): a cluster whose representative could not resolve to an eligible
-    // photo hands the client a placeholder tile. That used to be silent — the
-    // whole complaint in the issue was "many People albums have no thumbnail"
-    // with nothing saying why. Surface it instead of hiding it.
-    for c in &clusters {
-        if c.representative.is_none() {
-            tracing::warn!(
-                cluster_id = c.id,
-                label = c.label.as_deref().unwrap_or("(unnamed)"),
-                photo_count = c.photo_count,
-                "face cluster has no thumbnail-resolvable representative — every \
-                 detection is on a secured or ineligible photo; tile will placeholder"
-            );
-        }
-    }
-
-    Ok(Json(clusters))
+    // Read pool: a discover list must not queue behind writers (N7).
+    // A cluster with no eligible representative is not listed at all (§4i d4,
+    // see `representatives_cte`), so no tile can placeholder for that reason —
+    // the #48(b) per-cluster WARN that used to explain one is gone with it.
+    Ok(Json(
+        fetch_face_clusters(&state.read_pool, &auth.user_id).await?,
+    ))
 }
 
 /// Query the face-cluster summaries for a user, including the representative
@@ -310,27 +308,86 @@ pub(crate) async fn fetch_face_clusters(
     pool: &sqlx::SqlitePool,
     user_id: &str,
 ) -> Result<Vec<FaceClusterSummary>, sqlx::Error> {
-    let rep_photo = eligible_representative_sql("fc", "face_detections");
-    let bbox_join = representative_bbox_join("fc", "face_detections", &rep_photo);
+    sqlx::query_as(&face_clusters_sql())
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+}
 
-    let sql = format!(
-        "SELECT fc.id, fc.label, fc.photo_count, \
-                {rep_photo} AS representative, \
+/// The People list query. See [`representatives_cte`] for why the
+/// representative is resolved in a CTE rather than inline.
+fn face_clusters_sql() -> String {
+    face_cluster_summaries_sql(LISTED_FILTER_FC)
+}
+
+/// Which clusters the People/Pets lists show: ≥ 2 photos (plus, via the join,
+/// an eligible representative).
+const LISTED_FILTER_FC: &str = "fc.photo_count >= 2";
+
+/// Face-cluster summaries for the clusters `filter` selects (a condition on
+/// `fc`; `?1` is the user id), each with its eligible representative + bbox.
+/// Clusters without an eligible photo never come back.
+///
+/// O2: the People list and the "Same person?" suggestions (which also show
+/// one-photo people, by id) must describe a person identically — one query.
+pub(crate) fn face_cluster_summaries_sql(filter: &str) -> String {
+    let reps = representatives_cte("fc", "face_clusters", "face_detections", filter);
+    let bbox_join = representative_bbox_join("fc", "face_detections");
+    format!(
+        "{reps} \
+         SELECT fc.id, fc.label, fc.photo_count, \
+                r.rep_photo AS representative, \
                 rep.bbox_x AS rep_bbox_x, rep.bbox_y AS rep_bbox_y, \
                 rep.bbox_w AS rep_bbox_w, rep.bbox_h AS rep_bbox_h, \
                 fc.created_at, fc.updated_at \
          FROM face_clusters fc \
+         JOIN reps r ON r.cluster_id = fc.id AND r.rep_photo IS NOT NULL \
          {bbox_join} \
-         WHERE fc.user_id = ?1 AND fc.photo_count >= 2 \
          ORDER BY fc.photo_count DESC"
-    );
+    )
+}
 
-    sqlx::query_as(&sql).bind(user_id).fetch_all(pool).await
+/// `WITH reps AS MATERIALIZED (...)`: one row per cluster of the user's that
+/// `filter` selects (the lists: `photo_count >= 2`) with its eligible
+/// representative photo as `rep_photo`.
+///
+/// §4i d4: both list queries join it with `r.rep_photo IS NOT NULL`. A NULL
+/// representative means the cluster has no eligible photo at all — every
+/// detection is in the Secure Gallery — so its drill-down is empty (d2) and its
+/// card was a blank tile announcing that a secured person exists. Listing it
+/// also logged one WARN per such cluster per request: 8,480 an hour live.
+///
+/// D1 (TODO §4f): the representative used to be inlined twice — once in the
+/// SELECT list and once inside the bbox join's correlated subquery, where
+/// SQLite re-evaluated it for EVERY detection row of the cluster. Measured on
+/// the live box (5,185 face clusters, the largest 1,140 photos): 52.6 s on a
+/// snapshot, 10.3 s live, vs 0.39 s with the representative resolved once here,
+/// identical results for all 1,046 listed clusters. `MATERIALIZED` stops the
+/// planner from flattening the CTE back into the inline form.
+fn representatives_cte(
+    cluster_alias: &str,
+    clusters: &str,
+    detections: &str,
+    filter: &str,
+) -> String {
+    let rep_photo = eligible_representative_sql(cluster_alias, detections);
+    format!(
+        "WITH reps AS MATERIALIZED ( \
+            SELECT {cluster_alias}.id AS cluster_id, {rep_photo} AS rep_photo \
+            FROM {clusters} {cluster_alias} \
+            WHERE {cluster_alias}.user_id = ?1 AND ({filter}))"
+    )
 }
 
 /// SQL selecting a cluster's representative photo id, resolved to one the client
 /// can actually render: the stored `representative` if it is still eligible,
-/// else the highest-confidence detection whose photo is eligible.
+/// else the highest-confidence eligible detection on a **still photo**, else
+/// the highest-confidence eligible detection of any kind.
+///
+/// O4: still photos rank first because the bbox describes ONE frame (a GIF's
+/// first frame, a video's chosen face frame) while the tile shows an animated
+/// GIF or a different poster frame — so a GIF/video cover crops off the face.
+/// Live 12-03: 19 of the 119 listed People covers were videos (2 after this).
 ///
 /// `?1` is the user id — bound once and reused by every occurrence, per SQLite
 /// numbered-parameter semantics. `cluster_alias` is the clusters table's alias in
@@ -354,7 +411,7 @@ fn eligible_representative_sql(cluster_alias: &str, detections: &str) -> String 
             (SELECT d.photo_id FROM {detections} d \
              JOIN photos p ON p.id = d.photo_id \
              WHERE d.cluster_id = {cluster_alias}.id AND p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
-             ORDER BY d.confidence DESC LIMIT 1))"
+             ORDER BY (p.media_type = 'photo') DESC, d.confidence DESC LIMIT 1))"
     )
 }
 
@@ -366,12 +423,15 @@ fn eligible_representative_sql(cluster_alias: &str, detections: &str) -> String 
 /// fail to resolve — a fully-secured cluster has no eligible representative, and
 /// a pet row processed before migration 039 has no stored box — and in both cases
 /// the client must get NULLs and fall back to a plain crop, not lose the row.
-fn representative_bbox_join(cluster_alias: &str, detections: &str, rep_photo: &str) -> String {
+///
+/// Reads the representative from `r.rep_photo` (the [`representatives_cte`]
+/// row joined as `r`) and never re-derives it; see that function for the cost.
+fn representative_bbox_join(cluster_alias: &str, detections: &str) -> String {
     format!(
         "LEFT JOIN {detections} rep ON rep.id = (\
              SELECT d2.id FROM {detections} d2 \
              WHERE d2.cluster_id = {cluster_alias}.id \
-               AND d2.photo_id = {rep_photo} \
+               AND d2.photo_id = r.rep_photo \
              ORDER BY d2.confidence DESC LIMIT 1)"
     )
 }
@@ -387,23 +447,42 @@ pub async fn list_cluster_photos(
         sqlx::query_as("SELECT id FROM face_clusters WHERE id = ?1 AND user_id = ?2")
             .bind(cluster_id)
             .bind(&auth.user_id)
-            .fetch_optional(&state.pool)
+            .fetch_optional(&state.read_pool)
             .await?
             .ok_or(AppError::NotFound)?;
 
-    let detections: Vec<FaceDetectionRecord> = sqlx::query_as(
+    Ok(Json(
+        fetch_cluster_photos(&state.read_pool, &auth.user_id, cluster_id).await?,
+    ))
+}
+
+/// One face cluster's detections, restricted to photos the gallery feed shows.
+///
+/// §4i d2: these drill-downs had no [`ELIGIBLE_PREDICATE`], so a face on a
+/// photo in the Secure Gallery was listed here. No pixels leaked
+/// (`serve_thumbnail` 404s without the gallery token), but the client drew a
+/// blank tile and the list itself revealed that a secured photo exists. The
+/// cluster *representative* already applied the predicate; the drill-down
+/// under the same card did not. Still one row per DETECTION (each carries its
+/// own bbox) — clients de-duplicate photo ids (Android `gridPhotoIds`, web
+/// `PeopleView`).
+pub(crate) async fn fetch_cluster_photos(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    cluster_id: i64,
+) -> Result<Vec<FaceDetectionRecord>, sqlx::Error> {
+    sqlx::query_as(&format!(
         "SELECT fd.id, fd.photo_id, fd.cluster_id, fd.bbox_x, fd.bbox_y, fd.bbox_w, fd.bbox_h, \
                 fd.confidence, fd.created_at \
          FROM face_detections fd \
-         WHERE fd.cluster_id = ?1 AND fd.user_id = ?2 \
-         ORDER BY fd.confidence DESC",
-    )
+         JOIN photos p ON p.id = fd.photo_id \
+         WHERE fd.cluster_id = ?2 AND fd.user_id = ?1 AND p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
+         ORDER BY fd.confidence DESC"
+    ))
+    .bind(user_id)
     .bind(cluster_id)
-    .bind(&auth.user_id)
-    .fetch_all(&state.pool)
-    .await?;
-
-    Ok(Json(detections))
+    .fetch_all(pool)
+    .await
 }
 
 /// PUT /api/ai/faces/:cluster_id/name — rename a face cluster.
@@ -421,6 +500,9 @@ pub async fn rename_face_cluster(
         return Err(AppError::BadRequest("Name too long (max 100 chars)".into()));
     }
 
+    // Label + tags in ONE write transaction (R1): a failure leaves neither
+    // changed, and the rename takes the write lock once instead of per photo.
+    let mut tx = crate::db::begin_write(&state.pool).await?;
     // Verify cluster belongs to user
     let result = sqlx::query(
         "UPDATE face_clusters SET label = ?1, updated_at = datetime('now') \
@@ -429,86 +511,112 @@ pub async fn rename_face_cluster(
     .bind(name)
     .bind(cluster_id)
     .bind(&auth.user_id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
 
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
 
-    // Update all associated photo tags
-    tagging::rename_cluster_tags(&state.pool, &auth.user_id, cluster_id, name).await?;
+    let photos = tagging::rename_cluster_tags(&mut tx, &auth.user_id, cluster_id, name).await?;
+    tx.commit().await?;
+    tracing::info!(cluster_id, photos, "Renamed face cluster");
 
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// POST /api/ai/faces/merge — merge multiple face clusters into one.
+/// POST /api/ai/faces/merge — merge people into `cluster_ids[0]` (O2: one
+/// logged, undoable transaction; see `ai::merge`).
 pub async fn merge_face_clusters(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(body): Json<MergeFacesRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    if body.cluster_ids.len() < 2 {
-        return Err(AppError::BadRequest(
-            "Need at least 2 clusters to merge".into(),
-        ));
-    }
-
-    // Verify all clusters belong to user
-    let target_id = body.cluster_ids[0];
-    for cid in &body.cluster_ids {
-        let exists: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM face_clusters WHERE id = ?1 AND user_id = ?2")
-                .bind(cid)
-                .bind(&auth.user_id)
-                .fetch_optional(&state.pool)
-                .await?;
-
-        if exists.is_none() {
-            return Err(AppError::BadRequest(format!("Cluster {cid} not found")));
-        }
-    }
-
-    // Move all face detections to the target cluster
-    for cid in &body.cluster_ids[1..] {
-        sqlx::query(
-            "UPDATE face_detections SET cluster_id = ?1 WHERE cluster_id = ?2 AND user_id = ?3",
-        )
-        .bind(target_id)
-        .bind(cid)
-        .bind(&auth.user_id)
-        .execute(&state.pool)
-        .await?;
-
-        // Delete the source cluster
-        sqlx::query("DELETE FROM face_clusters WHERE id = ?1 AND user_id = ?2")
-            .bind(cid)
-            .bind(&auth.user_id)
-            .execute(&state.pool)
-            .await?;
-    }
-
-    // Update photo count on target cluster
-    let count: (i64,) = sqlx::query_as(
-        "SELECT COUNT(DISTINCT photo_id) FROM face_detections WHERE cluster_id = ?1 AND user_id = ?2"
+) -> Result<Json<merge::MergeOutcome>, AppError> {
+    let out = merge::merge(
+        &state.pool,
+        &auth.user_id,
+        merge::Kind::Face,
+        &body.cluster_ids,
+        body.label.as_deref(),
     )
-    .bind(target_id)
-    .bind(&auth.user_id)
-    .fetch_one(&state.pool)
-    .await?;
+    .await
+    .inspect_err(
+        |e| tracing::warn!(ids = ?body.cluster_ids, error = %e, "Face merge refused/failed"),
+    )?;
+    Ok(Json(out))
+}
 
-    sqlx::query(
-        "UPDATE face_clusters SET photo_count = ?1, updated_at = datetime('now') WHERE id = ?2",
+/// POST /api/ai/faces/merge/undo — undo one face merge.
+pub async fn undo_face_merge(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<MergeUndoRequest>,
+) -> Result<Json<merge::UndoOutcome>, AppError> {
+    let out = merge::undo(
+        &state.pool,
+        &auth.user_id,
+        merge::Kind::Face,
+        &body.merge_id,
     )
-    .bind(count.0)
-    .bind(target_id)
-    .execute(&state.pool)
-    .await?;
+    .await
+    .inspect_err(
+        |e| tracing::warn!(merge_id = %body.merge_id, error = %e, "Face merge undo refused/failed"),
+    )?;
+    Ok(Json(out))
+}
 
-    Ok(Json(serde_json::json!({
-        "merged_into": target_id,
-        "photo_count": count.0
-    })))
+/// GET /api/ai/faces/suggestions — "Same person?" pairs, best first (O2).
+pub async fn face_merge_suggestions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<super::suggestions::MergeSuggestion<FaceClusterSummary>>>, AppError> {
+    let out = super::suggestions::face_suggestions(&state.read_pool, &auth.user_id)
+        .await
+        .inspect_err(|e| tracing::warn!(error = %e, "People merge suggestions failed"))?;
+    Ok(Json(out))
+}
+
+/// POST /api/ai/faces/suggestions/dismiss — "Not the same" for a pair.
+pub async fn dismiss_face_suggestion(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<DismissPairRequest>,
+) -> Result<StatusCode, AppError> {
+    super::suggestions::dismiss_face_pair(&state.pool, &auth.user_id, body.a, body.b)
+        .await
+        .inspect_err(|e| tracing::warn!(a = body.a, b = body.b, error = %e, "People suggestion dismiss failed"))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// GET /api/ai/pets/suggestions — the "Same pet?" queue (O3).
+pub async fn pet_merge_suggestions(
+    State(state): State<AppState>,
+    auth: AuthUser,
+) -> Result<Json<Vec<super::suggestions::MergeSuggestion<PetClusterSummary>>>, AppError> {
+    let out = super::suggestions::pet_suggestions(&state.read_pool, &auth.user_id)
+        .await
+        .inspect_err(|e| tracing::warn!(error = %e, "Pet merge suggestions failed"))?;
+    Ok(Json(out))
+}
+
+/// POST /api/ai/pets/suggestions/dismiss — "Not the same" for a pair of pets.
+pub async fn dismiss_pet_suggestion(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<DismissPairRequest>,
+) -> Result<StatusCode, AppError> {
+    super::suggestions::dismiss_pair(
+        &state.pool,
+        &auth.user_id,
+        super::suggestions::Kind::Pet,
+        body.a,
+        body.b,
+    )
+    .await
+    .inspect_err(
+        |e| tracing::warn!(a = body.a, b = body.b, error = %e, "Pet suggestion dismiss failed"),
+    )?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// POST /api/ai/faces/split — move specific face detections to a new cluster.
@@ -764,18 +872,30 @@ pub async fn list_object_photos(
     auth: AuthUser,
     Path(class_name): Path<String>,
 ) -> Result<Json<Vec<ObjectDetectionRecord>>, AppError> {
-    let detections: Vec<ObjectDetectionRecord> = sqlx::query_as(
-        "SELECT id, photo_id, class_name, confidence, bbox_x, bbox_y, bbox_w, bbox_h, created_at \
-         FROM object_detections \
-         WHERE user_id = ?1 AND class_name = ?2 \
-         ORDER BY confidence DESC",
-    )
-    .bind(&auth.user_id)
-    .bind(&class_name)
-    .fetch_all(&state.pool)
-    .await?;
+    Ok(Json(
+        fetch_object_photos(&state.read_pool, &auth.user_id, &class_name).await?,
+    ))
+}
 
-    Ok(Json(detections))
+/// One object class's detections on eligible photos only — see
+/// [`fetch_cluster_photos`] for why (§4i d2).
+pub(crate) async fn fetch_object_photos(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    class_name: &str,
+) -> Result<Vec<ObjectDetectionRecord>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT od.id, od.photo_id, od.class_name, od.confidence, \
+                od.bbox_x, od.bbox_y, od.bbox_w, od.bbox_h, od.created_at \
+         FROM object_detections od \
+         JOIN photos p ON p.id = od.photo_id \
+         WHERE od.user_id = ?1 AND od.class_name = ?2 AND p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
+         ORDER BY od.confidence DESC"
+    ))
+    .bind(user_id)
+    .bind(class_name)
+    .fetch_all(pool)
+    .await
 }
 
 // ── Pet clusters ────────────────────────────────────────────────────
@@ -785,25 +905,11 @@ pub async fn list_pet_clusters(
     State(state): State<AppState>,
     auth: AuthUser,
 ) -> Result<Json<Vec<PetClusterSummary>>, AppError> {
-    let clusters = fetch_pet_clusters(&state.pool, &auth.user_id).await?;
-
-    // Same reporting as the face path: a cluster with no renderable
-    // representative gives the client a placeholder tile, and silence about that
-    // is what made #48's "albums with no thumbnail" take so long to explain.
-    for c in &clusters {
-        if c.representative.is_none() {
-            tracing::warn!(
-                cluster_id = c.id,
-                label = c.label.as_deref().unwrap_or("(unnamed)"),
-                species = %c.species,
-                photo_count = c.photo_count,
-                "pet cluster has no thumbnail-resolvable representative — every \
-                 detection is on a secured or ineligible photo; tile will placeholder"
-            );
-        }
-    }
-
-    Ok(Json(clusters))
+    // Read pool: a discover list must not queue behind writers (N7).
+    // Fully-secured clusters are dropped in SQL, as on the face path (§4i d4).
+    Ok(Json(
+        fetch_pet_clusters(&state.read_pool, &auth.user_id).await?,
+    ))
 }
 
 /// Query the pet-cluster summaries for a user, including the representative
@@ -821,24 +927,37 @@ pub(crate) async fn fetch_pet_clusters(
     pool: &sqlx::SqlitePool,
     user_id: &str,
 ) -> Result<Vec<PetClusterSummary>, sqlx::Error> {
-    let rep_photo = eligible_representative_sql("pc", "pet_detections");
-    let bbox_join = representative_bbox_join("pc", "pet_detections", &rep_photo);
+    sqlx::query_as(&pet_clusters_sql())
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+}
 
-    // Smart-album rule: require at least 2 distinct photos before surfacing a
-    // pet card. Same rationale as faces — a single lone detection is noise.
-    let sql = format!(
-        "SELECT pc.id, pc.label, pc.species, pc.photo_count, \
-                {rep_photo} AS representative, \
+/// The Pets list query. Smart-album rule (in [`representatives_cte`]): at
+/// least 2 distinct photos before surfacing a pet card — same rationale as
+/// faces, a single lone detection is noise.
+fn pet_clusters_sql() -> String {
+    pet_cluster_summaries_sql("pc.photo_count >= 2")
+}
+
+/// Pet-cluster summaries for the clusters `filter` selects (a condition on
+/// `pc`; `?1` is the user id) — the Pets list and the "Same pet?" suggestions
+/// (O3) describe a pet with this one query, as on the face path.
+pub(crate) fn pet_cluster_summaries_sql(filter: &str) -> String {
+    let reps = representatives_cte("pc", "pet_clusters", "pet_detections", filter);
+    let bbox_join = representative_bbox_join("pc", "pet_detections");
+    format!(
+        "{reps} \
+         SELECT pc.id, pc.label, pc.species, pc.photo_count, \
+                r.rep_photo AS representative, \
                 rep.bbox_x AS rep_bbox_x, rep.bbox_y AS rep_bbox_y, \
                 rep.bbox_w AS rep_bbox_w, rep.bbox_h AS rep_bbox_h, \
                 pc.created_at, pc.updated_at \
          FROM pet_clusters pc \
+         JOIN reps r ON r.cluster_id = pc.id AND r.rep_photo IS NOT NULL \
          {bbox_join} \
-         WHERE pc.user_id = ?1 AND pc.photo_count >= 2 \
          ORDER BY pc.photo_count DESC, pc.species ASC"
-    );
-
-    sqlx::query_as(&sql).bind(user_id).fetch_all(pool).await
+    )
 }
 
 /// GET /api/ai/pets/:cluster_id/photos — list photos in a pet cluster.
@@ -852,22 +971,33 @@ pub async fn list_pet_cluster_photos(
         sqlx::query_as("SELECT id FROM pet_clusters WHERE id = ?1 AND user_id = ?2")
             .bind(cluster_id)
             .bind(&auth.user_id)
-            .fetch_optional(&state.pool)
+            .fetch_optional(&state.read_pool)
             .await?
             .ok_or(AppError::NotFound)?;
 
-    let detections: Vec<PetDetectionRecord> = sqlx::query_as(
-        "SELECT id, photo_id, cluster_id, species, confidence, created_at \
-         FROM pet_detections \
-         WHERE cluster_id = ?1 AND user_id = ?2 \
-         ORDER BY confidence DESC",
-    )
-    .bind(cluster_id)
-    .bind(&auth.user_id)
-    .fetch_all(&state.pool)
-    .await?;
+    Ok(Json(
+        fetch_pet_cluster_photos(&state.read_pool, &auth.user_id, cluster_id).await?,
+    ))
+}
 
-    Ok(Json(detections))
+/// One pet cluster's detections on eligible photos only — see
+/// [`fetch_cluster_photos`] for why (§4i d2).
+pub(crate) async fn fetch_pet_cluster_photos(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    cluster_id: i64,
+) -> Result<Vec<PetDetectionRecord>, sqlx::Error> {
+    sqlx::query_as(&format!(
+        "SELECT pd.id, pd.photo_id, pd.cluster_id, pd.species, pd.confidence, pd.created_at \
+         FROM pet_detections pd \
+         JOIN photos p ON p.id = pd.photo_id \
+         WHERE pd.cluster_id = ?2 AND pd.user_id = ?1 AND p.user_id = ?1 AND {ELIGIBLE_PREDICATE} \
+         ORDER BY pd.confidence DESC"
+    ))
+    .bind(user_id)
+    .bind(cluster_id)
+    .fetch_all(pool)
+    .await
 }
 
 /// PUT /api/ai/pets/:cluster_id/name — rename a pet cluster.
@@ -885,6 +1015,8 @@ pub async fn rename_pet_cluster(
         return Err(AppError::BadRequest("Name too long (max 100 chars)".into()));
     }
 
+    // Label + tags in ONE write transaction (R1), as for faces.
+    let mut tx = crate::db::begin_write(&state.pool).await?;
     let result = sqlx::query(
         "UPDATE pet_clusters SET label = ?1, updated_at = datetime('now') \
          WHERE id = ?2 AND user_id = ?3",
@@ -892,83 +1024,51 @@ pub async fn rename_pet_cluster(
     .bind(name)
     .bind(cluster_id)
     .bind(&auth.user_id)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
 
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
 
-    // Update all photo tags for this cluster
-    tagging::rename_pet_cluster_tags(&state.pool, &auth.user_id, cluster_id, name).await?;
+    let photos = tagging::rename_pet_cluster_tags(&mut tx, &auth.user_id, cluster_id, name).await?;
+    tx.commit().await?;
+    tracing::info!(cluster_id, photos, "Renamed pet cluster");
 
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// POST /api/ai/pets/merge — merge multiple pet clusters into one.
+/// POST /api/ai/pets/merge — merge pets into `cluster_ids[0]` (O2; same path
+/// as people, see `ai::merge`).
 pub async fn merge_pet_clusters(
     State(state): State<AppState>,
     auth: AuthUser,
     Json(body): Json<MergeFacesRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    if body.cluster_ids.len() < 2 {
-        return Err(AppError::BadRequest(
-            "Need at least 2 clusters to merge".into(),
-        ));
-    }
-
-    let target_id = body.cluster_ids[0];
-
-    for cid in &body.cluster_ids {
-        let exists: Option<(i64,)> =
-            sqlx::query_as("SELECT id FROM pet_clusters WHERE id = ?1 AND user_id = ?2")
-                .bind(cid)
-                .bind(&auth.user_id)
-                .fetch_optional(&state.pool)
-                .await?;
-
-        if exists.is_none() {
-            return Err(AppError::BadRequest(format!("Pet cluster {cid} not found")));
-        }
-    }
-
-    for cid in &body.cluster_ids[1..] {
-        sqlx::query(
-            "UPDATE pet_detections SET cluster_id = ?1 WHERE cluster_id = ?2 AND user_id = ?3",
-        )
-        .bind(target_id)
-        .bind(cid)
-        .bind(&auth.user_id)
-        .execute(&state.pool)
-        .await?;
-
-        sqlx::query("DELETE FROM pet_clusters WHERE id = ?1 AND user_id = ?2")
-            .bind(cid)
-            .bind(&auth.user_id)
-            .execute(&state.pool)
-            .await?;
-    }
-
-    let count: (i64,) = sqlx::query_as(
-        "SELECT COUNT(DISTINCT photo_id) FROM pet_detections WHERE cluster_id = ?1 AND user_id = ?2"
+) -> Result<Json<merge::MergeOutcome>, AppError> {
+    let out = merge::merge(
+        &state.pool,
+        &auth.user_id,
+        merge::Kind::Pet,
+        &body.cluster_ids,
+        body.label.as_deref(),
     )
-    .bind(target_id)
-    .bind(&auth.user_id)
-    .fetch_one(&state.pool)
-    .await?;
+    .await
+    .inspect_err(
+        |e| tracing::warn!(ids = ?body.cluster_ids, error = %e, "Pet merge refused/failed"),
+    )?;
+    Ok(Json(out))
+}
 
-    sqlx::query(
-        "UPDATE pet_clusters SET photo_count = ?1, updated_at = datetime('now') WHERE id = ?2",
-    )
-    .bind(count.0)
-    .bind(target_id)
-    .execute(&state.pool)
-    .await?;
-
-    Ok(Json(serde_json::json!({
-        "merged_into": target_id,
-        "photo_count": count.0
-    })))
+/// POST /api/ai/pets/merge/undo — undo one pet merge.
+pub async fn undo_pet_merge(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(body): Json<MergeUndoRequest>,
+) -> Result<Json<merge::UndoOutcome>, AppError> {
+    let out = merge::undo(&state.pool, &auth.user_id, merge::Kind::Pet, &body.merge_id)
+        .await
+        .inspect_err(|e| tracing::warn!(merge_id = %body.merge_id, error = %e, "Pet merge undo refused/failed"))?;
+    Ok(Json(out))
 }
 
 #[cfg(test)]
@@ -1082,21 +1182,87 @@ mod tests {
         assert_eq!(c.rep_bbox_h, Some(0.4));
     }
 
+    /// Set a photo's media type — the representative ranks still photos first.
+    async fn set_media_type(pool: &sqlx::SqlitePool, id: &str, media_type: &str) {
+        sqlx::query("UPDATE photos SET media_type = ? WHERE id = ?")
+            .bind(media_type)
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    /// O4: the box comes from ONE frame (a GIF's first frame, a video's chosen
+    /// frame) but the tile shows an animated GIF or a different poster frame,
+    /// so a GIF/video cover crops off the face. Live: 19 of 119 listed covers.
+    /// A still photo must win over a higher-confidence GIF or video detection.
     #[tokio::test]
-    async fn cluster_below_two_photos_hidden_and_missing_bbox_is_null() {
+    async fn representative_prefers_a_still_photo_over_gif_and_video() {
         let pool = memory_pool().await;
         let u = "user-1";
-        // Single-photo cluster is filtered out (photo_count < 2).
-        insert_cluster(&pool, 1, u, 1).await;
-        insert_photo(&pool, "p1", u).await;
-        insert_detection(&pool, u, "p1", 1, (0.1, 0.1, 0.2, 0.2), 0.8).await;
-        // Eligible cluster with no linked detections → representative + bbox NULL.
-        insert_cluster(&pool, 2, u, 2).await;
+        insert_cluster(&pool, 1, u, 3).await;
+        insert_photo(&pool, "gif", u).await;
+        insert_photo(&pool, "vid", u).await;
+        insert_photo(&pool, "still", u).await;
+        set_media_type(&pool, "gif", "gif").await;
+        set_media_type(&pool, "vid", "video").await;
+        set_media_type(&pool, "still", "photo").await;
+        insert_detection(&pool, u, "gif", 1, (0.1, 0.1, 0.2, 0.2), 0.99).await;
+        insert_detection(&pool, u, "vid", 1, (0.2, 0.2, 0.2, 0.2), 0.95).await;
+        insert_detection(&pool, u, "still", 1, (0.5, 0.6, 0.1, 0.1), 0.6).await;
 
         let clusters = fetch_face_clusters(&pool, u).await.unwrap();
-        assert_eq!(clusters.len(), 1, "only the >=2-photo cluster surfaces");
-        assert_eq!(clusters[0].id, 2);
-        assert_eq!(clusters[0].rep_bbox_x, None);
+        assert_eq!(clusters.len(), 1);
+        let c = &clusters[0];
+        assert_eq!(c.representative.as_deref(), Some("still"));
+        assert_eq!(
+            c.rep_bbox_x,
+            Some(0.5),
+            "bbox must be the still photo's face"
+        );
+    }
+
+    /// A cluster seen only in GIFs/videos still gets a cover — its best one.
+    #[tokio::test]
+    async fn gif_only_cluster_keeps_its_best_gif_cover() {
+        let pool = memory_pool().await;
+        let u = "user-1";
+        insert_cluster(&pool, 1, u, 2).await;
+        insert_photo(&pool, "g1", u).await;
+        insert_photo(&pool, "g2", u).await;
+        set_media_type(&pool, "g1", "gif").await;
+        set_media_type(&pool, "g2", "gif").await;
+        insert_detection(&pool, u, "g1", 1, (0.1, 0.1, 0.2, 0.2), 0.5).await;
+        insert_detection(&pool, u, "g2", 1, (0.3, 0.3, 0.2, 0.2), 0.9).await;
+
+        let clusters = fetch_face_clusters(&pool, u).await.unwrap();
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(clusters[0].representative.as_deref(), Some("g2"));
+    }
+
+    #[tokio::test]
+    async fn cluster_below_two_photos_and_detectionless_cluster_are_hidden() {
+        let pool = memory_pool().await;
+        let u = "user-1";
+        insert_photo(&pool, "p1", u).await;
+        insert_photo(&pool, "p2", u).await;
+        // Single-photo cluster is filtered out (photo_count < 2).
+        insert_cluster(&pool, 1, u, 1).await;
+        insert_detection(&pool, u, "p1", 1, (0.1, 0.1, 0.2, 0.2), 0.8).await;
+        // A stale photo_count with no linked detections: nothing to show, so —
+        // since §4i d4 — not listed (it used to list with a NULL representative).
+        insert_cluster(&pool, 2, u, 2).await;
+        // The control that must surface.
+        insert_cluster(&pool, 3, u, 2).await;
+        insert_detection(&pool, u, "p1", 3, (0.1, 0.1, 0.2, 0.2), 0.8).await;
+        insert_detection(&pool, u, "p2", 3, (0.3, 0.3, 0.2, 0.2), 0.7).await;
+
+        let clusters = fetch_face_clusters(&pool, u).await.unwrap();
+        assert_eq!(
+            clusters.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![3],
+            "only the >=2-photo cluster with an eligible photo surfaces"
+        );
     }
 
     /// #48(b): the highest-confidence detection sits on a SECURED photo, so it
@@ -1393,24 +1559,180 @@ mod tests {
         assert_eq!(c.rep_bbox_h, Some(0.5));
     }
 
-    /// When every detection is on an ineligible photo, representative and bbox
-    /// come back NULL — the state the handler logs rather than silently
-    /// placeholdering.
+    /// §4i d4: a cluster whose every detection is secured has no eligible
+    /// photo, so its card would be a blank tile over an empty drill-down (d2)
+    /// that announces a secured person exists. It is not listed — on either
+    /// path. Replaces `all_secured_yields_null_representative`, which asserted
+    /// it still listed with a NULL representative (and the handler then logged
+    /// a WARN per such cluster per request: 8,480/hour live).
+    ///
+    /// The partly-secured control must still list, through its eligible photo.
     #[tokio::test]
-    async fn all_secured_yields_null_representative() {
+    async fn fully_secured_clusters_are_not_listed() {
         let pool = memory_pool().await;
         let u = "user-1";
-        insert_cluster(&pool, 1, u, 2).await;
-        insert_photo(&pool, "p1", u).await;
-        insert_photo(&pool, "p2", u).await;
-        insert_detection(&pool, u, "p1", 1, (0.1, 0.2, 0.3, 0.4), 0.9).await;
-        insert_detection(&pool, u, "p2", 1, (0.5, 0.6, 0.1, 0.1), 0.5).await;
-        secure_photo(&pool, "p1").await;
-        secure_photo(&pool, "p2").await;
+        insert_photo(&pool, "s1", u).await;
+        insert_photo(&pool, "s2", u).await;
+        insert_photo(&pool, "open", u).await;
+        secure_photo(&pool, "s1").await;
+        secure_photo(&pool, "s2").await;
 
-        let clusters = fetch_face_clusters(&pool, u).await.unwrap();
-        assert_eq!(clusters.len(), 1, "the cluster still lists");
-        assert_eq!(clusters[0].representative, None);
-        assert_eq!(clusters[0].rep_bbox_x, None);
+        insert_cluster(&pool, 1, u, 2).await; // fully secured
+        insert_detection(&pool, u, "s1", 1, (0.1, 0.2, 0.3, 0.4), 0.9).await;
+        insert_detection(&pool, u, "s2", 1, (0.5, 0.6, 0.1, 0.1), 0.5).await;
+        insert_cluster(&pool, 2, u, 2).await; // partly secured
+        insert_detection(&pool, u, "s1", 2, (0.1, 0.1, 0.1, 0.1), 0.9).await;
+        insert_detection(&pool, u, "open", 2, (0.2, 0.2, 0.1, 0.1), 0.5).await;
+
+        let faces = fetch_face_clusters(&pool, u).await.unwrap();
+        assert_eq!(
+            faces.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![2],
+            "faces: the fully-secured cluster must not list; the partly-secured one must"
+        );
+        assert_eq!(faces[0].representative.as_deref(), Some("open"));
+
+        insert_pet_cluster(&pool, 7, u, "dog", 2).await; // fully secured
+        insert_pet_detection(&pool, u, "s1", 7, "dog", None, 0.9).await;
+        insert_pet_detection(&pool, u, "s2", 7, "dog", None, 0.5).await;
+        insert_pet_cluster(&pool, 8, u, "cat", 2).await; // partly secured
+        insert_pet_detection(&pool, u, "s1", 8, "cat", None, 0.9).await;
+        insert_pet_detection(&pool, u, "open", 8, "cat", None, 0.5).await;
+
+        let pets = fetch_pet_clusters(&pool, u).await.unwrap();
+        assert_eq!(
+            pets.iter().map(|c| c.id).collect::<Vec<_>>(),
+            vec![8],
+            "pets: the fully-secured cluster must not list; the partly-secured one must"
+        );
+    }
+
+    /// §4i d2: a detection on a Secure Gallery photo must not appear in the
+    /// People / Pets / Things drill-downs. Live, both 12-02 crash ids were
+    /// secured photos listed under a person; Android drew blank tiles for them.
+    /// The eligible photo keeps BOTH its detections — the drill-down stays one
+    /// row per detection; de-duplication is the client's job (d1).
+    #[tokio::test]
+    async fn drill_downs_hide_secured_photos() {
+        let pool = memory_pool().await;
+        let u = "user-1";
+        insert_photo(&pool, "open", u).await;
+        insert_photo(&pool, "hidden", u).await;
+        secure_photo(&pool, "hidden").await;
+
+        insert_cluster(&pool, 1, u, 2).await;
+        insert_detection(&pool, u, "hidden", 1, (0.1, 0.1, 0.1, 0.1), 0.99).await;
+        insert_detection(&pool, u, "open", 1, (0.2, 0.2, 0.1, 0.1), 0.9).await;
+        insert_detection(&pool, u, "open", 1, (0.6, 0.6, 0.1, 0.1), 0.8).await;
+        let faces = fetch_cluster_photos(&pool, u, 1).await.unwrap();
+        assert_eq!(
+            faces
+                .iter()
+                .map(|d| d.photo_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["open", "open"],
+            "faces: secured photo listed, or an eligible detection dropped"
+        );
+
+        insert_pet_cluster(&pool, 7, u, "dog", 2).await;
+        insert_pet_detection(&pool, u, "hidden", 7, "dog", None, 0.99).await;
+        insert_pet_detection(&pool, u, "open", 7, "dog", None, 0.9).await;
+        let pets = fetch_pet_cluster_photos(&pool, u, 7).await.unwrap();
+        assert_eq!(
+            pets.iter().map(|d| d.photo_id.as_str()).collect::<Vec<_>>(),
+            vec!["open"],
+            "pets: secured photo listed"
+        );
+
+        insert_object_detection(&pool, u, "hidden", "bicycle", (0.0, 0.0, 0.5, 0.5), 0.99).await;
+        insert_object_detection(&pool, u, "open", "bicycle", (0.0, 0.0, 0.5, 0.5), 0.9).await;
+        let things = fetch_object_photos(&pool, u, "bicycle").await.unwrap();
+        assert_eq!(
+            things
+                .iter()
+                .map(|d| d.photo_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["open"],
+            "objects: secured photo listed"
+        );
+    }
+
+    /// The body of `fn <name>` in `src`, brace-matched from its first `{`.
+    fn fn_body<'a>(src: &'a str, name: &str) -> &'a str {
+        let sig = format!("fn {name}(");
+        let start = src
+            .find(&sig)
+            .unwrap_or_else(|| panic!("`{sig}` not found — the guard would pass vacuously"));
+        let open = start + src[start..].find('{').expect("fn has a body");
+        let mut depth = 0usize;
+        for (i, c) in src[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &src[open..=open + i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("unbalanced braces in `fn {name}`");
+    }
+
+    /// N7: the People / Pets / Memories / Trips sections vanished on both
+    /// clients while the server was processing. These lists are pure reads, but
+    /// they went through the WRITE pool, whose connections `begin_write` callers
+    /// hold while queued on SQLite's write lock (up to `busy_timeout`) — so during
+    /// a busy pass they waited out the 15 s acquire timeout and 500'd, while the
+    /// gallery (already on `read_pool`, `721dc8c`) kept working. Reads that a
+    /// client shows as a whole section must never queue behind writers.
+    #[test]
+    fn discover_lists_read_through_the_read_pool() {
+        let ai = include_str!("handlers.rs");
+        let geo = include_str!("../geo/handlers.rs");
+        for (src, name) in [
+            (ai, "list_face_clusters"),
+            (ai, "list_pet_clusters"),
+            // §4i d2: the drill-downs under those cards are whole pages too.
+            (ai, "list_cluster_photos"),
+            (ai, "list_pet_cluster_photos"),
+            (ai, "list_object_photos"),
+            (geo, "list_memories"),
+            (geo, "list_trips"),
+        ] {
+            let body = fn_body(src, name);
+            assert!(
+                body.contains("state.read_pool"),
+                "{name} must read through state.read_pool"
+            );
+            assert!(
+                !body.contains("state.pool"),
+                "{name} reads through the write pool (state.pool) — it starves during processing (N7)"
+            );
+        }
+    }
+
+    /// D1 guard: the eligible-representative derivation (three secure-gallery
+    /// arms per branch, two branches) must appear exactly ONCE per list query.
+    /// Inlining it a second time inside the bbox join is what made `/ai/faces`
+    /// take 10 s live — it is evaluated per detection row there.
+    #[test]
+    fn cluster_list_queries_resolve_the_representative_once() {
+        for (name, sql) in [("faces", face_clusters_sql()), ("pets", pet_clusters_sql())] {
+            assert_eq!(
+                sql.matches("encrypted_gallery_items").count(),
+                6,
+                "{name}: representative derivation must appear exactly once (3 arms x 2 branches)"
+            );
+            assert!(
+                sql.contains("AS MATERIALIZED"),
+                "{name}: CTE must stay materialized"
+            );
+            assert!(
+                sql.contains("d2.photo_id = r.rep_photo"),
+                "{name}: bbox join must read the CTE"
+            );
+        }
     }
 }

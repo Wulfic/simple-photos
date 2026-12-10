@@ -69,6 +69,17 @@ function ToastItem({ toast }: { toast: Toast }) {
       <div className={`w-1 self-stretch flex-shrink-0 ${styles.bar}`} />
       <KindIcon kind={toast.kind} className={`w-5 h-5 mt-2.5 flex-shrink-0 ${styles.icon}`} />
       <p className="flex-1 py-2.5 text-sm text-fg break-words">{toast.message}</p>
+      {toast.action && (
+        <button
+          onClick={() => {
+            dismiss(toast.id);
+            toast.action?.run();
+          }}
+          className="py-2.5 px-1 text-sm font-semibold text-accent-500 hover:underline flex-shrink-0"
+        >
+          {toast.action.label}
+        </button>
+      )}
       <button
         onClick={() => dismiss(toast.id)}
         className="p-2.5 text-fg-subtle hover:text-fg dark:hover:text-gray-300 transition-colors flex-shrink-0"

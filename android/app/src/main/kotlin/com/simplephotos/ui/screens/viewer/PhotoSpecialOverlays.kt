@@ -340,6 +340,8 @@ fun MotionPhotoOverlay(
         }
     }
     DisposableEffect(player) { onDispose { player?.release() } }
+    // Q10: the muted loop stops while hidden and picks up again on return.
+    PauseWhenHidden(player, resumeOnReturn = true)
 
     LaunchedEffect(playing, player) {
         player?.playWhenReady = playing

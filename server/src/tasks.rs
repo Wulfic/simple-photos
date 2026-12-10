@@ -76,8 +76,10 @@ pub fn spawn_all(
     spawn_export_cleanup(pool.clone(), storage_root_swap.clone());
     spawn_storage_health_monitor(storage_root_swap.clone(), storage_available.clone());
     spawn_dimension_repair(pool.clone(), config.storage.root.clone());
+    spawn_rung_blob_repair(pool.clone(), config.storage.root.clone());
     spawn_thumbnail_orientation_repair(pool.clone(), config.storage.root.clone());
     spawn_vertical_pano_repair(pool.clone());
+    spawn_pano_repair_v2(pool.clone(), config.storage.root.clone());
     spawn_photo_subtype_backfill(pool.clone(), config.storage.root.clone());
     crate::ai::processor::spawn_ai_processor(
         pool.clone(),
@@ -112,22 +114,14 @@ fn spawn_housekeeping(pool: SqlitePool) {
             let audit_cutoff = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
             let log_cutoff = (chrono::Utc::now() - chrono::Duration::days(14)).to_rfc3339();
 
-            match pool.begin().await {
+            match crate::db::begin_write(&pool).await {
                 Ok(mut tx) => {
-                    // 1. Expired / revoked refresh tokens
-                    match sqlx::query(
-                        "DELETE FROM refresh_tokens WHERE expires_at < ? OR (revoked = 1 AND created_at < ?)",
-                    )
-                    .bind(&now)
-                    .bind(&now)
-                    .execute(&mut *tx)
-                    .await
-                    {
-                        Ok(r) if r.rows_affected() > 0 => {
-                            tracing::info!(
-                                "Cleaned up {} expired/revoked refresh tokens",
-                                r.rows_affected()
-                            );
+                    // 1. Expired refresh tokens. Revoked rows stay until they
+                    //    expire — they are the chain a lost-response replay
+                    //    is recognised by (N1a, `auth::refresh_chain`).
+                    match crate::auth::refresh_chain::purge_expired(&mut *tx, &now).await {
+                        Ok(n) if n > 0 => {
+                            tracing::info!("Cleaned up {} expired refresh tokens", n);
                         }
                         Err(e) => tracing::error!("Failed to clean up tokens: {}", e),
                         _ => {}
@@ -553,6 +547,16 @@ async fn probe_storage(probe_path: &std::path::Path) -> bool {
 
 /// One-time startup task: re-read EXIF orientation for all photos and fix
 /// width/height where orientations 5-8 had the dimensions un-swapped.
+/// Every-boot, idempotent: correct the `blobs` rows of #49 rendition blobs
+/// (size and format from the file on disk) — TODO.md §1 O11.
+fn spawn_rung_blob_repair(pool: SqlitePool, storage_root: PathBuf) {
+    tokio::spawn(async move {
+        if let Err(e) = crate::transcode::rung_blob_repair::repair(&pool, &storage_root).await {
+            tracing::warn!(error = %e, "[LADDER-REPAIR] rung blob row check failed");
+        }
+    });
+}
+
 fn spawn_dimension_repair(pool: SqlitePool, storage_root: PathBuf) {
     tokio::spawn(async move {
         crate::photos::metadata::repair_orientation_dimensions(&pool, &storage_root).await;
@@ -574,6 +578,15 @@ fn spawn_thumbnail_orientation_repair(pool: SqlitePool, storage_root: PathBuf) {
 fn spawn_vertical_pano_repair(pool: SqlitePool) {
     tokio::spawn(async move {
         crate::photos::metadata::repair_vertical_pano_mistags(&pool).await;
+    });
+}
+
+/// One-time startup task (Q6): un-tag phone backups the retired Android
+/// aspect rules called panoramas, and move partial-sphere 360° tags to the
+/// flat panorama viewer. Latched + undo record; see `metadata::pano_repair`.
+fn spawn_pano_repair_v2(pool: SqlitePool, storage_root: PathBuf) {
+    tokio::spawn(async move {
+        crate::photos::metadata::repair_pano_subtypes_v2(&pool, &storage_root).await;
     });
 }
 

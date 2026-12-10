@@ -2,7 +2,11 @@
  * Playback-quality selection for the viewer's video player (#49).
  *
  * Owns three things the picker cannot be correct without: which rung is
- * selected, the object URL for a non-source rung, and the lifetime of that URL.
+ * selected, the URL for a non-source rung, and the lifetime of that URL.
+ *
+ * A rung plays by STREAMING `/api/blobs/{rung}/stream` (O11) — it used to be
+ * downloaded and decrypted whole before the switch took effect, so picking
+ * 720p on a slow link was slower than staying on the original.
  *
  * ## Three traps this hook exists to avoid
  *
@@ -17,18 +21,17 @@
  * Both are keyed by the *route* blob id — the original. Writing a 1080p
  * rendition under that key means the next open of that video silently serves
  * the downscale as the original, and "Original" in the picker would then play
- * the rendition. Downloads here therefore bypass `loadEncryptedMedia` entirely
- * rather than reusing it with a different id; that reuse is the bug.
+ * the rendition. Rungs therefore bypass `loadEncryptedMedia` entirely rather
+ * than reusing it with a different id; that reuse is the bug.
  *
- * **3. This hook revokes only URLs it minted.** `mediaUrl` is owned by the
- * preload cache and revoking it from here would blank the video on the next
- * swipe back — the same two-owners-of-one-blob-URL defect that made the
- * thumbnail cache bug permanent in #51. The invariant is simply that
- * `renditionUrl` is the only URL this file ever passes to `revokeObjectURL`.
+ * **3. This hook never revokes a URL.** `mediaUrl` is owned by the preload
+ * cache and revoking it from here would blank the video on the next swipe back
+ * — the same two-owners-of-one-blob-URL defect that made the thumbnail cache
+ * bug permanent in #51. A rung is a stream URL, so there is nothing of its own
+ * to release either.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../api/client";
-import { decryptPhotoBlobToBlob } from "../crypto/blobEnvelope";
+import { blobStreamUrl, currentStreamTokens } from "../api/mediaStream";
 import { diagnosticLogger } from "../utils/diagnosticLogger";
 import {
   chooseDefaultRendition,
@@ -64,9 +67,9 @@ interface UseVideoRenditionResult {
   hasPicker: boolean;
   /** Currently selected rung, or undefined while playing the photo's own blob. */
   selected: Rendition | undefined;
-  /** Object URL for the selected rung; null means "use `mediaUrl`". */
+  /** Stream URL for the selected rung; null means "use `mediaUrl`". */
   renditionUrl: string | null;
-  /** True while a switch is downloading and decrypting. */
+  /** True from a switch until the new source has metadata. */
   switching: boolean;
   /** Pick a rung. Passing a source rung reverts to the photo's own blob. */
   select: (r: Rendition) => void;
@@ -76,6 +79,25 @@ interface UseVideoRenditionResult {
    * not restart the video.
    */
   handleLoadedMetadata: () => void;
+  /**
+   * Replace the rung's URL (token refreshed after a player error), resuming at
+   * the current playhead. No-op unless a rung is selected.
+   */
+  swapUrl: (url: string) => void;
+  /**
+   * The selected rung cannot be played: log it and fall back to the original
+   * at the same playhead — a failed rung must never strand the player on an
+   * error screen while the original is playable.
+   */
+  fail: (reason: string) => void;
+  /**
+   * Snapshot the playhead now, to be restored by the next
+   * `handleLoadedMetadata` — for a src change this hook does not make (the
+   * viewer's own stream URL refreshed after a 401).
+   */
+  holdPlayhead: () => void;
+  /** Discard a snapshot that no src change will consume. */
+  releasePlayhead: () => void;
 }
 
 /** Playback state carried across a source swap. */
@@ -94,11 +116,7 @@ export default function useVideoRendition({
   const [renditionUrl, setRenditionUrl] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
 
-  // The one URL this hook owns. Kept in a ref as well as state so cleanup can
-  // revoke it without depending on a stale closure.
-  const ownedUrlRef = useRef<string | null>(null);
   const resumeRef = useRef<Resume | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
 
   // Only rungs this viewer can actually fetch.
   //
@@ -115,45 +133,23 @@ export default function useVideoRendition({
   );
   const hasPicker = enabled && shouldOfferPicker(available);
 
-  /** Drop the URL this hook minted, if any. Never touches `mediaUrl`. */
-  const releaseOwnedUrl = useCallback(() => {
-    if (ownedUrlRef.current) {
-      URL.revokeObjectURL(ownedUrlRef.current);
-      ownedUrlRef.current = null;
-    }
-  }, []);
-
   // ── Reset on navigation ──────────────────────────────────────────────────
-  // A new photo has a different ladder, and the previous rendition's bytes are
-  // no longer addressable by anything on screen.
+  // A new photo has a different ladder, and the previous rung is no longer
+  // addressable by anything on screen.
   useEffect(() => {
-    abortRef.current?.abort();
-    releaseOwnedUrl();
     setRenditionUrl(null);
     setSelected(undefined);
     setSwitching(false);
     resumeRef.current = null;
-  }, [photoId, releaseOwnedUrl]);
-
-  // Unmount: the effect above does not run on teardown, so the last URL would
-  // otherwise leak a whole video's worth of memory per viewer session.
-  useEffect(
-    () => () => {
-      abortRef.current?.abort();
-      releaseOwnedUrl();
-    },
-    [releaseOwnedUrl],
-  );
+  }, [photoId]);
 
   // ── Edit mode forces the original ────────────────────────────────────────
   useEffect(() => {
     if (enabled) return;
-    abortRef.current?.abort();
-    releaseOwnedUrl();
     setRenditionUrl(null);
     setSelected(undefined);
     setSwitching(false);
-  }, [enabled, releaseOwnedUrl]);
+  }, [enabled]);
 
   /**
    * Capture the playhead before the `<video>` src changes.
@@ -178,59 +174,36 @@ export default function useVideoRendition({
       if (!selected && target.is_source) return;
 
       captureResume();
-      abortRef.current?.abort();
 
       // The source rung is the photo's own blob — the viewer already holds a
-      // decrypted URL for it. Switching back is therefore a state change, not
+      // URL for it. Switching back is therefore a state change, not
       // a download. See the header note on why re-fetching it would be wrong.
       if (target.is_source || !target.blob_id) {
-        releaseOwnedUrl();
         setRenditionUrl(null);
         setSelected(undefined);
         setSwitching(false);
         return;
       }
 
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setSwitching(true);
+      const url = blobStreamUrl(target.blob_id, currentStreamTokens());
+      if (!url) {
+        // Every failure path logs — a silent no-op looks exactly like the
+        // picker being ignored, which is unreportable.
+        diagnosticLogger.error(
+          "VIEWER",
+          `Cannot stream ${target.short_edge}p rendition for photo ${photoId}: no access token`,
+        );
+        resumeRef.current = null;
+        return;
+      }
+      // Deliberately NOT cached in `db.fullPhotos` or the preload cache: both
+      // are keyed by the photo's own blob id, so a rendition stored there
+      // would be replayed as the original on the next open.
       setSelected(target);
-
-      void (async () => {
-        try {
-          const encrypted = await api.blobs.download(target.blob_id!, controller.signal);
-          if (controller.signal.aborted) return;
-          const { blob } = await decryptPhotoBlobToBlob(encrypted);
-          if (controller.signal.aborted) return;
-
-          const url = URL.createObjectURL(blob);
-          // Release the *previous* rendition only once the new one exists, so a
-          // failed switch never leaves the player with nothing to play.
-          releaseOwnedUrl();
-          ownedUrlRef.current = url;
-          setRenditionUrl(url);
-
-          // Deliberately NOT cached in `db.fullPhotos`: that table is keyed by
-          // the photo's own blob id, so a rendition stored there would be
-          // replayed as the original on the next open.
-        } catch (err) {
-          if (err instanceof DOMException && err.name === "AbortError") return;
-          // Every failure path logs — a silent revert to the original looks
-          // exactly like the picker being ignored, which is unreportable.
-          diagnosticLogger.error(
-            "VIEWER",
-            `Failed to load ${target.short_edge}p rendition for photo ${photoId}`,
-            { error: err instanceof Error ? err.message : String(err) },
-          );
-          releaseOwnedUrl();
-          setRenditionUrl(null);
-          setSelected(undefined);
-        } finally {
-          if (!controller.signal.aborted) setSwitching(false);
-        }
-      })();
+      setRenditionUrl(url);
+      setSwitching(true);
     },
-    [enabled, selected, captureResume, releaseOwnedUrl, photoId],
+    [enabled, selected, captureResume, photoId],
   );
 
   // ── Default selection on a metered link ──────────────────────────────────
@@ -253,6 +226,7 @@ export default function useVideoRendition({
   const handleLoadedMetadata = useCallback(() => {
     const video = videoRef.current;
     const resume = resumeRef.current;
+    setSwitching(false);
     if (!video || !resume) return;
     resumeRef.current = null;
 
@@ -269,6 +243,35 @@ export default function useVideoRendition({
     else video.pause();
   }, [videoRef]);
 
+  const swapUrl = useCallback(
+    (url: string) => {
+      if (!selected) return;
+      captureResume();
+      setRenditionUrl(url);
+    },
+    [selected, captureResume],
+  );
+
+  const fail = useCallback(
+    (reason: string) => {
+      if (!selected) return;
+      diagnosticLogger.error(
+        "VIEWER",
+        `${selected.short_edge}p rendition failed for photo ${photoId} — back to the original`,
+        { reason },
+      );
+      captureResume();
+      setRenditionUrl(null);
+      setSelected(undefined);
+      setSwitching(false);
+    },
+    [selected, photoId, captureResume],
+  );
+
+  const releasePlayhead = useCallback(() => {
+    resumeRef.current = null;
+  }, []);
+
   return {
     available,
     hasPicker,
@@ -277,5 +280,9 @@ export default function useVideoRendition({
     switching,
     select,
     handleLoadedMetadata,
+    swapUrl,
+    fail,
+    holdPlayhead: captureResume,
+    releasePlayhead,
   };
 }

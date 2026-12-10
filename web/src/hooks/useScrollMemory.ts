@@ -19,10 +19,13 @@
  * @param ready Flips true once the grid has rendered items — gates restoration
  *              so we don't try to scroll an empty page.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { RestoreGate, ScrollMemory } from "./scrollMemory";
 
 // Module-level so positions survive component unmount (grid → viewer → grid).
-const scrollPositions = new Map<string, number>();
+// Separate books: a picker's own scroll box is on screen alongside the page.
+const windowScrolls = new ScrollMemory();
+const elementScrolls = new ScrollMemory();
 
 // ~1s at 60fps — enough for live-query + grid layout to settle, bounded so we
 // never spin forever if the content genuinely shrank below the saved offset.
@@ -36,18 +39,23 @@ export function useScrollMemory(key: string, ready: boolean) {
   const lastKeyRef = useRef<string | null>(null);
   if (lastKeyRef.current !== key) {
     lastKeyRef.current = key;
-    const saved = scrollPositions.get(key);
-    pendingRef.current = saved && saved > 0 ? saved : undefined;
+    pendingRef.current = windowScrolls.saved(key);
   }
+
+  // Live/leaving bookkeeping in a LAYOUT effect: its cleanup runs inside the
+  // commit, ahead of the scroll event the browser fires when the route swap
+  // collapses the page — the passive listener below is still attached then
+  // and used to save that clamped offset over the real one (O8).
+  useLayoutEffect(() => {
+    windowScrolls.enter(key);
+    return () => windowScrolls.leave(key);
+  }, [key]);
 
   // Continuously remember the latest offset for this key. While a restoration
   // is still pending we ignore scroll events so the browser's reset-to-top on
   // mount (and our own scrollTo retries) don't clobber the remembered value.
   useEffect(() => {
-    const onScroll = () => {
-      if (pendingRef.current !== undefined) return;
-      scrollPositions.set(key, window.scrollY);
-    };
+    const onScroll = () => windowScrolls.record(key, window.scrollY, pendingRef.current !== undefined);
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, [key]);
@@ -75,4 +83,47 @@ export function useScrollMemory(key: string, ready: boolean) {
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
   }, [key, ready]);
+}
+
+/**
+ * useElementScrollMemory — the same memory for a scroll box inside the page,
+ * e.g. an "add photos" picker that is rebuilt every time it opens (O8: the
+ * owner scrolls thousands of photos into the picker, adds, and reopening it
+ * started at the top).
+ *
+ * @param ref     The scrolling element.
+ * @param key     Stable identity of what the box lists (e.g. the album id).
+ * @param enabled True once the box holds its full, unfiltered list; restore
+ *                waits for it, and nothing is recorded while it is false
+ *                (a search-filtered list is a different list).
+ */
+export function useElementScrollMemory(
+  ref: RefObject<HTMLElement | null>,
+  key: string,
+  enabled: boolean,
+) {
+  const gateRef = useRef(new RestoreGate());
+
+  useLayoutEffect(() => {
+    elementScrolls.enter(key);
+    gateRef.current.reset();
+    return () => elementScrolls.leave(key);
+  }, [key]);
+
+  // Tiles render synchronously with the list, so one layout-time assignment
+  // restores before the first paint — no frame at the top.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!gateRef.current.shouldRestore(enabled && el !== null) || !el) return;
+    const target = elementScrolls.saved(key);
+    if (target !== undefined) el.scrollTop = target;
+  }, [ref, key, enabled]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onScroll = () => elementScrolls.record(key, el.scrollTop, !enabled);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [ref, key, enabled]);
 }

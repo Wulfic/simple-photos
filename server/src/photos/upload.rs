@@ -311,7 +311,7 @@ pub async fn upload_photo(
     // never appear in the GIF smart album. The plaintext bytes are already in
     // memory here, so sniff them directly.
     let mut mime_type = mime_type;
-    if let Some((m, t)) = crate::media::gif_override(media_type, body.as_ref()) {
+    if let Some((m, t)) = crate::media::animated_override(media_type, body.as_ref()) {
         tracing::info!(filename = %filename, "Reclassified upload as GIF from content signature");
         mime_type = m.to_string();
         media_type = t;

@@ -2,7 +2,7 @@
 //! download. All authenticated via `X-API-Key`.
 
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
@@ -15,29 +15,61 @@ use crate::state::AppState;
 use super::super::models::BackupPhotoRecord;
 use super::validate_api_key;
 
+/// `?scope=` on the two id lists (TODO.md §2, F15).
+///
+/// The lists serve two callers with opposite needs. Browsing (and the pair
+/// dialog's photo count) must never see a secure item; the sync engine's delta
+/// must see EVERY id this server holds, or it re-sends each secure item on every
+/// run. Only the exact value `delta` widens the list — anything else, or
+/// nothing, is the hidden browse view (fail closed), which is also what a
+/// primary older than this change keeps getting.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ListScope {
+    scope: Option<String>,
+}
+
+impl ListScope {
+    pub(crate) fn is_delta(&self) -> bool {
+        self.scope.as_deref() == Some(DELTA_SCOPE)
+    }
+}
+
+/// The `scope` value the sync engine sends.
+pub const DELTA_SCOPE: &str = "delta";
+
+const BACKUP_PHOTO_COLUMNS: &str =
+    "p.id, p.user_id, p.filename, p.file_path, p.mime_type, p.media_type, \
+     p.size_bytes, p.width, p.height, p.duration_secs, p.taken_at, \
+     p.latitude, p.longitude, p.thumb_path, p.created_at, \
+     p.is_favorite, p.camera_model, p.photo_hash, p.crop_metadata, \
+     p.encrypted_blob_id, p.encrypted_thumb_blob_id";
+
 // ── Backup Serve Endpoints ───────────────────────────────────────────────────
 
 /// GET /api/backup/list
-/// Returns a list of all photos on this server, authenticated via API key.
-/// Used by other servers for recovery and backup browsing.
+/// Photos on this server, authenticated via API key: the browse view (secure
+/// items hidden) for backup browsing and the pair dialog, or with
+/// `?scope=delta` every photo row — the sync engine's delta (F15).
 pub async fn backup_list_photos(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(scope): Query<ListScope>,
 ) -> Result<Json<Vec<BackupPhotoRecord>>, AppError> {
     validate_api_key(&state, &headers).await?;
 
-    let photos = sqlx::query_as::<_, BackupPhotoRecord>(
-        "SELECT p.id, p.user_id, p.filename, p.file_path, p.mime_type, p.media_type, \
-         p.size_bytes, p.width, p.height, p.duration_secs, p.taken_at, \
-         p.latitude, p.longitude, p.thumb_path, p.created_at, \
-         p.is_favorite, p.camera_model, p.photo_hash, p.crop_metadata \
-         FROM photos p \
-         WHERE p.id NOT IN (SELECT blob_id FROM encrypted_gallery_items) \
-           AND p.id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items WHERE original_blob_id IS NOT NULL) \
-         ORDER BY p.created_at ASC",
-    )
-    .fetch_all(&state.read_pool)
-    .await?;
+    let sql = if scope.is_delta() {
+        format!("SELECT {BACKUP_PHOTO_COLUMNS} FROM photos p ORDER BY p.created_at ASC")
+    } else {
+        format!(
+            "SELECT {BACKUP_PHOTO_COLUMNS} FROM photos p \
+             WHERE p.id NOT IN (SELECT blob_id FROM encrypted_gallery_items) \
+               AND p.id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items WHERE original_blob_id IS NOT NULL) \
+             ORDER BY p.created_at ASC"
+        )
+    };
+    let photos = sqlx::query_as::<_, BackupPhotoRecord>(&sql)
+        .fetch_all(&state.read_pool)
+        .await?;
 
     Ok(Json(photos))
 }
@@ -158,14 +190,24 @@ pub async fn backup_download_thumb(
 // ── Blob List Endpoint ───────────────────────────────────────────────────────
 
 /// GET /api/backup/list-blobs
-/// Returns a list of all blob IDs on this server for delta sync.
+/// Blob ids for browsing (secure ones hidden) or, with `?scope=delta`, every
+/// blob this server holds — the sync engine's delta (F15).
 pub async fn backup_list_blobs(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(scope): Query<ListScope>,
 ) -> Result<Json<Vec<serde_json::Value>>, AppError> {
     validate_api_key(&state, &headers).await?;
 
-    let blobs: Vec<(String, i64)> = sqlx::query_as(
+    let blobs: Vec<(String, i64)> = if scope.is_delta() {
+        sqlx::query_as(
+            "SELECT id, size_bytes FROM blobs WHERE blob_type != 'gallery-placeholder' \
+             ORDER BY upload_time ASC",
+        )
+        .fetch_all(&state.read_pool)
+        .await?
+    } else {
+        sqlx::query_as(
         "SELECT id, size_bytes FROM blobs \
          WHERE blob_type != 'gallery-placeholder' \
            AND id NOT IN (SELECT blob_id FROM encrypted_gallery_items) \
@@ -197,7 +239,8 @@ pub async fn backup_list_blobs(
          ORDER BY upload_time ASC",
     )
     .fetch_all(&state.read_pool)
-    .await?;
+    .await?
+    };
 
     let result: Vec<serde_json::Value> = blobs
         .iter()

@@ -52,6 +52,10 @@ suspend fun performClusterRename(
     return try {
         rename(trimmed)
         RenameOutcome.Renamed(trimmed)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        // The screen went away mid-request: not a failed rename, and swallowing
+        // it here would keep the cancelled coroutine running (N11b lesson).
+        throw e
     } catch (e: Exception) {
         // `e.message` alone is not enough: plenty of exceptions carry a null
         // message, and the existing person-rename path assigned it straight to
@@ -59,3 +63,4 @@ suspend fun performClusterRename(
         RenameOutcome.Failed(e.message ?: e::class.java.simpleName)
     }
 }
+

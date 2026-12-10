@@ -7,6 +7,11 @@
  */
 package com.simplephotos.ui.screens.viewer
 
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import com.simplephotos.ui.components.AlbumPickerDialog
+import com.simplephotos.ui.navigation.Screen
+import com.simplephotos.ui.navigation.rememberCanOpenNewWindow
+import com.simplephotos.ui.navigation.rememberNewWindowLauncher
 import android.app.Activity
 import android.content.ContentValues
 import android.net.Uri
@@ -15,12 +20,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -37,14 +38,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import com.simplephotos.ui.theme.Violet
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -59,7 +56,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -76,13 +72,6 @@ import org.json.JSONObject
 
 private const val TAG = "PhotoViewerScreen"
 
-// Mutable crop region used during edit mode (normalised 0..1)
-private data class CropCorners(
-    val x: Float,
-    val y: Float,
-    val w: Float,
-    val h: Float
-)
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
@@ -162,21 +151,18 @@ fun PhotoViewerScreen(
     val context = LocalContext.current
 
     // ── Single shared ExoPlayer ──────────────────────────────────────
-    // One ExoPlayer for the entire viewer. All videos are downloaded to
-    // temp files BEFORE playback starts (see PhotoPageContent), so the
-    // player only ever reads local file:// URIs.  This means:
-    //   • No OkHttp / HTTP buffering in the Java heap during playback
-    //   • No CacheDataSource / SimpleCache complexity
-    //   • The heap is free for the MediaCodec output buffers
-    // This mirrors how the web browser works: download first, play local.
+    // One ExoPlayer for the entire viewer. Encrypted videos (spblob:// URIs)
+    // stream from the server's decrypting Range route (O11); local originals and
+    // motion trailers are file:// / content://. No CacheDataSource/SimpleCache.
     val sharedPlayer = remember {
         run {
-            // Data source that streams encrypted video blobs (spblob:// URIs) by
-            // fetching + decrypting only the frames ExoPlayer reads (issue #17),
-            // and delegates local file://, content:// (originals, motion trailers)
-            // to the default source. Replaces the old download-whole-file-first path.
+            // spblob:// → `/api/blobs/{id}/stream` on the app's authenticated
+            // client (device-side frame decrypt only if the server lacks the
+            // route); everything else → the default source. See MediaBlobDataSource.
             val mediaSourceFactory = DefaultMediaSourceFactory(
-                MediaBlobDataSource.Factory(context, viewModel.encryptedBlobStream)
+                MediaBlobDataSource.Factory(
+                    context, viewModel.encryptedBlobStream, viewModel.okHttpClient,
+                )
             )
 
             // ── Minimal in-memory buffer ─────────────────────────────
@@ -223,11 +209,16 @@ fun PhotoViewerScreen(
     }
     // Release the shared player when the viewer leaves composition
     DisposableEffect(Unit) {
+        // One "Video ready in N ms" / playback summary per video (O11).
+        val detachTelemetry = viewModel.playbackTelemetry.attach(sharedPlayer, "viewer")
         onDispose {
+            detachTelemetry()
             sharedPlayer.stop()
             sharedPlayer.release()
         }
     }
+    // Q10: screen off / Home pauses the video; it stays paused on return.
+    PauseWhenHidden(sharedPlayer)
     // Track the URI currently loaded into the shared player so we only
     // call setMediaItem when it actually changes.
     var activeVideoUri by remember { mutableStateOf<Uri?>(null) }
@@ -278,6 +269,15 @@ fun PhotoViewerScreen(
         }
     }
 
+    // ── Slideshow mode (Q4) ─────────────────────────────────────────────
+    // Opened from an album's ⋮ → Slideshow: the pager advances on a timer, the
+    // viewer chrome stays hidden, and a tap shows the slideshow's own controls.
+    val slideshow = if (viewModel.startSlideshow) rememberSlideshowState() else null
+    if (slideshow != null) {
+        val mediaTypes = remember(viewModel.allPhotos) { viewModel.allPhotos.map { it.mediaType } }
+        SlideshowDriver(slideshow, pagerState, mediaTypes)
+    }
+
     // Panorama / 360 live-pan state — hoisted from PanoramaOverlay so we can
     // disable HorizontalPager paging while the user is panning the image.
     var panoLiveActive by remember { mutableStateOf(false) }
@@ -299,6 +299,10 @@ fun PhotoViewerScreen(
     var showTagPanel by remember { mutableStateOf(false) }
     // Top-bar overflow (⋮) menu: tags · download · delete/remove (todo1 #3).
     var showOverflow by remember { mutableStateOf(false) }
+    // ⋮ "Open in new window" (V1) and "Add to album" (V2).
+    val openNewWindow = rememberNewWindowLauncher()
+    val canOpenNewWindow = rememberCanOpenNewWindow()
+    var albumPickerFor by remember { mutableStateOf<PhotoEntity?>(null) }
 
     // ── Download state ───────────────────────────────────────────────
     val scope = rememberCoroutineScope()
@@ -518,14 +522,17 @@ fun PhotoViewerScreen(
     }
 
     // ── Edit mode state ──────────────────────────────────────────────
-    var editMode by remember { mutableStateOf(false) }
-    var editTab by remember { mutableStateOf("crop") } // "crop" | "brightness" | "rotate" | "trim"
-    var cropCorners by remember { mutableStateOf(CropCorners(0f, 0f, 1f, 1f)) }
-    var brightnessValue by remember { mutableStateOf(0f) }
-    var rotateValue by remember { mutableStateOf(0) } // 0, 90, 180, 270
-    var trimStart by remember { mutableStateOf(0f) }
-    var trimEnd by remember { mutableStateOf(0f) }
-    var mediaDuration by remember { mutableStateOf(0f) }
+    // The edit session is shared with the secure viewer (V5, ViewerEditState.kt);
+    // the local names delegate to it so the rest of this screen reads as before.
+    val edit = rememberViewerEditState()
+    var editMode by edit::editMode
+    var editTab by edit::editTab
+    var cropCorners by edit::cropCorners
+    var brightnessValue by edit::brightness
+    var rotateValue by edit::rotate
+    var trimStart by edit::trimStart
+    var trimEnd by edit::trimEnd
+    var mediaDuration by edit::mediaDuration
     var mediaIntrinsicWidth by remember { mutableStateOf(-1f) }
     var mediaIntrinsicHeight by remember { mutableStateOf(-1f) }
 
@@ -575,69 +582,14 @@ fun PhotoViewerScreen(
         Log.d(TAG, "[enterEditMode] photo=${photo.localId}, server=${photo.serverPhotoId}, " +
             "dims=${photo.width}×${photo.height}, mediaType=${photo.mediaType}, " +
             "cropMetadata=${photo.cropMetadata}")
-        val cm = photo.cropMetadata
-        // Use photo duration as fallback for trim end
-        val dur = photo.durationSecs ?: 0f
-        if (dur > 0f && mediaDuration <= 0f) mediaDuration = dur
-
-        if (cm != null) {
-            try {
-                val json = JSONObject(cm)
-                cropCorners = CropCorners(
-                    x = json.optDouble("x", 0.0).toFloat(),
-                    y = json.optDouble("y", 0.0).toFloat(),
-                    w = json.optDouble("width", 1.0).toFloat(),
-                    h = json.optDouble("height", 1.0).toFloat()
-                )
-                brightnessValue = json.optDouble("brightness", 0.0).toFloat()
-                rotateValue = json.optInt("rotate", 0)
-                trimStart = json.optDouble("trimStart", 0.0).toFloat()
-                val savedEnd = json.optDouble("trimEnd", 0.0).toFloat()
-                trimEnd = if (savedEnd > 0f) savedEnd else mediaDuration
-            } catch (_: Exception) {
-                cropCorners = CropCorners(0f, 0f, 1f, 1f)
-                brightnessValue = 0f
-                rotateValue = 0
-                trimStart = 0f
-                trimEnd = mediaDuration
-            }
-        } else {
-            cropCorners = CropCorners(0f, 0f, 1f, 1f)
-            brightnessValue = 0f
-            rotateValue = 0
-            trimStart = 0f
-            trimEnd = mediaDuration
-        }
-        // Select default tab based on media type (match web behavior)
-        val isMedia = photo.mediaType == "video" || photo.mediaType == "audio"
-        editTab = if (isMedia) "trim" else "crop"
-        editMode = true
+        edit.enter(photo.cropMetadata, photo.mediaType, photo.durationSecs)
     }
 
     fun saveEdit() {
         val photo = currentPhoto ?: return
         Log.d(TAG, "[saveEdit] photo=${photo.localId}, crop=(${cropCorners.x},${cropCorners.y},${cropCorners.w},${cropCorners.h}), " +
             "rotate=$rotateValue, brightness=$brightnessValue, trimStart=$trimStart, trimEnd=$trimEnd")
-        val c = cropCorners
-        val isDefaultCrop = c.x <= 0.01f && c.y <= 0.01f && c.w >= 0.99f && c.h >= 0.99f
-        val isDefaultBrightness = kotlin.math.abs(brightnessValue) < 1f
-        val isDefaultRotate = rotateValue == 0
-        val isDefaultTrim = trimStart <= 0.01f &&
-            (mediaDuration <= 0f || kotlin.math.abs(trimEnd - mediaDuration) < 0.5f)
-        val allDefault = isDefaultCrop && isDefaultBrightness && isDefaultRotate && isDefaultTrim
-
-        val meta = if (allDefault) null else JSONObject().apply {
-            put("x", c.x.toDouble().coerceIn(0.0, 1.0))
-            put("y", c.y.toDouble().coerceIn(0.0, 1.0))
-            put("width", c.w.toDouble().coerceIn(0.05, 1.0))
-            put("height", c.h.toDouble().coerceIn(0.05, 1.0))
-            put("rotate", rotateValue)
-            put("brightness", brightnessValue.toDouble())
-            if (!isDefaultTrim) {
-                put("trimStart", trimStart.toDouble())
-                put("trimEnd", trimEnd.toDouble())
-            }
-        }.toString()
+        val meta = edit.metadataJson()
 
         // GIFs have no in-place metadata Save (issue #18): a metadata-only save
         // can't re-bake the animated-GIF thumbnail (Coil's animated drawable
@@ -647,7 +599,7 @@ fun PhotoViewerScreen(
         // thumbnail. Defensive: the GIF Save button is already hidden — this
         // guards any other in-place-save entry point. A reset (meta == null)
         // still clears the metadata below.
-        if (photo.mediaType == "gif" && meta != null) {
+        if (editMediaType(photo.mediaType, photo.mimeType) == "gif" && meta != null) {
             viewModel.duplicatePhoto(photo, meta) { editMode = false }
             return
         }
@@ -660,26 +612,7 @@ fun PhotoViewerScreen(
         val photo = currentPhoto ?: return
         Log.d(TAG, "[saveCopy] photo=${photo.localId}, crop=(${cropCorners.x},${cropCorners.y},${cropCorners.w},${cropCorners.h}), " +
             "rotate=$rotateValue, brightness=$brightnessValue, trimStart=$trimStart, trimEnd=$trimEnd")
-        val c = cropCorners
-        val isDefaultCrop = c.x <= 0.01f && c.y <= 0.01f && c.w >= 0.99f && c.h >= 0.99f
-        val isDefaultBrightness = kotlin.math.abs(brightnessValue) < 1f
-        val isDefaultRotate = rotateValue == 0
-        val isDefaultTrim = trimStart <= 0.01f &&
-            (mediaDuration <= 0f || kotlin.math.abs(trimEnd - mediaDuration) < 0.5f)
-        val allDefault = isDefaultCrop && isDefaultBrightness && isDefaultRotate && isDefaultTrim
-
-        val meta = if (allDefault) null else JSONObject().apply {
-            put("x", c.x.toDouble().coerceIn(0.0, 1.0))
-            put("y", c.y.toDouble().coerceIn(0.0, 1.0))
-            put("width", c.w.toDouble().coerceIn(0.05, 1.0))
-            put("height", c.h.toDouble().coerceIn(0.05, 1.0))
-            put("rotate", rotateValue)
-            put("brightness", brightnessValue.toDouble())
-            if (!isDefaultTrim) {
-                put("trimStart", trimStart.toDouble())
-                put("trimEnd", trimEnd.toDouble())
-            }
-        }.toString()
+        val meta = edit.metadataJson()
         viewModel.duplicatePhoto(photo, meta) {
             editMode = false
         }
@@ -689,11 +622,7 @@ fun PhotoViewerScreen(
         val photo = currentPhoto ?: return
         Log.d(TAG, "[clearCrop] photo=${photo.localId}")
         viewModel.saveCropMetadata(photo, null)
-        cropCorners = CropCorners(0f, 0f, 1f, 1f)
-        brightnessValue = 0f
-        rotateValue = 0
-        trimStart = 0f
-        trimEnd = mediaDuration
+        edit.resetToDefaults()
     }
 
     // Immersive full-screen: hide system bars when viewer is open
@@ -710,89 +639,27 @@ fun PhotoViewerScreen(
         }
     }
 
-    // Vertical swipe threshold for gestures (dp → px converted at composition time)
-    val verticalSwipeThreshold = 100f
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(editMode, liveVerticalDragActive, showInfoPanel, photoZoomed) {
-                // Detect vertical swipes: up → info panel, down → close viewer
-                // Only at the top level so it doesn't conflict with zoom panning.
-                //
-                // Disabled in edit mode AND while a live view that consumes the
-                // VERTICAL axis is active — the 360° sphere (GLSurfaceView) and
-                // tall/vertical flat panos need the vertical drag to look up/down,
-                // and since this gesture reads on the Initial (tunneling) pass and
-                // consumes vertical-dominant drags it would otherwise steal them
-                // and dismiss instead of panning. A WIDE flat pano pans
-                // horizontally, so it stays dismissable (its own pan handler only
-                // consumes the horizontal axis). See android-pano-pending #3.
-                //
-                // ALSO disabled while the info/edit panel is open: it reads on the
-                // Initial (tunneling) pass, so otherwise it swallows the panel's own
-                // vertical scroll drags (the long Edit Metadata form could not be
-                // scrolled). The panel has its own ✕ to close. See
-                // android-scroll-in-capped-column-2026-06-21.
-                // ALSO disabled while the active photo is zoomed in: the per-page
-                // handler owns single-finger pans then, and reading them here on
-                // the Initial pass would steal the pan and dismiss/open-info. (#9)
-                if (editMode || liveVerticalDragActive || showInfoPanel || photoZoomed) return@pointerInput
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    var totalY = 0f
-                    var totalX = 0f
-                    var consumed = false
-                    var verticalLocked = false
-                    while (true) {
-                        // Read on Initial pass so we see drags BEFORE the
-                        // HorizontalPager child consumes them. Once we've
-                        // confirmed a vertical-dominant swipe we consume the
-                        // changes so the pager doesn't also flip pages.
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull() ?: break
-                        if (!change.pressed) {
-                            // Finger lifted — evaluate the swipe
-                            if (!consumed && kotlin.math.abs(totalY) > verticalSwipeThreshold &&
-                                kotlin.math.abs(totalY) > kotlin.math.abs(totalX) * 1.5f
-                            ) {
-                                if (totalY < 0) {
-                                    showInfoPanel = true
-                                } else {
-                                    if (showInfoPanel) {
-                                        showInfoPanel = false
-                                    } else {
-                                        onBack()
-                                    }
-                                }
-                            }
-                            break
-                        }
-                        if (event.changes.count { it.pressed } == 1) {
-                            val dy = change.positionChange().y
-                            val dx = change.positionChange().x
-                            totalY += dy
-                            totalX += dx
-                            // Lock to vertical once clearly dominant + past
-                            // a small initial threshold so casual horizontal
-                            // pager swipes still work.
-                            if (!verticalLocked &&
-                                kotlin.math.abs(totalY) > 24f &&
-                                kotlin.math.abs(totalY) > kotlin.math.abs(totalX) * 1.5f
-                            ) {
-                                verticalLocked = true
-                            }
-                            if (verticalLocked) {
-                                // Consume so HorizontalPager ignores this drag.
-                                change.consume()
-                            }
-                        } else {
-                            consumed = true // multi-touch — don't interpret as swipe
-                        }
-                    }
-                }
-            }
+            // Swipe up → info panel, swipe down → close (shared with the secure
+            // viewer, V4 — see ViewerGestures.kt). Off whenever the content owns
+            // vertical drags:
+            //  - edit mode;
+            //  - a live view that consumes the VERTICAL axis — the 360° sphere and
+            //    tall/vertical flat panos look up/down with it. A WIDE flat pano
+            //    pans horizontally, so it stays dismissable. android-pano-pending #3;
+            //  - the info/edit panel is open — the detector reads on the Initial
+            //    pass and would swallow the panel's own scroll (the long Edit
+            //    Metadata form could not be scrolled). The panel has its own ✕.
+            //    android-scroll-in-capped-column-2026-06-21;
+            //  - the active photo is zoomed in — its pan would close the viewer. (#9)
+            .viewerVerticalSwipe(
+                enabled = !(editMode || liveVerticalDragActive || showInfoPanel || photoZoomed),
+                onSwipeUp = { showInfoPanel = true },
+                onSwipeDown = onBack,
+            )
     ) {
         val cropPadding by androidx.compose.animation.core.animateDpAsState(
             targetValue = if (editMode && editTab == "crop") 32.dp else 0.dp
@@ -822,7 +689,10 @@ fun PhotoViewerScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 PhotoPageContent(
-                    onToggleControls = { showOverlay = !showOverlay },
+                    onToggleControls = {
+                        if (slideshow != null) slideshow.controlsVisible = !slideshow.controlsVisible
+                        else showOverlay = !showOverlay
+                    },
                     photo = photo,
                     serverBaseUrl = viewModel.serverBaseUrl,
                     viewModel = viewModel,
@@ -867,43 +737,10 @@ fun PhotoViewerScreen(
                                 keysToRemove.forEach { cache.remove(it) }
                             }
 
-                            // Don't call stop() first — it releases the MediaCodec,
-                            // then prepare() allocates a new one.  The old native
-                            // buffers (~128 MB for 4K) may not be freed yet,
-                            // causing a transient peak that triggers OOM.
-                            // setMediaItem + prepare reuses the codec if the format
-                            // is compatible (e.g., both H.264 MP4).
-                            //
-                            // A non-null `resume` means this is a #49 quality
-                            // swap rather than a new video, so the playhead and
-                            // play/pause state carry across. The start position
-                            // goes through setMediaItem rather than a seekTo
-                            // after prepare(): seeking afterwards makes the
-                            // player visibly start at zero and jump, and a
-                            // rendition has the same duration as its source so
-                            // the position transfers directly.
-                            if (resume != null) {
-                                sharedPlayer.setMediaItem(MediaItem.fromUri(uri), resume.positionMs)
-                                sharedPlayer.prepare()
-                                // Restore BOTH directions: the fresh-load path
-                                // below always plays, so without this a video
-                                // the user had paused would silently resume on
-                                // every quality change.
-                                sharedPlayer.playWhenReady = resume.playing
-                            } else {
-                                sharedPlayer.setMediaItem(MediaItem.fromUri(uri))
-                                sharedPlayer.prepare()
-                                sharedPlayer.playWhenReady = true
-                            }
+                            loadSharedVideo(sharedPlayer, uri, resume)
                         }
                     },
-                    onDurationKnown = { dur ->
-                        if (dur > 0f) {
-                            mediaDuration = dur
-                            // Initialize trimEnd to full duration if not yet set
-                            if (trimEnd <= 0f) trimEnd = dur
-                        }
-                    },
+                    onDurationKnown = { dur -> edit.durationKnown(dur) },
                     playerError = sharedPlayerError,
                     onMediaSizeLoaded = { w, h ->
                         if (pagerState.currentPage == page) {
@@ -921,148 +758,15 @@ fun PhotoViewerScreen(
         // (like getBoundingClientRect() in the web version).
         // When rotated 90/270°, the effective aspect ratio is swapped.
         if (editMode && editTab == "crop") {
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxSize().padding(cropPadding)
-            ) {
-                val cc = cropCorners
-
-                // Container dimensions in pixels (same coordinate space as Canvas)
-                val cW = constraints.maxWidth.toFloat()
-                val cH = constraints.maxHeight.toFloat()
-
-                // Use dynamically retrieved intrinsic size if available, fallback to DB
-                val rawW = if (mediaIntrinsicWidth > 0f) mediaIntrinsicWidth else (currentPhoto?.width ?: 0).toFloat()
-                val rawH = if (mediaIntrinsicHeight > 0f) mediaIntrinsicHeight else (currentPhoto?.height ?: 0).toFloat()
-
-                // Account for rotation applied manually in edit mode: 90/270 swaps effective width↔height
-                val rot = rotateValue % 360
-                val isSwapped = rot == 90 || rot == 270 || rot == -90 || rot == -270
-                val photoW = if (isSwapped) rawH else rawW
-                val photoH = if (isSwapped) rawW else rawH
-
-                val mL: Float   // media left offset in pixels
-                val mT: Float   // media top offset in pixels
-                val mW: Float   // media rendered width in pixels
-                val mH: Float   // media rendered height in pixels
-                if (photoW > 0f && photoH > 0f && cW > 0f && cH > 0f) {
-                    val imgAspect = photoW / photoH
-                    val containerAspect = cW / cH
-                    if (imgAspect > containerAspect) {
-                        mW = cW; mH = cW / imgAspect
-                    } else {
-                        mH = cH; mW = cH * imgAspect
-                    }
-                    mL = (cW - mW) / 2f
-                    mT = (cH - mH) / 2f
-                } else {
-                    mL = 0f; mT = 0f; mW = cW; mH = cH
-                }
-
-                // Visual dot = 16dp, touch target = 40dp (easy to grab on mobile)
-                val dotRadius = 8.dp
-                val touchRadius = 20.dp
-
-                // Darkened overlay outside crop + white border lines + corner dots
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val left = mL + cc.x * mW
-                    val top = mT + cc.y * mH
-                    val right = mL + (cc.x + cc.w) * mW
-                    val bottom = mT + (cc.y + cc.h) * mH
-
-                    val dimColor = Color.Black.copy(alpha = 0.5f)
-                    // Top
-                    drawRect(dimColor, topLeft = Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, top))
-                    // Bottom
-                    drawRect(dimColor, topLeft = Offset(0f, bottom), size = androidx.compose.ui.geometry.Size(size.width, size.height - bottom))
-                    // Left
-                    drawRect(dimColor, topLeft = Offset(0f, top), size = androidx.compose.ui.geometry.Size(left, bottom - top))
-                    // Right
-                    drawRect(dimColor, topLeft = Offset(right, top), size = androidx.compose.ui.geometry.Size(size.width - right, bottom - top))
-
-                    // White border lines
-                    val strokeW = 2f
-                    drawLine(Color.White, Offset(left, top), Offset(right, top), strokeWidth = strokeW)
-                    drawLine(Color.White, Offset(right, top), Offset(right, bottom), strokeWidth = strokeW)
-                    drawLine(Color.White, Offset(right, bottom), Offset(left, bottom), strokeWidth = strokeW)
-                    drawLine(Color.White, Offset(left, bottom), Offset(left, top), strokeWidth = strokeW)
-
-                    // 4 white corner dots
-                    val dotRadiusPx = dotRadius.toPx()
-                    for (center in listOf(
-                        Offset(left, top), Offset(right, top),
-                        Offset(left, bottom), Offset(right, bottom)
-                    )) {
-                        drawCircle(Color.Black.copy(alpha = 0.4f), radius = dotRadiusPx + 2f, center = center)
-                        drawCircle(Color.White, radius = dotRadiusPx, center = center)
-                    }
-                }
-
-                // Invisible touch targets for the 4 corners
-                val cornerDefs = listOf(
-                    "tl" to Offset(mL + cc.x * mW, mT + cc.y * mH),
-                    "tr" to Offset(mL + (cc.x + cc.w) * mW, mT + cc.y * mH),
-                    "bl" to Offset(mL + cc.x * mW, mT + (cc.y + cc.h) * mH),
-                    "br" to Offset(mL + (cc.x + cc.w) * mW, mT + (cc.y + cc.h) * mH)
-                )
-
-                for ((corner, pos) in cornerDefs) {
-                    Box(
-                        modifier = Modifier
-                            .offset(
-                                x = with(androidx.compose.ui.platform.LocalDensity.current) { pos.x.toDp() } - touchRadius,
-                                y = with(androidx.compose.ui.platform.LocalDensity.current) { pos.y.toDp() } - touchRadius
-                            )
-                            .size(touchRadius * 2)
-                            .pointerInput(corner, mW, mH) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    val minSize = 0.05f
-                                    val dx = dragAmount.x / mW
-                                    val dy = dragAmount.y / mH
-                                    cropCorners = when (corner) {
-                                        "tl" -> {
-                                            val newX = (cropCorners.x + dx).coerceIn(0f, cropCorners.x + cropCorners.w - minSize)
-                                            val newY = (cropCorners.y + dy).coerceIn(0f, cropCorners.y + cropCorners.h - minSize)
-                                            CropCorners(
-                                                x = newX, y = newY,
-                                                w = cropCorners.w + (cropCorners.x - newX),
-                                                h = cropCorners.h + (cropCorners.y - newY)
-                                            )
-                                        }
-                                        "tr" -> {
-                                            val newR = (cropCorners.x + cropCorners.w + dx).coerceIn(cropCorners.x + minSize, 1f)
-                                            val newY = (cropCorners.y + dy).coerceIn(0f, cropCorners.y + cropCorners.h - minSize)
-                                            CropCorners(
-                                                x = cropCorners.x, y = newY,
-                                                w = newR - cropCorners.x,
-                                                h = cropCorners.h + (cropCorners.y - newY)
-                                            )
-                                        }
-                                        "bl" -> {
-                                            val newX = (cropCorners.x + dx).coerceIn(0f, cropCorners.x + cropCorners.w - minSize)
-                                            val newB = (cropCorners.y + cropCorners.h + dy).coerceIn(cropCorners.y + minSize, 1f)
-                                            CropCorners(
-                                                x = newX, y = cropCorners.y,
-                                                w = cropCorners.w + (cropCorners.x - newX),
-                                                h = newB - cropCorners.y
-                                            )
-                                        }
-                                        "br" -> {
-                                            val newR = (cropCorners.x + cropCorners.w + dx).coerceIn(cropCorners.x + minSize, 1f)
-                                            val newB = (cropCorners.y + cropCorners.h + dy).coerceIn(cropCorners.y + minSize, 1f)
-                                            CropCorners(
-                                                x = cropCorners.x, y = cropCorners.y,
-                                                w = newR - cropCorners.x,
-                                                h = newB - cropCorners.y
-                                            )
-                                        }
-                                        else -> cropCorners
-                                    }
-                                }
-                            }
-                    )
-                }
-            }
+            // Intrinsic size if loaded, else the DB dims (shared overlay, V5).
+            ViewerCropOverlay(
+                corners = cropCorners,
+                onCornersChange = { cropCorners = it },
+                mediaWidth = if (mediaIntrinsicWidth > 0f) mediaIntrinsicWidth else (currentPhoto?.width ?: 0).toFloat(),
+                mediaHeight = if (mediaIntrinsicHeight > 0f) mediaIntrinsicHeight else (currentPhoto?.height ?: 0).toFloat(),
+                rotate = rotateValue,
+                modifier = Modifier.fillMaxSize().padding(cropPadding),
+            )
         }
 
         // ── Top bar overlay ────────────────────────────────────────────
@@ -1213,6 +917,41 @@ fun PhotoViewerScreen(
                                             )
                                         }
                                     )
+                                    // V1: this photo, in a second window. Same
+                                    // route the grid opened, so the new window's
+                                    // swipe list is this album's (or the gallery's).
+                                    DropdownMenuItem(
+                                        text = { Text("Open in new window") },
+                                        enabled = canOpenNewWindow,
+                                        onClick = {
+                                            showOverflow = false
+                                            openNewWindow(
+                                                Screen.PhotoViewer.createRoute(currentPhoto.localId, viewModel.albumId)
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    )
+                                    // V2: file this photo into a (regular) album.
+                                    DropdownMenuItem(
+                                        text = { Text("Add to album") },
+                                        onClick = {
+                                            showOverflow = false
+                                            albumPickerFor = currentPhoto
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_folder),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    )
                                     HorizontalDivider()
                                     if (viewModel.albumId != null) {
                                         // Album context: remove from album, don't delete.
@@ -1331,14 +1070,15 @@ fun PhotoViewerScreen(
             brightnessValue = brightnessValue,
             onBrightnessChange = { brightnessValue = it },
             rotateValue = rotateValue,
-            onRotateLeft = { rotateValue = (rotateValue + 270) % 360 },
-            onRotateRight = { rotateValue = (rotateValue + 90) % 360 },
+            onRotateLeft = { edit.rotateLeft() },
+            onRotateRight = { edit.rotateRight() },
             trimStart = trimStart,
             onTrimStartChange = { trimStart = it },
             trimEnd = trimEnd,
             onTrimEndChange = { trimEnd = it },
             mediaDuration = mediaDuration,
-            currentPhoto = currentPhoto,
+            mediaType = editMediaType(currentPhoto?.mediaType, currentPhoto?.mimeType),
+            hasSavedEdit = currentPhoto?.cropMetadata != null,
             onSave = { saveEdit() },
             onSaveCopy = { saveCopy() },
             onReset = { clearCrop() },
@@ -1359,6 +1099,42 @@ fun PhotoViewerScreen(
             ) {
                 Text(msg)
             }
+        }
+
+        // ── ⋮ Add to album (V2) — the grids' picker, minus the open album ──
+        albumPickerFor?.let { photo ->
+            LaunchedEffect(photo.localId) { viewModel.sharedAdd.loadTargets() }
+            val albums by viewModel.albums.collectAsState()
+            val added: (String) -> Unit = { name ->
+                android.widget.Toast.makeText(context, "Added to $name", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            AlbumPickerDialog(
+                albums = albums.filter { it.localId != viewModel.albumId },
+                onDismiss = { albumPickerFor = null },
+                onAlbumSelected = { albumId ->
+                    albumPickerFor = null
+                    viewModel.addToAlbum(photo, albumId, added)
+                },
+                onCreateAlbum = { name ->
+                    albumPickerFor = null
+                    viewModel.createAlbumAndAdd(photo, name, added)
+                },
+                sharedAlbums = viewModel.sharedAdd.targets,
+                onSharedAlbumSelected = { album ->
+                    albumPickerFor = null
+                    viewModel.sharedAdd.add(album, listOf(photo.localId))
+                },
+            )
+        }
+        com.simplephotos.ui.components.SharedAddNotice(viewModel.sharedAdd)
+
+        slideshow?.let { ss ->
+            SlideshowControls(
+                state = ss,
+                position = "${pagerState.currentPage + 1} / ${viewModel.allPhotos.size}",
+                onClose = onBack,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
 
         // ── Original-vs-converted download choice ──────────────────────

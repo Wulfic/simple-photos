@@ -10,11 +10,12 @@ use super::sync_engine::{SyncContext, SyncCounters};
 use super::sync_transfer::{build_blob_headers, send_blob_to_backup, BlobToSync};
 
 /// Phase 4: delta-transfer blobs the remote doesn't have.
-/// Excludes secure-gallery clones that have been server-side encrypted
-/// (the encrypted version is synced instead). Client-encrypted clone blobs
-/// (no photos row with encrypted_blob_id) are included so the backup can
-/// serve them directly. Also excludes original_blob_ids and the originals'
-/// encrypted blobs/thumbs. Blobs with missing backing files are silently
+/// Excludes only legacy CLONE memberships' redundant bytes: a server-encrypted
+/// clone row's blob id, a clone's original_blob_id, and the encrypted
+/// blob/thumb of an original a clone shadowed. Everything a MOVED membership
+/// names (S2/S3, F14) is the secure item's only copy, so it is synced; the
+/// backup hides it the same way the primary does, through its own membership
+/// rows. Blobs with missing backing files are silently
 /// skipped (handles gallery-placeholder blobs on backup during recovery push).
 pub async fn sync_blobs(
     ctx: &SyncContext<'_>,
@@ -26,12 +27,15 @@ pub async fn sync_blobs(
          storage_path, content_hash FROM blobs \
          WHERE id NOT IN ( \
                SELECT gi.blob_id FROM encrypted_gallery_items gi \
-               INNER JOIN photos p ON p.id = gi.blob_id AND p.encrypted_blob_id IS NOT NULL) \
-           AND id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items WHERE original_blob_id IS NOT NULL) \
+               INNER JOIN photos p ON p.id = gi.blob_id AND p.encrypted_blob_id IS NOT NULL \
+               WHERE gi.storage_mode = 'clone') \
+           AND id NOT IN (SELECT original_blob_id FROM encrypted_gallery_items \
+                          WHERE original_blob_id IS NOT NULL AND storage_mode = 'clone') \
            AND id NOT IN ( \
                SELECT p.encrypted_blob_id FROM photos p \
                WHERE p.encrypted_blob_id IS NOT NULL \
-               AND p.id IN (SELECT original_blob_id FROM encrypted_gallery_items WHERE original_blob_id IS NOT NULL) \
+               AND p.id IN (SELECT original_blob_id FROM encrypted_gallery_items \
+                            WHERE original_blob_id IS NOT NULL AND storage_mode = 'clone') \
                AND p.encrypted_blob_id NOT IN ( \
                    SELECT p2.encrypted_blob_id FROM photos p2 \
                    WHERE p2.encrypted_blob_id IS NOT NULL \
@@ -42,7 +46,8 @@ pub async fn sync_blobs(
            AND id NOT IN ( \
                SELECT p.encrypted_thumb_blob_id FROM photos p \
                WHERE p.encrypted_thumb_blob_id IS NOT NULL \
-               AND p.id IN (SELECT original_blob_id FROM encrypted_gallery_items WHERE original_blob_id IS NOT NULL) \
+               AND p.id IN (SELECT original_blob_id FROM encrypted_gallery_items \
+                            WHERE original_blob_id IS NOT NULL AND storage_mode = 'clone') \
                AND p.encrypted_thumb_blob_id NOT IN ( \
                    SELECT p2.encrypted_thumb_blob_id FROM photos p2 \
                    WHERE p2.encrypted_thumb_blob_id IS NOT NULL \

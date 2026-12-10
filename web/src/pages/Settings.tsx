@@ -25,6 +25,11 @@ import GeolocationSection from "../components/settings/GeolocationSection";
 // Migration is now fully server-side — no browser-based worker needed
 import { getErrorMessage } from "../utils/formatters";
 import { useThumbnailSizeStore } from "../store/thumbnailSize";
+import {
+  parseThumbnailSize,
+  thumbnailSizeSpec,
+  THUMBNAIL_SIZES,
+} from "../store/thumbnailSizes";
 import { usePwaInstall } from "../hooks/usePwaInstall";
 import PwaInstallInstructionsDialog from "../components/PwaInstallInstructionsDialog";
 
@@ -32,7 +37,7 @@ export default function Settings() {
   const { username } = useAuthStore();
   const isAdmin = useIsAdmin();
   const { canInstall, isInstalled, promptInstall } = usePwaInstall();
-  const { thumbnailSize, toggle: toggleThumbnailSize } = useThumbnailSizeStore();
+  const { thumbnailSize, setThumbnailSize } = useThumbnailSizeStore();
   const navigate = useAppNavigate();
 
   // ── General state ────────────────────────────────────────────────────────
@@ -364,32 +369,28 @@ export default function Settings() {
         <h2 className="text-lg font-semibold mb-3">Display</h2>
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <h3 className="text-sm font-medium text-fg-muted">
+            <label
+              htmlFor="thumbnail-size"
+              className="text-sm font-medium text-fg-muted"
+            >
               Thumbnail Size
-            </h3>
+            </label>
             <p className="text-sm text-fg-muted">
-              {thumbnailSize === "large"
-                ? "Large — taller rows for bigger photo previews."
-                : "Normal — compact rows showing more photos (default)."}
+              {thumbnailSizeSpec(thumbnailSize).description}
             </p>
           </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <span className={`text-xs font-medium ${
-              thumbnailSize === "normal"
-                ? "text-accent-600 dark:text-accent-400"
-                : "text-fg-muted"
-            }`}>Normal</span>
-            <Toggle
-              label="Use large thumbnails"
-              checked={thumbnailSize === "large"}
-              onClick={toggleThumbnailSize}
-            />
-            <span className={`text-xs font-medium ${
-              thumbnailSize === "large"
-                ? "text-accent-600 dark:text-accent-400"
-                : "text-fg-muted"
-            }`}>Large</span>
-          </div>
+          <Select
+            id="thumbnail-size"
+            wrapperClassName="flex-shrink-0"
+            value={thumbnailSize}
+            onChange={(e) => setThumbnailSize(parseThumbnailSize(e.target.value))}
+          >
+            {THUMBNAIL_SIZES.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </Select>
         </div>
       </section>
 

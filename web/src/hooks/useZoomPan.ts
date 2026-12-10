@@ -1,69 +1,85 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
+import {
+  ZOOM_IDENTITY, doubleTapStep, fitBox, wheelStep,
+  type Point, type Size, type ZoomBounds, type ZoomState,
+} from "../utils/zoomPan";
+
+/** A pinch in progress: where it started, in screen terms. */
+export interface PinchStart { dist: number; mid: Point; zoom: ZoomState }
+/** A one-finger pan in progress. */
+export interface PanStart { x: number; y: number; zoom: ZoomState }
 
 /**
  * Hook managing zoom and pan state for the photo Viewer.
  *
- * Provides double-click-to-zoom, mouse-wheel zoom, and exposes refs for
- * pinch-to-zoom and pan gestures (consumed by useSwipeNavigation).
+ * All the arithmetic lives in `utils/zoomPan.ts` (Q7): the photo is bounded to
+ * its visible box, so it can never be zoomed or panned off screen. This hook
+ * only owns the state, measures the bounds, and wires double-click + wheel;
+ * pinch and pan are driven by useSwipeNavigation through the same model.
  * Resets zoom when the photo changes or edit mode is entered.
+ *
+ * `getContentSize` returns the source size of what is visible at 1× (the saved
+ * crop, rotated) — see `visibleContentSize`. Null ⇒ bounded by the container.
  */
 export default function useZoomPan(
   id: string | undefined,
   editMode: boolean,
   viewerContainerRef: React.RefObject<HTMLDivElement | null>,
+  getContentSize: () => Size | null,
 ) {
-  const [zoomScale, setZoomScale] = useState(1);
-  const [zoomOrigin, setZoomOrigin] = useState<{ x: number; y: number }>({ x: 50, y: 50 });
-  const [panOffset, setPanOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState<ZoomState>(ZOOM_IDENTITY);
   const lastTapTime = useRef(0);
-  const pinchStartDist = useRef<number | null>(null);
-  const pinchStartScale = useRef(1);
-  const panStart = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+  const pinchStart = useRef<PinchStart | null>(null);
+  const panStart = useRef<PanStart | null>(null);
 
   // Reset zoom when photo changes or entering edit mode
   useEffect(() => {
-    setZoomScale(1);
-    setPanOffset({ x: 0, y: 0 });
+    setZoom(ZOOM_IDENTITY);
   }, [id, editMode]);
+
+  const getContentSizeRef = useRef(getContentSize);
+  getContentSizeRef.current = getContentSize;
+
+  /** The current bounds, measured now (null ⇒ no container yet). */
+  const getBounds = useCallback((): ZoomBounds | null => {
+    const el = viewerContainerRef.current;
+    if (!el) return null;
+    const container = { w: el.clientWidth, h: el.clientHeight };
+    if (container.w <= 0 || container.h <= 0) return null;
+    return { box: fitBox(getContentSizeRef.current(), container), container };
+  }, [viewerContainerRef]);
+
+  /** A client-space point as an offset from the container's centre. */
+  const focalFromClient = useCallback((clientX: number, clientY: number): Point | null => {
+    const rect = viewerContainerRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    return { x: clientX - (rect.left + rect.width / 2), y: clientY - (rect.top + rect.height / 2) };
+  }, [viewerContainerRef]);
 
   function handleDoubleClickZoom(e: React.MouseEvent) {
     if (editMode) return;
-    const rect = viewerContainerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    if (zoomScale > 1) {
-      setZoomScale(1);
-      setPanOffset({ x: 0, y: 0 });
-    } else {
-      const x = ((e.clientX - rect.left) / rect.width) * 100;
-      const y = ((e.clientY - rect.top) / rect.height) * 100;
-      setZoomOrigin({ x, y });
-      setZoomScale(2);
-      setPanOffset({ x: 0, y: 0 });
-    }
+    const b = getBounds();
+    const f = focalFromClient(e.clientX, e.clientY);
+    if (!b || !f) return;
+    setZoom((z) => doubleTapStep(z, f, b));
   }
 
   function handleWheel(e: React.WheelEvent) {
     if (editMode) return;
     e.preventDefault();
-    const rect = viewerContainerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const x = ((e.clientX - rect.left) / rect.width) * 100;
-    const y = ((e.clientY - rect.top) / rect.height) * 100;
-    setZoomOrigin({ x, y });
-    setZoomScale((prev) => {
-      const next = prev - e.deltaY * 0.002;
-      if (next <= 1) { setPanOffset({ x: 0, y: 0 }); return 1; }
-      return Math.min(next, 5);
-    });
+    const b = getBounds();
+    const f = focalFromClient(e.clientX, e.clientY);
+    if (!b || !f) return;
+    setZoom((z) => wheelStep(z, e.deltaY, f, b));
   }
 
   return {
-    zoomScale, setZoomScale,
-    zoomOrigin, setZoomOrigin,
-    panOffset, setPanOffset,
+    zoom, setZoom,
+    zoomScale: zoom.scale,
+    getBounds,
+    focalFromClient,
     lastTapTime,
-    pinchStartDist,
-    pinchStartScale,
+    pinchStart,
     panStart,
     handleDoubleClickZoom,
     handleWheel,

@@ -2,7 +2,7 @@
 import { useRef, useEffect, useCallback } from "react";
 import type { MediaType } from "../../db";
 import { formatTimecode } from "../../utils/formatters";
-import { supportsInPlaceEditSave } from "../../gallery/utils/gifDetection";
+import { editPanelSaveActions } from "../../gallery/utils/gifDetection";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -52,10 +52,11 @@ interface ViewerEditPanelProps {
   /** Save Copy creates a new metadata-only version */
   onSaveCopy: () => void;
   /**
-   * Secure-album edit (#31): the item is an encrypted clone with no "duplicate"
-   * endpoint, so Save Copy is hidden and Save (a pure metadata write to the
-   * secure item, applied non-destructively at display time) is always offered —
-   * including for GIFs, which have no server re-bake here but still crop via CSS.
+   * Secure-album edit (#31, V5): Save (a pure metadata write to the secure
+   * item, applied non-destructively at display time) is always offered —
+   * including for GIFs, which still crop via CSS — and Save Copy files a
+   * rendered copy in the Secure Gallery + the original's secure albums.
+   * See `editPanelSaveActions`.
    */
   secureEdit?: boolean;
   /** Reset clears all edits */
@@ -90,6 +91,7 @@ export default function ViewerEditPanel({
   secureEdit,
   rootRef,
 }: ViewerEditPanelProps) {
+  const saveActions = editPanelSaveActions(mediaType, !!secureEdit);
   // Determine which tabs are available for this media type
   const isPhoto = mediaType === "photo";
   const isGif = mediaType === "gif";
@@ -334,7 +336,7 @@ export default function ViewerEditPanel({
             drawables — issue #14/#18), so GIF edits must go through Save Copy,
             which re-encodes the GIF via ffmpeg AND regenerates a cropped
             thumbnail. Users can delete the original copy manually if desired. */}
-        {(supportsInPlaceEditSave(mediaType) || secureEdit) && (
+        {saveActions.showSave && (
           <button
             onClick={onSave}
             className="btn btn-primary btn-md"
@@ -342,17 +344,13 @@ export default function ViewerEditPanel({
             Save
           </button>
         )}
-        {/* Secure items have no server-side duplicate, so Save Copy is hidden —
-            secure edits are a pure metadata write applied non-destructively. */}
-        {!secureEdit && (
-          <button
-            onClick={onSaveCopy}
-            className={supportsInPlaceEditSave(mediaType) ? "btn btn-secondary btn-md" : "btn btn-primary btn-md"}
-            title="Save as a new copy — keeps the original unchanged"
-          >
-            Save Copy
-          </button>
-        )}
+        <button
+          onClick={onSaveCopy}
+          className={saveActions.saveCopyPrimary ? "btn btn-primary btn-md" : "btn btn-secondary btn-md"}
+          title="Save as a new copy — keeps the original unchanged"
+        >
+          Save Copy
+        </button>
         {cropData && (
           <button
             onClick={onClear}

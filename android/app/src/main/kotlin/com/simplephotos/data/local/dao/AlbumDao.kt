@@ -24,6 +24,10 @@ interface AlbumDao {
     @Query("SELECT localId FROM albums")
     suspend fun getAllAlbumIds(): List<String>
 
+    /** Non-reactive snapshot of every album (Save Copy filing, O9). */
+    @Query("SELECT * FROM albums ORDER BY name")
+    suspend fun getAllAlbumsSnapshot(): List<AlbumEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(album: AlbumEntity)
 

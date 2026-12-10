@@ -193,6 +193,48 @@ object AlbumRemoval {
         )
     }
 
+    /**
+     * Deleting a whole SECURE album (TODO.md S4).
+     *
+     * Genuinely destructive, unlike removing one item: dropping the last
+     * membership of a clone takes its bytes with it. This screen used to delete
+     * on a second tap of the trash icon — no dialog, no statement of outcome —
+     * while web asked with exactly these words. Mirrors web's
+     * `secureAlbumDeletePrompt`; both test files assert the strings verbatim, so
+     * the two cannot drift without a red test on one side.
+     */
+    fun secureAlbumDeletePrompt(albumName: String, itemCount: Int? = null): RemovalPrompt {
+        val title = "Delete secure album “$albumName”?"
+        if (itemCount == 0) return RemovalPrompt(title, "The album is deleted. It has no photos.")
+        val its = if (itemCount == null) "Its photos" else "Its ${photoCount(itemCount)}"
+        return RemovalPrompt(
+            title = title,
+            body = "The album is deleted. $its stay in your Secure Gallery — nothing returns to " +
+                "your regular gallery and nothing is deleted.",
+        )
+    }
+
+    /** Removing from a custom secure album (L1): un-files only; mirrors web. */
+    fun secureAlbumRemovalPrompt(count: Int, albumName: String?): SecureRemovalVerdict.Confirm {
+        val where = if (albumName != null) "“$albumName”" else "this album"
+        return SecureRemovalVerdict.Confirm(
+            RemovalPrompt(
+                title = "Remove ${photoCount(count)} from $where?",
+                body = "${if (count == 1) "It stays" else "They stay"} in your Secure Gallery and any other " +
+                    "secure albums. Nothing is deleted or unsecured.",
+            )
+        )
+    }
+
+    /** Removing from the Secure Gallery itself = "Move out of Secure" (L1); mirrors web. */
+    fun moveOutOfSecurePrompt(count: Int): SecureRemovalVerdict.Confirm = SecureRemovalVerdict.Confirm(
+        RemovalPrompt(
+            title = "Move ${photoCount(count)} out of Secure?",
+            body = "${if (count == 1) "It leaves" else "They leave"} your Secure Gallery and every secure album, " +
+                "and ${if (count == 1) "returns" else "return"} to your regular gallery. Nothing is deleted.",
+        )
+    )
+
     private fun photoCount(n: Int): String = "$n photo${if (n == 1) "" else "s"}"
 
     private fun where(albumName: String?, fallback: String): String =

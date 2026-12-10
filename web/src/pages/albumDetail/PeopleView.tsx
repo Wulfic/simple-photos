@@ -3,14 +3,17 @@
  * views are thin configs over the shared SmartClusterList / SmartAlbumDetail
  * modules (the detail view enables rename).
  */
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { useClusterMerge } from "./useClusterMerge";
 import { api } from "../../api/client";
 import { aiApi, type FaceCluster } from "../../api/ai";
 import { useAppNavigate } from "../../hooks/useAppNavigate";
 import SmartClusterList from "./SmartClusterList";
 import SmartAlbumDetail from "./SmartAlbumDetail";
 import { resolvePhotosByServerId } from "./resolveServerPhotos";
-import { clusterFaceCropStyle } from "../../utils/thumbnailCss";
+import { clusterFaceBox } from "../../utils/thumbnailCss";
+import { SuggestionsBanner } from "./ClusterSuggestionsView";
 
 const PersonIcon = (
   <svg className="w-10 h-10 text-fg-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -28,6 +31,24 @@ export function PeopleView() {
   const detectionId = Number(searchParams.get("detection"));
   const assignDetection = assigning && Number.isFinite(detectionId) ? detectionId : null;
 
+  // O2: Select → Merge, and the "Same person?" queue size for the banner.
+  const [reloadKey, setReloadKey] = useState(0);
+  const merge = useClusterMerge({ kind: "face", onChanged: () => setReloadKey((k) => k + 1) });
+  const [suggestions, setSuggestions] = useState(0);
+  useEffect(() => {
+    if (assignDetection != null) return;
+    let cancelled = false;
+    api.ai
+      .listFaceSuggestions()
+      .then((s) => {
+        if (!cancelled) setSuggestions(s.length);
+      })
+      .catch((e) => console.warn("People suggestions unavailable", e));
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey, assignDetection]);
+
   const handlePick = async (cluster: FaceCluster) => {
     if (assignDetection == null) return;
     try {
@@ -42,6 +63,7 @@ export function PeopleView() {
 
   return (
     <SmartClusterList
+      overlay={merge.dialog}
       title={assignDetection != null ? "Assign to person" : "People"}
       emptyTitle="No faces detected yet"
       emptyHint="Enable AI processing in Settings to detect faces"
@@ -49,12 +71,16 @@ export function PeopleView() {
       placeholder={PersonIcon}
       load={() => api.ai.listFaceClusters()}
       onCardClick={assignDetection != null ? handlePick : undefined}
+      selection={{ nounMany: "people", onMerge: merge.start }}
+      reloadKey={reloadKey}
       notice={
         assignDetection != null ? (
           <div className="mb-4 rounded-lg border border-accent-500/30 bg-accent-500/10 px-4 py-3 text-sm text-fg">
             Choose the correct person for this face.
           </div>
-        ) : undefined
+        ) : (
+          <SuggestionsBanner kind="face" count={suggestions} />
+        )
       }
       toCard={(cluster) => ({
         key: cluster.id,
@@ -62,7 +88,7 @@ export function PeopleView() {
         href: `/albums/smart-people/${cluster.id}`,
         title: cluster.label || "Unknown Person",
         alt: cluster.label || "Unknown",
-        imgStyle: clusterFaceCropStyle(cluster),
+        faceBox: clusterFaceBox(cluster),
         meta: (
           <p className="text-xs text-fg-muted text-center">
             {cluster.photo_count} photo{cluster.photo_count !== 1 ? "s" : ""}

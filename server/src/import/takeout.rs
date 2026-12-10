@@ -418,7 +418,7 @@ pub async fn import_takeout(
         // non-`.gif` name, so the extension-derived classification tags them `photo`
         // and they never reach the GIF smart album. Sniff the leading bytes and fix.
         if let Some(header) = crate::photos::register::read_header_bytes(media_path).await {
-            if let Some((m, t)) = crate::media::gif_override(media_type, &header) {
+            if let Some((m, t)) = crate::media::animated_override(media_type, &header) {
                 tracing::info!(file = %filename, "Reclassified Takeout file as GIF from content signature");
                 mime = m.to_string();
                 media_type = t;

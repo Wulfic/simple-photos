@@ -530,12 +530,16 @@ pub async fn scan_and_register(
                         Some(h) => h,
                         None => return,
                     };
-                    if crate::media::gif_override("photo", &header).is_none() {
+                    let Some((mime, media_type)) =
+                        crate::media::animated_override("photo", &header)
+                    else {
                         return;
-                    }
+                    };
                     if let Err(e) = sqlx::query(
-                        "UPDATE photos SET media_type = 'gif', mime_type = 'image/gif' WHERE id = ?",
+                        "UPDATE photos SET media_type = ?, mime_type = ? WHERE id = ?",
                     )
+                    .bind(media_type)
+                    .bind(mime)
                     .bind(&pid)
                     .execute(&pool)
                     .await

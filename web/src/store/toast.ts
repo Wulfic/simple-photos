@@ -22,12 +22,19 @@ export interface Toast {
   message: string;
   /** Auto-dismiss delay in ms. 0 disables auto-dismiss (manual close only). */
   duration: number;
+  /** Optional button (e.g. "Undo") — runs once, then the toast closes. */
+  action?: ToastAction;
+}
+
+export interface ToastAction {
+  label: string;
+  run: () => void;
 }
 
 interface ToastState {
   toasts: Toast[];
   /** Add a toast and return its id (so callers can dismiss it early). */
-  push: (kind: ToastKind, message: string, duration?: number) => number;
+  push: (kind: ToastKind, message: string, duration?: number, action?: ToastAction) => number;
   /** Remove a toast by id. */
   dismiss: (id: number) => void;
   /** Remove all toasts. */
@@ -47,16 +54,18 @@ const DEFAULT_DURATION: Record<ToastKind, number> = {
 
 export const useToastStore = create<ToastState>((set) => ({
   toasts: [],
-  push: (kind, message, duration) => {
+  push: (kind, message, duration, action) => {
     const id = nextId++;
     const d = typeof duration === "number" ? duration : DEFAULT_DURATION[kind];
     set((state) => {
       // De-dupe: if an identical message of the same kind is already showing,
       // don't stack a second copy (e.g. a retry loop hitting the same error).
-      if (state.toasts.some((t) => t.kind === kind && t.message === message)) {
+      // Never for a toast with an action: two "Merged 2 people — Undo" toasts
+      // undo two different merges, and swallowing one loses its Undo (O2).
+      if (!action && state.toasts.some((t) => t.kind === kind && t.message === message && !t.action)) {
         return state;
       }
-      return { toasts: [...state.toasts, { id, kind, message, duration: d }] };
+      return { toasts: [...state.toasts, { id, kind, message, duration: d, action }] };
     });
     return id;
   },
@@ -85,6 +94,13 @@ export const toast = {
     const m = (message ?? "").trim();
     if (!m) return -1;
     return useToastStore.getState().push("info", m, duration);
+  },
+  /** A success toast with one action button, e.g. "Merged — Undo". Stays up
+   *  longer (10 s) so the action can actually be reached. */
+  withAction: (message: string, action: ToastAction, duration = 10000) => {
+    const m = (message ?? "").trim();
+    if (!m) return -1;
+    return useToastStore.getState().push("success", m, duration, action);
   },
   dismiss: (id: number) => useToastStore.getState().dismiss(id),
 };

@@ -15,10 +15,12 @@ import com.simplephotos.data.remote.ApiService
 import com.simplephotos.data.remote.dto.SecureGalleryAddItemRequest
 import com.simplephotos.data.remote.dto.SecureGalleryAddItemResponse
 import com.simplephotos.data.remote.dto.SecureGalleryCreateRequest
+import com.simplephotos.data.remote.dto.SecureGalleryUpdateRequest
 import com.simplephotos.data.remote.dto.SecureGalleryCreateResponse
+import com.simplephotos.data.remote.dto.SecureGalleryDuplicateRequest
+import com.simplephotos.data.remote.dto.SecureGalleryDuplicateResponse
 import com.simplephotos.data.remote.dto.SecureGalleryItemsResponse
 import com.simplephotos.data.remote.dto.SecureGalleryListResponse
-import com.simplephotos.data.remote.dto.SecureGalleryMoveItemRequest
 import com.simplephotos.data.remote.dto.SecureGallerySetCropRequest
 import com.simplephotos.data.remote.dto.SecureGalleryUnlockRequest
 import com.simplephotos.data.remote.dto.SecureGalleryUnlockResponse
@@ -67,6 +69,10 @@ class SecureGalleryRepository @Inject constructor(
     suspend fun unlock(password: String): SecureGalleryUnlockResponse =
         api.unlockSecureGalleries(SecureGalleryUnlockRequest(password))
 
+    /** Trade a still-valid unlock token for a fresh one (O7); a refused one is a marked 401. */
+    suspend fun renew(galleryToken: String): SecureGalleryUnlockResponse =
+        api.renewSecureGalleryToken(galleryToken)
+
     /** List all secure galleries for the current user. */
     suspend fun listGalleries(): SecureGalleryListResponse =
         api.listSecureGalleries()
@@ -78,6 +84,18 @@ class SecureGalleryRepository @Inject constructor(
     /** Permanently delete a secure gallery and its item associations. */
     suspend fun deleteGallery(galleryId: String) {
         api.deleteSecureGallery(galleryId)
+    }
+
+    /**
+     * Rename a secure album and/or make one of its items the cover (Q4). Throws
+     * on a non-2xx: a 409 means the Secure Gallery itself, a 400 a cover that
+     * is not in this album — both caller bugs worth surfacing.
+     */
+    suspend fun updateGallery(galleryId: String, name: String? = null, coverItemId: String? = null) {
+        val res = api.updateSecureGallery(galleryId, SecureGalleryUpdateRequest(name, coverItemId))
+        if (!res.isSuccessful) {
+            throw IllegalStateException("update secure album $galleryId failed: HTTP ${res.code()}")
+        }
     }
 
     /** List items inside a secure gallery (requires gallery token from [unlock]). */
@@ -194,17 +212,6 @@ class SecureGalleryRepository @Inject constructor(
     }
 
     /**
-     * Move an item from [sourceGalleryId] into [targetGalleryId] (#31,
-     * cross-secure-album picker). A photo lives in at most one secure album, so
-     * this reassigns membership rather than copying.
-     */
-    suspend fun moveItem(sourceGalleryId: String, itemId: String, targetGalleryId: String) {
-        api.moveSecureGalleryItem(
-            sourceGalleryId, itemId, SecureGalleryMoveItemRequest(targetGalleryId)
-        )
-    }
-
-    /**
      * Persist (or clear, with null) non-destructive crop/edit metadata for a
      * secure item (#31). Stored on the item row; applied at display time.
      */
@@ -213,4 +220,19 @@ class SecureGalleryRepository @Inject constructor(
             galleryId, itemId, SecureGallerySetCropRequest(cropMetadata)
         )
     }
+
+    /**
+     * Save Copy of a secure item (V5). The server renders [cropMetadata] in and
+     * files the copy in the Secure Gallery + every secure album holding the
+     * original — never the regular library.
+     */
+    suspend fun duplicateItem(
+        galleryId: String,
+        itemId: String,
+        cropMetadata: String?,
+        galleryToken: String,
+    ): SecureGalleryDuplicateResponse =
+        api.duplicateSecureGalleryItem(
+            galleryId, itemId, SecureGalleryDuplicateRequest(cropMetadata), galleryToken
+        )
 }

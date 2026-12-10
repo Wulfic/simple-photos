@@ -16,7 +16,7 @@ use crate::sanitize;
 use crate::state::AppState;
 
 use super::models::*;
-use super::utils::{normalize_iso_timestamp, utc_now_iso};
+use super::utils::{copy_base_name, copy_base_name_sql, normalize_iso_timestamp, utc_now_iso};
 
 // ── Photo Endpoints ───────────────────────────────────────────────────────────
 
@@ -76,7 +76,8 @@ fn parse_photo_cursor(after: &str) -> (String, String, String) {
 ///
 /// Split out of the handler so the pagination contract is unit-testable without
 /// an HTTP stack. The cursor is composite — `"<ts>|<filename>|<id>"`. The list
-/// orders by `COALESCE(taken_at, created_at) DESC, filename ASC`, but neither
+/// orders by `COALESCE(taken_at, created_at) DESC`, then base name (O9, see
+/// `copy_base_name`), filename and id ASC, but neither
 /// timestamp nor filename is unique (a batch import shares a `taken_at`, and two
 /// sources can carry the same filename), and the boundary predicate used only
 /// the timestamp — so a page cut inside a same-timestamp run dropped every row
@@ -139,30 +140,35 @@ pub async fn list_photos_page(
         sql.push_str(" AND is_favorite = 1");
     }
 
+    // Within a date tie: base name (O9 — a copy next to its original), then
+    // filename, then id. The cursor still carries the filename; its base name
+    // is derived from it, so the cursor format is unchanged.
+    let base = copy_base_name_sql("filename");
     if let Some(ref after) = params.after {
-        // Composite (ts, filename, id) keyset boundary for DESC ts / ASC
-        // filename / ASC id. A bare `ts < ?` dropped every same-timestamp row
-        // after the first at a page boundary.
-        sql.push_str(
+        // Composite (ts, base, filename, id) keyset boundary for DESC ts / ASC
+        // base / ASC filename / ASC id. A bare `ts < ?` dropped every
+        // same-timestamp row after the first at a page boundary.
+        sql.push_str(&format!(
             " AND (COALESCE(taken_at, created_at) < ? \
-             OR (COALESCE(taken_at, created_at) = ? AND filename > ?) \
-             OR (COALESCE(taken_at, created_at) = ? AND filename = ? AND id > ?))",
-        );
+             OR (COALESCE(taken_at, created_at) = ? AND {base} > ?) \
+             OR (COALESCE(taken_at, created_at) = ? AND {base} = ? AND filename > ?) \
+             OR (COALESCE(taken_at, created_at) = ? AND {base} = ? AND filename = ? AND id > ?))"
+        ));
         let (ts, fname, id) = parse_photo_cursor(after);
-        binds.push(ts.clone());
-        binds.push(ts.clone());
-        binds.push(fname.clone());
-        binds.push(ts);
-        binds.push(fname);
-        binds.push(id);
+        let fbase = copy_base_name(&fname).to_string();
+        binds.extend([ts.clone(), ts.clone(), fbase.clone()]);
+        binds.extend([ts.clone(), fbase.clone(), fname.clone()]);
+        binds.extend([ts, fbase, fname, id]);
     }
 
+    let order = format!(
+        "ORDER BY COALESCE(taken_at, created_at) DESC, {base} ASC, filename ASC, id ASC LIMIT ?"
+    );
     if collapse {
-        sql.push_str(
-            ") WHERE rn = 1 ORDER BY COALESCE(taken_at, created_at) DESC, filename ASC, id ASC LIMIT ?",
-        );
+        sql.push_str(&format!(") WHERE rn = 1 {order}"));
     } else {
-        sql.push_str(" ORDER BY COALESCE(taken_at, created_at) DESC, filename ASC, id ASC LIMIT ?");
+        sql.push(' ');
+        sql.push_str(&order);
     }
     binds.push((limit + 1).to_string());
 
@@ -327,6 +333,124 @@ pub async fn register_photo(
     ))
 }
 
+/// `(id, encrypted_blob_id, encrypted_thumb_blob_id)` of a photo a
+/// `register-encrypted` call turned out to duplicate.
+type ExistingEncryptedPhoto = (String, Option<String>, Option<String>);
+
+/// The `200 duplicate` answer of `register-encrypted`, shared by both dedup arms
+/// so they cannot drift apart.
+///
+/// It names the existing photo's **canonical** blobs, not the ones the caller just
+/// uploaded. Without them a re-uploading phone (reinstall, second device) records
+/// the existing photo id against its own new blob — a blob nothing server-side
+/// references, which also slips past the blob-keyed secure filter when that photo
+/// is secured. Measured live: 158 secured photos surfaced that way (TODO.md S1).
+fn duplicate_register_response(
+    (photo_id, blob_id, thumb_id): ExistingEncryptedPhoto,
+) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "photo_id": photo_id,
+            "duplicate": true,
+            "encrypted_blob_id": blob_id,
+            "encrypted_thumb_blob_id": thumb_id,
+        })),
+    )
+}
+
+/// What [`insert_registered_photo`] did.
+#[derive(Debug, PartialEq)]
+enum RegisterInsert {
+    Created,
+    /// Another registration of the same `photo_hash` committed between this
+    /// call's dedup check and its insert; this is the row that won.
+    LostRace(ExistingEncryptedPhoto),
+}
+
+/// Insert the `photos` row for a `register-encrypted` call that passed the
+/// dedup checks.
+///
+/// The checks and this insert are separate statements, so two registrations of
+/// one content hash can both pass them. `idx_photos_user_hash` stops the second
+/// insert; without the conflict clause the loser surfaced that as a **500**, the
+/// phone marked its row FAILED and only a later retry healed it (TODO.md F6).
+///
+/// The conflict target is that one index, deliberately not `INSERT OR IGNORE`:
+/// any other violation (primary key, NOT NULL) is a real bug and must still fail
+/// loudly instead of being reported as a duplicate.
+async fn insert_registered_photo(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    photo_id: &str,
+    media_type: &str,
+    now: &str,
+    req: &RegisterEncryptedPhotoRequest,
+) -> Result<RegisterInsert, AppError> {
+    let inserted = sqlx::query(
+        "INSERT INTO photos (id, user_id, filename, file_path, mime_type, media_type, \
+         size_bytes, width, height, duration_secs, taken_at, latitude, longitude, \
+         thumb_path, created_at, encrypted_blob_id, encrypted_thumb_blob_id, photo_hash, \
+         photo_subtype, burst_id, motion_video_blob_id, camera_model) \
+         VALUES (?, ?, ?, '', ?, ?, 0, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (user_id, photo_hash) WHERE photo_hash IS NOT NULL DO NOTHING",
+    )
+    .bind(photo_id)
+    .bind(user_id)
+    .bind(&req.filename)
+    .bind(&req.mime_type)
+    .bind(media_type)
+    .bind(req.width.unwrap_or(0))
+    .bind(req.height.unwrap_or(0))
+    .bind(req.duration_secs)
+    .bind(req.taken_at.as_ref().map(|t| normalize_iso_timestamp(t)))
+    .bind(req.latitude)
+    .bind(req.longitude)
+    .bind(now)
+    .bind(&req.encrypted_blob_id)
+    .bind(&req.encrypted_thumb_blob_id)
+    .bind(&req.photo_hash)
+    .bind(&req.photo_subtype)
+    .bind(&req.burst_id)
+    .bind(&req.motion_video_blob_id)
+    .bind(&req.camera_model)
+    .execute(pool)
+    .await?;
+
+    if inserted.rows_affected() == 1 {
+        return Ok(RegisterInsert::Created);
+    }
+
+    // Only the hash index can make the insert a no-op, so the winner exists and
+    // is committed. Read it on the WRITE pool: it is the connection that just
+    // observed the conflict.
+    let winner: Option<ExistingEncryptedPhoto> = sqlx::query_as(
+        "SELECT id, encrypted_blob_id, encrypted_thumb_blob_id \
+         FROM photos WHERE user_id = ? AND photo_hash = ? LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(&req.photo_hash)
+    .fetch_optional(pool)
+    .await?;
+
+    match winner {
+        Some(winner) => Ok(RegisterInsert::LostRace(winner)),
+        None => {
+            // Fail closed: a no-op insert with no row to point at is not a
+            // duplicate, and answering one would leave the client with no photo.
+            tracing::error!(
+                user_id = %user_id,
+                photo_hash = ?req.photo_hash,
+                blob_id = %req.encrypted_blob_id,
+                "register-encrypted: insert conflicted on photo_hash but no winner row exists"
+            );
+            Err(AppError::Internal(
+                "register-encrypted: hash conflict with no winning row".into(),
+            ))
+        }
+    }
+}
+
 /// POST /api/photos/register-encrypted
 /// Create a photos record linked to already-uploaded encrypted blobs.
 /// This is called by mobile clients after uploading blobs to bridge the
@@ -335,7 +459,7 @@ pub async fn register_encrypted_photo(
     State(state): State<AppState>,
     auth: AuthUser,
     headers: HeaderMap,
-    Json(req): Json<RegisterEncryptedPhotoRequest>,
+    Json(mut req): Json<RegisterEncryptedPhotoRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), AppError> {
     // Verify the blob actually exists and belongs to this user.
     let blob_exists: Option<(String,)> =
@@ -353,61 +477,57 @@ pub async fn register_encrypted_photo(
     }
 
     // Dedup: if a photo already references this blob, return it.
-    let existing: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM photos WHERE user_id = ? AND encrypted_blob_id = ? LIMIT 1")
-            .bind(&auth.user_id)
-            .bind(&req.encrypted_blob_id)
-            .fetch_optional(&state.read_pool)
-            .await?;
+    let existing: Option<ExistingEncryptedPhoto> = sqlx::query_as(
+        "SELECT id, encrypted_blob_id, encrypted_thumb_blob_id \
+         FROM photos WHERE user_id = ? AND encrypted_blob_id = ? LIMIT 1",
+    )
+    .bind(&auth.user_id)
+    .bind(&req.encrypted_blob_id)
+    .fetch_optional(&state.read_pool)
+    .await?;
 
-    if let Some((eid,)) = existing {
+    if let Some(existing) = existing {
         tracing::info!(
             user_id = %auth.user_id,
-            existing_photo_id = %eid,
+            existing_photo_id = %existing.0,
             blob_id = %req.encrypted_blob_id,
             "register-encrypted: photo already exists for this blob"
         );
-        return Ok((
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "photo_id": eid,
-                "duplicate": true,
-            })),
-        ));
+        return Ok(duplicate_register_response(existing));
     }
 
     // Content-hash dedup.
     if let Some(ref hash) = req.photo_hash {
         if !hash.is_empty() {
-            let existing: Option<(String,)> = sqlx::query_as(
-                "SELECT id FROM photos WHERE user_id = ? AND photo_hash = ? LIMIT 1",
+            let existing: Option<ExistingEncryptedPhoto> = sqlx::query_as(
+                "SELECT id, encrypted_blob_id, encrypted_thumb_blob_id \
+                 FROM photos WHERE user_id = ? AND photo_hash = ? LIMIT 1",
             )
             .bind(&auth.user_id)
             .bind(hash)
             .fetch_optional(&state.read_pool)
             .await?;
 
-            if let Some((eid,)) = existing {
+            if let Some(existing) = existing {
+                // The caller's freshly uploaded blobs are NOT what this photo
+                // serves. Logged so an operator can see the orphans a
+                // re-uploading client leaves behind (TODO.md F1).
                 tracing::info!(
                     user_id = %auth.user_id,
-                    existing_photo_id = %eid,
+                    existing_photo_id = %existing.0,
                     photo_hash = %hash,
+                    uploaded_blob_id = %req.encrypted_blob_id,
+                    canonical_blob_id = ?existing.1,
                     "register-encrypted: duplicate hash — returning existing"
                 );
-                return Ok((
-                    StatusCode::OK,
-                    Json(serde_json::json!({
-                        "photo_id": eid,
-                        "duplicate": true,
-                    })),
-                ));
+                return Ok(duplicate_register_response(existing));
             }
         }
     }
 
     let photo_id = Uuid::new_v4().to_string();
     let now = utc_now_iso();
-    let media_type = req.media_type.unwrap_or_else(|| {
+    let mut media_type = req.media_type.clone().unwrap_or_else(|| {
         if req.mime_type.starts_with("video/") {
             "video".to_string()
         } else if req.mime_type == "image/gif" {
@@ -416,35 +536,47 @@ pub async fn register_encrypted_photo(
             "photo".to_string()
         }
     });
-
-    sqlx::query(
-        "INSERT INTO photos (id, user_id, filename, file_path, mime_type, media_type, \
-         size_bytes, width, height, duration_secs, taken_at, latitude, longitude, \
-         thumb_path, created_at, encrypted_blob_id, encrypted_thumb_blob_id, photo_hash, \
-         photo_subtype, burst_id, motion_video_blob_id, camera_model) \
-         VALUES (?, ?, ?, '', ?, ?, 0, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)",
+    // O1: the client's MIME is extension-derived on the phone, so a GIF saved
+    // as `.jpeg` or any animated WebP arrives as `photo`. Read the blob's first
+    // bytes and store what the content is.
+    let storage_root = (**state.storage_root.load()).clone();
+    if let Some((mime, animated)) = super::animated::reclassify_upload(
+        &state.pool,
+        &storage_root,
+        &state.config.auth.jwt_secret,
+        &auth.user_id,
+        &req.encrypted_blob_id,
+        &media_type,
     )
-    .bind(&photo_id)
-    .bind(&auth.user_id)
-    .bind(&req.filename)
-    .bind(&req.mime_type)
-    .bind(&media_type)
-    .bind(req.width.unwrap_or(0))
-    .bind(req.height.unwrap_or(0))
-    .bind(req.duration_secs)
-    .bind(req.taken_at.as_ref().map(|t| normalize_iso_timestamp(t)))
-    .bind(req.latitude)
-    .bind(req.longitude)
-    .bind(&now)
-    .bind(&req.encrypted_blob_id)
-    .bind(&req.encrypted_thumb_blob_id)
-    .bind(&req.photo_hash)
-    .bind(&req.photo_subtype)
-    .bind(&req.burst_id)
-    .bind(&req.motion_video_blob_id)
-    .bind(&req.camera_model)
-    .execute(&state.pool)
-    .await?;
+    .await
+    {
+        media_type = animated.to_string();
+        req.mime_type = mime.to_string();
+    }
+
+    match insert_registered_photo(
+        &state.pool,
+        &auth.user_id,
+        &photo_id,
+        &media_type,
+        &now,
+        &req,
+    )
+    .await?
+    {
+        RegisterInsert::Created => {}
+        RegisterInsert::LostRace(winner) => {
+            tracing::info!(
+                user_id = %auth.user_id,
+                existing_photo_id = %winner.0,
+                photo_hash = ?req.photo_hash,
+                uploaded_blob_id = %req.encrypted_blob_id,
+                canonical_blob_id = ?winner.1,
+                "register-encrypted: lost a concurrent registration race — returning winner"
+            );
+            return Ok(duplicate_register_response(winner));
+        }
+    }
 
     audit::log(
         &state,
@@ -477,6 +609,103 @@ pub async fn register_encrypted_photo(
             "photo_id": photo_id,
         })),
     ))
+}
+
+// ── Pre-upload hash lookup ──────────────────────────────────────────────────
+
+/// Longest string accepted as one hash. Real ones are 12 chars; this only stops
+/// a client from making the server bind megabytes of junk.
+const LOOKUP_HASH_MAX_LEN: usize = 128;
+
+/// Reject a lookup the server should not run. Read-only, so an empty list is
+/// simply an empty answer, not an error.
+fn validate_lookup_hashes(hashes: &[String]) -> Result<(), AppError> {
+    if hashes.len() > LOOKUP_HASHES_MAX {
+        return Err(AppError::BadRequest(format!(
+            "At most {LOOKUP_HASHES_MAX} hashes per lookup (got {})",
+            hashes.len()
+        )));
+    }
+    if let Some(bad) = hashes
+        .iter()
+        .find(|h| h.is_empty() || h.len() > LOOKUP_HASH_MAX_LEN)
+    {
+        return Err(AppError::BadRequest(format!(
+            "Hash length must be 1..={LOOKUP_HASH_MAX_LEN} (got {})",
+            bad.len()
+        )));
+    }
+    Ok(())
+}
+
+/// The photos of `user_id` that already hold content with one of `hashes`.
+///
+/// Keys on `photos.photo_hash` — the value `register-encrypted` dedups on — so a
+/// hit is exactly a registration the server would have answered `duplicate`.
+/// Only photos with an `encrypted_blob_id` count: a client can adopt only a photo
+/// it can download, and a parked/unencrypted one is a miss (it uploads as before).
+/// `idx_photos_user_hash` (UNIQUE, `photo_hash IS NOT NULL`) makes a hit unique;
+/// Save Copy rows carry no hash and never answer.
+pub async fn lookup_hashes_for(
+    pool: &sqlx::SqlitePool,
+    user_id: &str,
+    hashes: &[String],
+) -> Result<std::collections::BTreeMap<String, HashMatch>, sqlx::Error> {
+    let mut found = std::collections::BTreeMap::new();
+    if hashes.is_empty() {
+        return Ok(found);
+    }
+    // One bound JSON array instead of N placeholders.
+    let wanted = serde_json::to_string(hashes).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT photo_hash, id, encrypted_blob_id, encrypted_thumb_blob_id FROM photos \
+         WHERE user_id = ? AND encrypted_blob_id IS NOT NULL \
+           AND photo_hash IN (SELECT value FROM json_each(?))",
+    )
+    .bind(user_id)
+    .bind(&wanted)
+    .fetch_all(pool)
+    .await?;
+    for (hash, photo_id, encrypted_blob_id, encrypted_thumb_blob_id) in rows {
+        found.insert(
+            hash,
+            HashMatch {
+                photo_id,
+                encrypted_blob_id,
+                encrypted_thumb_blob_id,
+            },
+        );
+    }
+    Ok(found)
+}
+
+/// POST /api/photos/lookup-hashes
+/// Which of these content hashes does the server already hold for this user?
+///
+/// A reinstalled phone otherwise re-uploads every photo in full only for the
+/// server to discard the media blob and keep an orphan thumbnail (measured on
+/// CT132: 298/298 uploads were duplicates). Read-only.
+pub async fn lookup_hashes(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<LookupHashesRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if let Err(e) = validate_lookup_hashes(&req.hashes) {
+        tracing::warn!(
+            user_id = %auth.user_id,
+            requested = req.hashes.len(),
+            "lookup-hashes rejected: {e}"
+        );
+        return Err(e);
+    }
+    let matches = lookup_hashes_for(&state.read_pool, &auth.user_id, &req.hashes).await?;
+    tracing::info!(
+        user_id = %auth.user_id,
+        requested = req.hashes.len(),
+        matched = matches.len(),
+        "lookup-hashes"
+    );
+    Ok(Json(serde_json::json!({ "matches": matches })))
 }
 
 // ── Favorite Toggle ─────────────────────────────────────────────────────────
@@ -832,5 +1061,364 @@ mod tests {
             &paginate_all(&pool, "u1", 1).await,
             &["mine-1".to_string(), "mine-2".to_string()],
         );
+    }
+
+    // ── lookup-hashes (TODO.md F2a) ─────────────────────────────────────────
+
+    /// A photo as `register-encrypted` leaves it. `blob = None` is a photo the
+    /// server holds but has not encrypted yet (parked / pre-migration).
+    async fn insert_hashed(
+        pool: &sqlx::SqlitePool,
+        id: &str,
+        user: &str,
+        hash: &str,
+        blob: Option<&str>,
+        created_at: &str,
+    ) {
+        sqlx::query(
+            "INSERT INTO photos (id, user_id, filename, file_path, mime_type, media_type, \
+             created_at, photo_hash, encrypted_blob_id, encrypted_thumb_blob_id) \
+             VALUES (?, ?, 'IMG.jpg', '', 'image/jpeg', 'photo', ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(created_at)
+        .bind(hash)
+        .bind(blob)
+        .bind(blob.map(|b| format!("{b}-thumb")))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    fn hashes(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn lookup_names_the_photo_and_its_blobs_for_a_hit_and_omits_a_miss() {
+        let pool = test_pool().await;
+        insert_hashed(
+            &pool,
+            "p1",
+            "u1",
+            "aaaaaaaaaaaa",
+            Some("b1"),
+            "2026-01-01T00:00:00Z",
+        )
+        .await;
+
+        let got = lookup_hashes_for(&pool, "u1", &hashes(&["aaaaaaaaaaaa", "bbbbbbbbbbbb"]))
+            .await
+            .unwrap();
+
+        assert_eq!(got.len(), 1, "the miss must not appear at all: {got:?}");
+        assert_eq!(
+            got["aaaaaaaaaaaa"],
+            HashMatch {
+                photo_id: "p1".into(),
+                encrypted_blob_id: "b1".into(),
+                encrypted_thumb_blob_id: Some("b1-thumb".into()),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn lookup_never_answers_with_another_users_photo() {
+        let pool = test_pool().await;
+        insert_hashed(
+            &pool,
+            "theirs",
+            "u2",
+            "aaaaaaaaaaaa",
+            Some("b2"),
+            "2026-01-01T00:00:00Z",
+        )
+        .await;
+
+        let got = lookup_hashes_for(&pool, "u1", &hashes(&["aaaaaaaaaaaa"]))
+            .await
+            .unwrap();
+
+        assert!(got.is_empty(), "u2's photo leaked to u1: {got:?}");
+    }
+
+    /// Adopting a photo with no encrypted blob would leave the phone a row it
+    /// can never download — it must upload instead.
+    #[tokio::test]
+    async fn lookup_treats_a_photo_without_an_encrypted_blob_as_a_miss() {
+        let pool = test_pool().await;
+        insert_hashed(
+            &pool,
+            "parked",
+            "u1",
+            "aaaaaaaaaaaa",
+            None,
+            "2026-01-01T00:00:00Z",
+        )
+        .await;
+
+        let got = lookup_hashes_for(&pool, "u1", &hashes(&["aaaaaaaaaaaa"]))
+            .await
+            .unwrap();
+
+        assert!(got.is_empty(), "{got:?}");
+    }
+
+    /// The lookup answers one photo per hash with no tiebreak because the schema
+    /// allows only one. If that index is ever dropped, this fails before the
+    /// lookup silently starts answering an arbitrary photo.
+    #[tokio::test]
+    async fn one_photo_per_user_and_hash_is_a_schema_invariant() {
+        let pool = test_pool().await;
+        insert_hashed(
+            &pool,
+            "orig",
+            "u1",
+            "aaaaaaaaaaaa",
+            Some("b1"),
+            "2026-01-01T00:00:00Z",
+        )
+        .await;
+
+        let second = sqlx::query(
+            "INSERT INTO photos (id, user_id, filename, file_path, mime_type, media_type, \
+             created_at, photo_hash) VALUES ('dup', 'u1', 'x.jpg', '', 'image/jpeg', 'photo', \
+             '2026-01-02T00:00:00Z', 'aaaaaaaaaaaa')",
+        )
+        .execute(&pool)
+        .await;
+
+        assert!(
+            second.is_err(),
+            "a second photo with the same hash was admitted"
+        );
+    }
+
+    #[tokio::test]
+    async fn lookup_of_no_hashes_is_an_empty_answer() {
+        let pool = test_pool().await;
+        assert!(lookup_hashes_for(&pool, "u1", &[])
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(validate_lookup_hashes(&[]).is_ok());
+    }
+
+    #[test]
+    fn lookup_rejects_more_than_the_batch_limit() {
+        let at_limit = vec!["aaaaaaaaaaaa".to_string(); LOOKUP_HASHES_MAX];
+        assert!(validate_lookup_hashes(&at_limit).is_ok());
+
+        let over = vec!["aaaaaaaaaaaa".to_string(); LOOKUP_HASHES_MAX + 1];
+        assert!(matches!(
+            validate_lookup_hashes(&over),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn lookup_rejects_an_empty_or_oversized_hash() {
+        assert!(matches!(
+            validate_lookup_hashes(&hashes(&["aaaaaaaaaaaa", ""])),
+            Err(AppError::BadRequest(_))
+        ));
+        let huge = "a".repeat(LOOKUP_HASH_MAX_LEN + 1);
+        assert!(matches!(
+            validate_lookup_hashes(&[huge]),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    // ── register-encrypted insert race (TODO.md F6) ─────────────────────────
+
+    fn register_req(blob: &str, hash: Option<&str>) -> RegisterEncryptedPhotoRequest {
+        serde_json::from_value(serde_json::json!({
+            "filename": "IMG_0001.jpg",
+            "mime_type": "image/jpeg",
+            "encrypted_blob_id": blob,
+            "encrypted_thumb_blob_id": format!("{blob}-thumb"),
+            "photo_hash": hash,
+        }))
+        .unwrap()
+    }
+
+    async fn insert_reg(
+        pool: &sqlx::SqlitePool,
+        user: &str,
+        photo_id: &str,
+        req: &RegisterEncryptedPhotoRequest,
+    ) -> Result<RegisterInsert, AppError> {
+        insert_registered_photo(pool, user, photo_id, "photo", "2026-11-25T00:00:00Z", req).await
+    }
+
+    async fn photo_ids_with_hash(pool: &sqlx::SqlitePool, hash: &str) -> Vec<String> {
+        sqlx::query_scalar("SELECT id FROM photos WHERE photo_hash = ? ORDER BY id")
+            .bind(hash)
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn register_insert_creates_the_row_for_a_new_hash() {
+        let pool = test_pool().await;
+        let got = insert_reg(&pool, "u1", "p1", &register_req("b1", Some("aaaaaaaaaaaa")))
+            .await
+            .unwrap();
+        assert_eq!(got, RegisterInsert::Created);
+        assert_eq!(photo_ids_with_hash(&pool, "aaaaaaaaaaaa").await, ["p1"]);
+    }
+
+    /// The race itself: the winner commits after the loser's dedup check, so
+    /// the loser reaches the insert. It must be told about the winner, not 500.
+    #[tokio::test]
+    async fn register_insert_that_loses_the_race_answers_the_winner() {
+        let pool = test_pool().await;
+        insert_hashed(
+            &pool,
+            "winner",
+            "u1",
+            "aaaaaaaaaaaa",
+            Some("wb"),
+            "2026-01-01T00:00:00Z",
+        )
+        .await;
+
+        let got = insert_reg(
+            &pool,
+            "u1",
+            "loser",
+            &register_req("lb", Some("aaaaaaaaaaaa")),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            got,
+            RegisterInsert::LostRace(("winner".into(), Some("wb".into()), Some("wb-thumb".into())))
+        );
+        assert_eq!(photo_ids_with_hash(&pool, "aaaaaaaaaaaa").await, ["winner"]);
+    }
+
+    #[tokio::test]
+    async fn register_insert_does_not_treat_another_users_hash_as_a_winner() {
+        let pool = test_pool().await;
+        insert_hashed(
+            &pool,
+            "theirs",
+            "u2",
+            "aaaaaaaaaaaa",
+            Some("tb"),
+            "2026-01-01T00:00:00Z",
+        )
+        .await;
+        let got = insert_reg(
+            &pool,
+            "u1",
+            "mine",
+            &register_req("mb", Some("aaaaaaaaaaaa")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(got, RegisterInsert::Created);
+        assert_eq!(
+            photo_ids_with_hash(&pool, "aaaaaaaaaaaa").await,
+            ["mine", "theirs"]
+        );
+    }
+
+    /// Save Copy rows carry no hash; the partial index exempts them, and so
+    /// must the conflict clause.
+    #[tokio::test]
+    async fn register_insert_admits_any_number_of_hashless_rows() {
+        let pool = test_pool().await;
+        for (id, blob) in [("c1", "b1"), ("c2", "b2")] {
+            let got = insert_reg(&pool, "u1", id, &register_req(blob, None))
+                .await
+                .unwrap();
+            assert_eq!(got, RegisterInsert::Created);
+        }
+    }
+
+    /// The clause names only the hash index: a different violation is a bug
+    /// and must still fail, not be reported as a duplicate.
+    #[tokio::test]
+    async fn register_insert_still_fails_on_a_primary_key_collision() {
+        let pool = test_pool().await;
+        insert_reg(&pool, "u1", "p1", &register_req("b1", Some("aaaaaaaaaaaa")))
+            .await
+            .unwrap();
+        let got = insert_reg(&pool, "u1", "p1", &register_req("b2", Some("bbbbbbbbbbbb"))).await;
+        assert!(matches!(got, Err(AppError::Sqlx(_))), "got {got:?}");
+    }
+
+    /// O9: a Save Copy keeps its original's date, so it ties with it — and a
+    /// third photo taken in the same second used to land between them
+    /// (`Copy of …` sorts under C). The tie-break is the base name, so the pair
+    /// are neighbours on one page AND across page boundaries.
+    #[tokio::test]
+    async fn a_copy_sorts_next_to_its_original_within_a_date_tie() {
+        let pool = test_pool().await;
+        let t = "2019-02-04T23:58:06.000Z";
+        insert(&pool, "orig", "u1", "m_shot.jpg", t).await;
+        insert(&pool, "between", "u1", "f_other.jpg", t).await;
+        insert(&pool, "copy", "u1", "Copy of m_shot.jpg", t).await;
+        insert(&pool, "later", "u1", "a.jpg", "2020-01-01T00:00:00.000Z").await;
+
+        let want = vec!["later", "between", "copy", "orig"];
+        let one_page: Vec<String> = list_photos_page(&pool, "u1", &query(None, 50))
+            .await
+            .unwrap()
+            .photos
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(one_page, want);
+        for limit in [1, 2, 3] {
+            assert_eq!(
+                paginate_all(&pool, "u1", limit).await,
+                want,
+                "limit {limit}"
+            );
+        }
+    }
+
+    #[test]
+    fn copy_base_name_strips_exactly_one_prefix() {
+        use crate::photos::utils::copy_base_name;
+        assert_eq!(copy_base_name("Copy of IMG_1.jpg"), "IMG_1.jpg");
+        assert_eq!(copy_base_name("IMG_1.jpg"), "IMG_1.jpg");
+        assert_eq!(
+            copy_base_name("copy of IMG_1.jpg"),
+            "copy of IMG_1.jpg",
+            "case-sensitive"
+        );
+        assert_eq!(copy_base_name("Copy of Copy of x"), "Copy of x");
+        assert_eq!(copy_base_name(""), "");
+    }
+
+    /// The SQL twin agrees with [`copy_base_name`] — the keyset cursor binds the
+    /// Rust value against the SQL expression, so a disagreement skips rows.
+    #[tokio::test]
+    async fn copy_base_name_sql_matches_the_rust_rule() {
+        use crate::photos::utils::{copy_base_name, copy_base_name_sql};
+        let pool = test_pool().await;
+        for name in [
+            "Copy of IMG_1.jpg",
+            "IMG_1.jpg",
+            "copy of x",
+            "Copy of ",
+            "Copy o",
+            "",
+            "Copy of Ünï.jpg",
+        ] {
+            let got: String = sqlx::query_scalar(&format!("SELECT {}", copy_base_name_sql("?1")))
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(got, copy_base_name(name), "for {name:?}");
+        }
     }
 }

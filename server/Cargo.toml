@@ -1,6 +1,6 @@
 [package]
 name = "simple-photos-server"
-version = "1.7.1"
+version = "1.8.0"
 edition = "2021"
 description = "Self-hosted, end-to-end encrypted photo & video library server"
 license = "MIT"
@@ -11,6 +11,8 @@ readme = "../README.md"
 [dependencies]
 axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
+# Plain (non-`\\?\`) Windows paths for FFmpeg — conversion.rs, session 43.
+dunce = "1.0.5"
 tower-http = { version = "0.6", features = ["cors", "trace", "limit", "fs", "compression-gzip", "compression-br"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "tls-rustls"] }
 # SQLCipher: encrypt the entire database at rest.  sqlx's SQLite driver links
@@ -69,10 +71,11 @@ base64 = "0.22"
 num_cpus = "1"
 async-stream = "0.3"
 arc-swap = "1"
+http-body = "1"
 http-body-util = "0.1"
 byteorder = "1"
 futures-util = "0.3"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 ort = { version = "2.0.0-rc.12", features = ["ndarray"] }
 ndarray = "0.17"
 # Force vendored OpenSSL so ort-sys's ureq build dep doesn't need system headers

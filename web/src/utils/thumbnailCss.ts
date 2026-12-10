@@ -310,54 +310,58 @@ function facePosition(c: number, z: number): number {
 }
 
 /**
- * Map a normalised face box to the image window that frames it — the one piece
- * of arithmetic behind every face tile on both platforms.
+ * Map a normalised face box to the image window that frames it inside a
+ * **square** container — the one piece of arithmetic behind every face tile on
+ * both platforms (Android's `FaceCrop.kt` is its twin).
  *
- * The box is normalised against the **whole photo**, and server thumbnails are
- * aspect-preserving downscales, so the fractions carry over to the thumbnail
- * unchanged. That is what lets this work without knowing the image's aspect
- * ratio: we never ask where the face sits *after* a cover-crop, we place the
- * window ourselves. (Any formula built on `object-fit: cover` does need the
- * aspect ratio — along the uncropped axis the whole image is visible, so
- * `object-position` has no freedom left to centre anything with.)
+ * The box is normalised against the whole photo, and every thumbnail (server,
+ * Android, web) is an aspect-preserving, EXIF-oriented downscale, so the
+ * fractions carry over to the drawn image unchanged.
  *
- * The window is the box scaled about its own centre by a single factor `k`, so
- * a face that is square in *pixels* maps to a square window. Rendering that
- * window into a square container is therefore distortion-free, even though
- * `zx`/`zy` differ — they differ by exactly the photo's aspect ratio, which is
- * what cancels it out.
+ * `imageAspect` is the drawn image's natural width / height. It is required,
+ * not optional: a square container shows a pixel-SQUARE window undistorted and
+ * nothing else, and a normalised box says nothing about pixels. #48's version
+ * scaled the box by one factor per axis and called that square — true only for
+ * a box that is square in pixels. O4 measured live face boxes at 0.77 w/h on
+ * average (85 % narrower than 0.85), so every People tile was drawn stretched
+ * ~1.3× wide. Callers read the aspect off the loaded image (`FaceFramedImg`),
+ * the only source guaranteed to match what is drawn.
  *
- * Returns `null` for a missing or degenerate box so callers fall back to cover.
+ * Window side (in units of the image height) = the face's longer pixel side
+ * divided by `targetFraction`, clamped to [short side × minVisibleFraction,
+ * short side]: never larger than the photo allows, never magnifying a plain
+ * cover crop more than 1 / minVisibleFraction. It is centred on the face and
+ * slid back inside the image where the face sits near an edge.
+ *
+ * Returns `null` for a missing or degenerate box or aspect, so callers fall
+ * back to a plain cover crop.
  */
 export function faceCropRect(
-  box?: FaceBox | null,
+  box: FaceBox | null | undefined,
+  imageAspect: number,
   options: FaceCropOptions = {},
 ): FaceCropRect | null {
   if (!box) return null;
   const { x, y, w, h } = box;
   if (![x, y, w, h].every((n) => Number.isFinite(n)) || w <= 0 || h <= 0) return null;
+  if (!Number.isFinite(imageAspect) || imageAspect <= 0) return null;
 
-  const targetFraction = options.targetFraction ?? FACE_TARGET_FRACTION;
+  const targetFraction = Math.max(options.targetFraction ?? FACE_TARGET_FRACTION, 0.0001);
   const minVisibleFraction = options.minVisibleFraction ?? 1 / FACE_MAX_ZOOM;
 
   // A bbox wider/taller than the photo is server garbage; clamp before it
   // poisons the ratios below.
   const bw = Math.min(1, w);
   const bh = Math.min(1, h);
-  const m = Math.max(bw, bh);
 
-  // `k` expands the box about its centre. The face then occupies 1/k of the
-  // container on both axes, so the target fraction is simply k = 1/f — bounded
-  // by 1/m (any larger and the window runs off the photo) and floored by
-  // minVisible/m (any smaller and we upscale the thumbnail into mush).
-  // k >= 1 always falls out of this: both bounds and the target are >= 1.
-  const k = Math.min(
-    1 / m,
-    Math.max(minVisibleFraction / m, 1 / Math.max(targetFraction, 0.0001)),
-  );
+  // Pixel geometry in units of the image height: the image is A × 1.
+  const A = imageAspect;
+  const shortSide = Math.min(A, 1);
+  const faceSide = Math.max(bw * A, bh);
+  const side = Math.min(shortSide, Math.max(shortSide * minVisibleFraction, faceSide / targetFraction));
 
-  const zx = Math.min(1, bw * k);
-  const zy = Math.min(1, bh * k);
+  const zx = side / A;
+  const zy = side;
   const cx = Math.min(1, Math.max(0, x + bw / 2));
   const cy = Math.min(1, Math.max(0, y + bh / 2));
 
@@ -376,10 +380,11 @@ export function faceCropRect(
  * Returns `{}` for a missing/degenerate box so callers fall back to plain cover.
  */
 export function computeFaceCropStyle(
-  box?: FaceBox | null,
+  box: FaceBox | null | undefined,
+  imageAspect: number,
   options?: FaceCropOptions,
 ): CSSProperties {
-  const rect = faceCropRect(box, options);
+  const rect = faceCropRect(box, imageAspect, options);
   if (!rect) return {};
   const { zx, zy, px, py } = rect;
   const pct = (n: number) => `${(n * 100).toFixed(3)}%`;
@@ -398,6 +403,23 @@ export function computeFaceCropStyle(
   };
 }
 
+/**
+ * Style for a framed <img> in each of its states — `FaceFramedImg`'s one
+ * decision, kept pure so it is testable without a DOM:
+ *  - no box ⇒ `undefined` (a plain `object-cover` image);
+ *  - box, natural size not read yet ⇒ hidden (no cover crop that then jumps);
+ *  - box + aspect ⇒ the framing (`{}` for a degenerate box: plain cover).
+ */
+export function faceFramedImgStyle(
+  box: FaceBox | null,
+  imageAspect: number | null,
+  options?: FaceCropOptions,
+): CSSProperties | undefined {
+  if (!box) return undefined;
+  if (imageAspect == null) return { visibility: "hidden" };
+  return computeFaceCropStyle(box, imageAspect, options);
+}
+
 /** A face/pet cluster as the server sends it: the bbox arrives as four
  *  independently-nullable columns because it comes from a LEFT JOIN on the
  *  representative detection, which legitimately fails to resolve. */
@@ -409,23 +431,24 @@ export interface ClusterFaceBox {
 }
 
 /**
- * Face-framing style for a cluster tile, or `undefined` when the server could
- * not resolve a bbox (caller falls back to a plain cover crop).
+ * A cluster tile's face box, or `null` when the server could not resolve one
+ * (the tile then draws a plain cover crop).
  *
- * Exists so the null-handling lives in one place: every People tile — the
- * People page and the Albums-page row — goes through here. Inlining this guard
- * per call site is how the Albums row ended up with no face framing at all
- * (#48d) while the People page had it.
+ * Exists so the null-handling lives in one place: every People/Pets tile — the
+ * cluster pages and the Albums-page rows — goes through here. Inlining this
+ * guard per call site is how the Albums row ended up with no face framing at
+ * all (#48d) while the People page had it. Width and height are load-bearing; a
+ * missing origin is a legitimate zero.
  */
-export function clusterFaceCropStyle(cluster: ClusterFaceBox): CSSProperties | undefined {
+export function clusterFaceBox(cluster: ClusterFaceBox): FaceBox | null {
   const { rep_bbox_w, rep_bbox_h } = cluster;
-  if (rep_bbox_w == null || rep_bbox_h == null) return undefined;
-  return computeFaceCropStyle({
+  if (rep_bbox_w == null || rep_bbox_h == null) return null;
+  return {
     x: cluster.rep_bbox_x ?? 0,
     y: cluster.rep_bbox_y ?? 0,
     w: rep_bbox_w,
     h: rep_bbox_h,
-  });
+  };
 }
 
 export function getThumbnailStyle(

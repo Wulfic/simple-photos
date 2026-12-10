@@ -186,6 +186,18 @@ interface ApiService {
         @Body request: SoftDeleteBlobRequest
     ): SoftDeleteBlobResponse
 
+    // ── Pre-upload hash lookup ───────────────────────────────────────────
+    @POST("api/photos/lookup-hashes")
+    suspend fun lookupHashes(
+        @Body request: LookupHashesRequest
+    ): LookupHashesResponse
+
+    /** Which of these content hashes the server holds ON DISK (V6 Free up space). */
+    @POST("api/photos/held")
+    suspend fun photosHeld(
+        @Body request: LookupHashesRequest
+    ): PhotosHeldResponse
+
     // ── Register encrypted photo ─────────────────────────────────────────
     @POST("api/photos/register-encrypted")
     suspend fun registerEncryptedPhoto(
@@ -327,8 +339,21 @@ interface ApiService {
     @DELETE("api/galleries/secure/{id}")
     suspend fun deleteSecureGallery(@Path("id") galleryId: String): retrofit2.Response<Unit>
 
+    /** Q4: rename a secure album and/or choose its cover (a membership id of it). */
+    @PATCH("api/galleries/secure/{id}")
+    suspend fun updateSecureGallery(
+        @Path("id") galleryId: String,
+        @Body request: SecureGalleryUpdateRequest,
+    ): retrofit2.Response<Unit>
+
     @POST("api/galleries/secure/unlock")
     suspend fun unlockSecureGalleries(@Body request: SecureGalleryUnlockRequest): SecureGalleryUnlockResponse
+
+    /** O7: trade a still-valid unlock token for a fresh one (no password). */
+    @POST("api/galleries/secure/renew")
+    suspend fun renewSecureGalleryToken(
+        @Header("X-Gallery-Token") galleryToken: String
+    ): SecureGalleryUnlockResponse
 
     @GET("api/galleries/secure/{id}/items")
     suspend fun listSecureGalleryItems(
@@ -391,6 +416,12 @@ interface ApiService {
         @Body request: AddSharedPhotoRequest
     ): AddSharedPhotoResponse
 
+    @POST("api/sharing/albums/{id}/photos/batch")
+    suspend fun addSharedAlbumPhotosBatch(
+        @Path("id") albumId: String,
+        @Body request: AddSharedPhotosBatchRequest
+    ): SharedBatchResult
+
     @DELETE("api/sharing/albums/{albumId}/photos/{photoId}")
     suspend fun removeSharedAlbumPhoto(
         @Path("albumId") albumId: String,
@@ -436,7 +467,22 @@ interface ApiService {
     suspend fun listFaceClusters(): List<FaceCluster>
 
     @POST("api/ai/faces/merge")
-    suspend fun mergeFaceClusters(@Body request: FaceClusterMergeRequest): Response<Unit>
+    suspend fun mergeFaceClusters(@Body request: FaceClusterMergeRequest): Response<ClusterMergeResult>
+
+    @POST("api/ai/faces/merge/undo")
+    suspend fun undoFaceMerge(@Body request: ClusterMergeUndoRequest): Response<ClusterMergeUndoResult>
+
+    @GET("api/ai/faces/suggestions")
+    suspend fun listFaceSuggestions(): Response<List<FaceSuggestion>>
+
+    @POST("api/ai/faces/suggestions/dismiss")
+    suspend fun dismissFaceSuggestion(@Body request: FaceSuggestionDismissRequest): Response<Unit>
+
+    @GET("api/ai/pets/suggestions")
+    suspend fun listPetSuggestions(): Response<List<PetSuggestion>>
+
+    @POST("api/ai/pets/suggestions/dismiss")
+    suspend fun dismissPetSuggestion(@Body request: FaceSuggestionDismissRequest): Response<Unit>
 
     @POST("api/ai/faces/split")
     suspend fun splitFaceCluster(@Body request: FaceClusterSplitRequest): Response<Unit>
@@ -466,7 +512,10 @@ interface ApiService {
     suspend fun listPetClusters(): List<PetCluster>
 
     @POST("api/ai/pets/merge")
-    suspend fun mergePetClusters(@Body request: PetClusterMergeRequest): Response<Unit>
+    suspend fun mergePetClusters(@Body request: PetClusterMergeRequest): Response<ClusterMergeResult>
+
+    @POST("api/ai/pets/merge/undo")
+    suspend fun undoPetMerge(@Body request: ClusterMergeUndoRequest): Response<ClusterMergeUndoResult>
 
     @GET("api/ai/pets/{cluster_id}/photos")
     suspend fun listPetClusterPhotos(@Path("cluster_id") clusterId: String): List<PetClusterPhotoEntry>
@@ -610,6 +659,14 @@ interface ApiService {
     @POST("api/photos/{id}/metadata/write-exif")
     suspend fun writeExif(@Path("id") photoId: String): WriteExifResponse
 
+    // ── Batch date repair (TODO §4b P1c) — server defaults to a dry run ──
+    @POST("api/photos/dates/repair")
+    suspend fun repairDates(@Body request: DateRepairRequest): DateRepairResponse
+
+    /** Client rows stuck at 1970 (secure included) — input to the automatic repair (P2). */
+    @GET("api/photos/dates/needs-repair")
+    suspend fun datesNeedingRepair(): NeedsRepairResponse
+
     // ── Export ───────────────────────────────────────────────────────────
     @POST("api/export")
     suspend fun startExport(@Body request: ExportStartRequest): ExportStartResponse
@@ -738,14 +795,6 @@ interface ApiService {
         @Path("item_id") itemId: String,
     ): Response<Unit>
 
-    // ── Secure gallery item move (cross-secure-album picker, #31) ─────────
-    @POST("api/galleries/secure/{id}/items/{item_id}/move")
-    suspend fun moveSecureGalleryItem(
-        @Path("id") sourceGalleryId: String,
-        @Path("item_id") itemId: String,
-        @Body request: SecureGalleryMoveItemRequest,
-    ): Response<Unit>
-
     // ── Secure gallery item crop/edit persistence (#31) ──────────────────
     @PUT("api/galleries/secure/{id}/items/{item_id}/crop")
     suspend fun setSecureGalleryItemCrop(
@@ -753,6 +802,15 @@ interface ApiService {
         @Path("item_id") itemId: String,
         @Body request: SecureGallerySetCropRequest,
     ): Response<Unit>
+
+    // ── Secure Save Copy (V5) — lands in the Secure Gallery, never the library ──
+    @POST("api/galleries/secure/{id}/items/{item_id}/duplicate")
+    suspend fun duplicateSecureGalleryItem(
+        @Path("id") galleryId: String,
+        @Path("item_id") itemId: String,
+        @Body request: SecureGalleryDuplicateRequest,
+        @Header("X-Gallery-Token") galleryToken: String,
+    ): SecureGalleryDuplicateResponse
 
     // ── External diagnostics (Basic auth) ────────────────────────────────
     // Not declared here; called via separate ApiService instance with Basic

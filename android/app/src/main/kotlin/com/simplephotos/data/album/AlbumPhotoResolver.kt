@@ -218,7 +218,7 @@ class AlbumPhotoResolver @Inject constructor(
         val secureBlobIds = requireSecureBlobIds()
         if (albumId == null) {
             return@withContext resolvePhotos(
-                members = photoRepository.getAllPhotos().first(),
+                members = photoRepository.getLibraryPhotos().first(),
                 secureBlobIds = secureBlobIds,
                 sort = null,
                 collapseBurstStacks = true,

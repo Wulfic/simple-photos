@@ -42,6 +42,7 @@ export function useSecureItemSource(item: GalleryItem): {
     serverPhotoId: cachedPhoto?.serverPhotoId,
     serverSide: cachedPhoto?.serverSide,
     thumbnailMimeType: cachedPhoto?.thumbnailMimeType,
+    secure: true,
   };
 
   const mediaType = (

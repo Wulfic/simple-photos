@@ -25,6 +25,8 @@ import { useSecureBlobFilter } from "../gallery/hooks/useSecureBlobFilter";
 import { SMART_ALBUM_DEFS, type SmartAlbumDef } from "../gallery/smartAlbums";
 import { collapseBursts, type PhotoWithBurstCount } from "../utils/burstCollapse";
 import { sortAlbumPhotos, type AlbumSort } from "../gallery/albumSort";
+import { sortFeedNewestFirst } from "../gallery/feedOrder";
+import { isAlbumMember } from "../gallery/albumMembership";
 
 export type AlbumKind = "smart" | "regular" | "unknown";
 
@@ -104,7 +106,8 @@ export function resolveAlbumPhotos(params: {
     const members = new Set(album.photoBlobIds);
     return withSort(
       allPhotos.filter(
-        (p) => members.has(p.blobId) && !secureBlobIds.has(p.blobId)
+        // Any of the photo's ids — the clients name members differently (O9).
+        (p) => isAlbumMember(members, p) && !secureBlobIds.has(p.blobId)
       )
     );
   }
@@ -134,10 +137,12 @@ export function countRegularAlbum(
   if (!allPhotos || allPhotos.length === 0) {
     return album.cachedCount ?? album.photoBlobIds.length;
   }
-  const mirror = new Set(allPhotos.map((p) => p.blobId));
+  // Count photos, not manifest ids: one photo may be named under both of its
+  // ids (added on web AND on Android), and must still count once (O9).
+  const members = new Set(album.photoBlobIds);
   let n = 0;
-  for (const id of album.photoBlobIds) {
-    if (mirror.has(id) && !secureBlobIds.has(id)) n++;
+  for (const p of allPhotos) {
+    if (isAlbumMember(members, p) && !secureBlobIds.has(p.blobId)) n++;
   }
   return n;
 }
@@ -185,7 +190,9 @@ export function useAlbumPhotos(
   const kind: AlbumKind = smartDef ? "smart" : albumId ? "regular" : "unknown";
 
   const allPhotos = useLiveQuery(
-    () => db.photos.orderBy("takenAt").reverse().toArray(),
+    // Feed order, not Dexie's key order inside a date tie (O9): an album
+    // with no explicit sort keeps this order.
+    () => db.photos.orderBy("takenAt").reverse().toArray().then(sortFeedNewestFirst),
     []
   );
 

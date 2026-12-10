@@ -14,8 +14,8 @@ android {
         applicationId = "com.simplephotos"
         minSdk = 26
         targetSdk = 34
-        versionCode = 137
-        versionName = "1.7.1"
+        versionCode = 138
+        versionName = "1.8.0"
         testInstrumentationRunner = "com.simplephotos.HiltTestRunner"
     }
 
@@ -81,9 +81,36 @@ android {
             // on the log line instead of asserting the recovery — which is the
             // half worth testing. Returning defaults makes Log a no-op there.
             isReturnDefaultValues = true
+            // Robolectric compose tests (N6/N12) host a ComponentActivity, which
+            // needs the merged manifest + resources on the unit-test classpath.
+            isIncludeAndroidResources = true
         }
     }
 }
+
+// kspDebugKotlin is 58s of a ~90s one-line-change rebuild — it dominates every
+// other task combined. Hilt's aggregating processor is the reason: without this
+// flag it re-inspects the whole compile classpath, so editing a comment in one
+// ViewModel invalidates all of it. The aggregating task isolates that step into
+// its own incremental unit. Measure kspDebugKotlin in a --profile report before
+// changing this, not the wall clock — daemon startup swamps the signal.
+hilt {
+    enableAggregatingTask = true
+}
+
+// The androidTest KSP task and the main-variant KSP task mkdir into overlapping
+// generated-source trees. On Windows two workers racing that mkdirs lose to each
+// other and KSP dies with "failed to make parent directories". This used to be
+// papered over with org.gradle.workers.max=1, which serialised the whole build
+// to fix two tasks; ordering just those two costs nothing and leaves the other
+// ~40 tasks free to run in parallel. mustRunAfter (not dependsOn) so building
+// only one of them never drags in the other.
+tasks.matching { it.name.startsWith("ksp") && it.name.contains("AndroidTest") }
+    .configureEach {
+        mustRunAfter(tasks.matching {
+            it.name.startsWith("ksp") && !it.name.contains("AndroidTest")
+        })
+    }
 
 dependencies {
     // Compose
@@ -170,6 +197,13 @@ dependencies {
     // implementation on the test classpath. Test-only: the device uses the
     // platform's.
     testImplementation("org.json:json:20240303")
+    // Compose on the JVM (N12): without these no unit test can compose a
+    // screen, so a call that compiles but throws on first composition
+    // (LifecycleResumeEffect on this Compose UI) shipped to the phone. Robolectric
+    // supplies the Android runtime; ui-test drives the composition.
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
 
     // Testing
     androidTestImplementation(platform(libs.compose.bom))

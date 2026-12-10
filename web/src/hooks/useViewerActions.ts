@@ -13,8 +13,11 @@ import { useAuthStore } from "../store/auth";
 import { useBackupStore } from "../store/backup";
 import { useProcessingStore } from "../store/processing";
 import { applyEditsToImageDownload } from "../utils/media";
-import { supportsInPlaceEditSave } from "../gallery/utils/gifDetection";
+import { editMediaType, supportsInPlaceEditSave } from "../gallery/utils/gifDetection";
 import type { CropMetadata, PreloadEntry } from "./useViewerMedia";
+import { withoutPhotos } from "../gallery/albumMembership";
+import { addCopyToOriginalsAlbums } from "../gallery/copyAlbums";
+import { updateFullPhotoCrop } from "../gallery/cache/fullPhotoStore";
 
 interface ViewerLocationState {
   photoIds?: string[];
@@ -179,11 +182,11 @@ export default function useViewerActions({
     // Keep fullPhotos cache in sync so the Viewer doesn't show stale edits
     // when re-opening the same photo (fullPhotos is the fast-path cache).
     try {
-      const existing = await db.fullPhotos?.get(id);
-      if (existing) {
-        await db.fullPhotos?.update(id, { cropData: metaJson ?? undefined });
-      }
-    } catch { /* non-fatal */ }
+      await updateFullPhotoCrop(id, metaJson ?? undefined);
+    } catch (err: unknown) {
+      // Non-fatal: the next open re-reads the crop from the photo row.
+      console.warn(`[VIEWER] updating the cached crop of ${id} failed`, err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
+    }
     // Update preload cache so swiping back shows the edit immediately
     const cached = preloadCache.current.get(id);
     if (cached) {
@@ -208,7 +211,33 @@ export default function useViewerActions({
       metaJson,
       mediaType,
       mimeType,
+      secure: !!secure,
     });
+    // ── Secure item (V5): the server files the copy in the Secure Gallery +
+    // the original's secure albums. No local fallback on failure — the regular
+    // path's fallback writes a regular IDB row, which for a secure item would
+    // be a copy of hidden content in the main library.
+    if (secure) {
+      setEditMode(false);
+      const { startTask, endTask } = useProcessingStore.getState();
+      startTask("saveCopy");
+      try {
+        const res = await api.secureGalleries.duplicateItem(secure.galleryId, secure.itemId, metaJson);
+        console.log("[EDIT:saveCopy] Secure copy stored:", {
+          photoId: res.photo_id,
+          blobId: res.blob_id,
+          galleries: res.galleries.map((g) => g.gallery_id),
+        });
+        setSaveCopySuccess(true);
+        setTimeout(() => setSaveCopySuccess(false), 2000);
+      } catch (err) {
+        console.error("[EDIT:saveCopy] Secure Save Copy failed:", err);
+        setError(err instanceof Error ? `Save Copy failed — ${err.message}` : "Save Copy failed — please try again.");
+      } finally {
+        endTask("saveCopy");
+      }
+      return;
+    }
     try {
       // Read original data before leaving edit mode
       const original = await db.photos.get(id);
@@ -270,9 +299,12 @@ export default function useViewerActions({
             const copyBlobId = res.encrypted_blob_id ?? undefined;
             const copyThumbBlobId = res.encrypted_thumb_blob_id ?? undefined;
 
+            // Key the row by the server's id for the copy — the key the sync
+            // would give it, and the id the album manifests below carry (O9).
+            const copyKey = serverCopyId ?? copyId;
             await db.photos.put({
               ...original,
-              blobId: copyId,
+              blobId: copyKey,
               serverSide: copyShouldBeServerSide || undefined,
               contentHash: undefined,
               storageBlobId: copyBlobId ?? (original.storageBlobId || original.blobId),
@@ -286,10 +318,19 @@ export default function useViewerActions({
               height: res.height ?? original.height,
             });
             console.log("[Viewer:saveCopy] Copy saved to IDB:", {
-              copyId, serverCopyId, copyShouldBeServerSide, filename: copyFilename,
+              copyKey, serverCopyId, copyShouldBeServerSide, filename: copyFilename,
               originalBlobId: id, originalServerSide: original.serverSide,
               width: res.width, height: res.height,
             });
+
+            // File the copy into every album holding the original (O9).
+            const filed = await addCopyToOriginalsAlbums(original, copyKey);
+            if (filed.failed.length > 0) {
+              setError(
+                `Copy saved, but it could not be added to: ${filed.failed.join(", ")}. ` +
+                  "Add it from the album's menu.",
+              );
+            }
 
             // Trigger backup sync for the new copy
             const servers = useBackupStore.getState().backupServers;
@@ -341,7 +382,7 @@ export default function useViewerActions({
       console.error("[Viewer] Save Copy failed:", err);
       setError("Save Copy failed — please try again.");
     }
-  }, [id, buildEditMetadata, setEditMode, setError]);
+  }, [id, secure, buildEditMetadata, setEditMode, setError]);
 
   const handleClearCrop = useCallback(async () => {
     if (!id) return;
@@ -369,17 +410,17 @@ export default function useViewerActions({
     // re-encodes the GIF via ffmpeg AND regenerates a correctly cropped
     // thumbnail. All-default (a reset) still falls through to the metadata clear.
     //
-    // Secure items are the exception: there is no secure duplicate endpoint, so
-    // even a secure GIF saves as pure crop metadata (the tile applies it via CSS
-    // — animation is preserved), routed through the secure path in handleSaveEdit.
-    if (!secure && !supportsInPlaceEditSave(mediaType) && buildEditMetadata()) {
+    // Secure items are the exception: a secure GIF's in-place save works (the
+    // secure tile applies the crop via CSS — animation is preserved), so
+    // leave-and-save keeps the edit on the item rather than minting a copy.
+    if (!secure && !supportsInPlaceEditSave(editMediaType(mediaType, mimeType)) && buildEditMetadata()) {
       await handleSaveCopy();
     } else {
       await handleSaveEdit();
     }
     setShowLeavePrompt(false);
     navigate(backTo);
-  }, [secure, mediaType, buildEditMetadata, handleSaveCopy, handleSaveEdit, navigate, backTo]);
+  }, [secure, mediaType, mimeType, buildEditMetadata, handleSaveCopy, handleSaveEdit, navigate, backTo]);
 
   const handleLeaveAndDiscard = useCallback(() => {
     setEditMode(false);
@@ -452,7 +493,9 @@ export default function useViewerActions({
     try {
       const album = await db.albums.get(albumId);
       if (!album) return;
-      const updated = album.photoBlobIds.filter((bid: string) => bid !== id);
+      // Drop it under every id it may be listed by (O9).
+      const photo = (await db.photos.get(id)) ?? { blobId: id };
+      const updated = withoutPhotos(album.photoBlobIds, [photo]);
 
       const { saveAlbumManifest } = await import("../utils/albumManifest");
       await saveAlbumManifest({ ...album, photoBlobIds: updated });
@@ -478,9 +521,10 @@ export default function useViewerActions({
     // Static images bake edits client-side via Canvas. GIFs must NOT — canvas
     // would flatten the animation to a single frame — so they route through the
     // server ffmpeg render path alongside video/audio.
-    const isImage = mediaType === "photo";
+    const editType = editMediaType(mediaType, mimeType);
+    const isImage = editType === "photo";
     const isServerRendered =
-      mediaType === "video" || mediaType === "audio" || mediaType === "gif";
+      editType === "video" || editType === "audio" || editType === "gif";
 
     // ── Converted file without edits: ask user which version to download ─
     if (!cropData) {

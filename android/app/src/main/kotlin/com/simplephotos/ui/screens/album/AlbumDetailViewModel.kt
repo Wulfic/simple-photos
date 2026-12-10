@@ -33,7 +33,13 @@ class AlbumDetailViewModel @Inject constructor(
     private val albumRepository: AlbumRepository,
     private val photoRepository: PhotoRepository,
     private val resolver: AlbumPhotoResolver,
+    sharingRepository: com.simplephotos.data.repository.SharingRepository,
 ) : ViewModel() {
+
+    /** "+ Add to album" → a shared album (Q12c). */
+    val sharedAdd = com.simplephotos.ui.components.SharedAddState(
+        sharingRepository, { photoRepository.expandBurstSelection(it) }, viewModelScope,
+    )
 
     /** Blob IDs currently inside a secure gallery — hidden from this album's
      *  grid + count so securing a photo removes it here too (#16). Reported by
@@ -77,9 +83,17 @@ class AlbumDetailViewModel @Inject constructor(
 
     var error by mutableStateOf<String?>(null)
     var showAddPanel by mutableStateOf(false)
+
+    /** Album grid and + picker positions, kept here so they outlive the grids'
+     *  composition: the picker replaces the album grid while open, and the
+     *  picker itself is rebuilt each time it opens (O8). */
+    val gridAnchor = com.simplephotos.ui.components.ScrollAnchor()
+    val pickerAnchor = com.simplephotos.ui.components.ScrollAnchor()
     var selectedToAdd by mutableStateOf<Set<String>>(emptySet())
     var showDeleteConfirm by mutableStateOf(false)
     var showRenameDialog by mutableStateOf(false)
+    /** ⋮ → Set cover (Q4): the next tile tap picks the album's cover. */
+    var pickingCover by mutableStateOf(false)
 
     // ── Selection actions (Z1) ────────────────────────────────────────────
     /** Confirm before un-filing the selection. The action sits behind a trash
@@ -182,7 +196,7 @@ class AlbumDetailViewModel @Inject constructor(
             val existingIds = photos.map { it.localId }.toSet()
             // Don't offer secured photos in the picker — they're hidden from the
             // regular library, so adding them to an album would be surprising (#16).
-            allPhotos = photoRepository.getAllPhotos().first()
+            allPhotos = photoRepository.getLibraryPhotos().first()
                 .excludeSecure(secureBlobIds)
                 .filter { it.localId !in existingIds }
             selectedToAdd = emptySet()
@@ -245,6 +259,21 @@ class AlbumDetailViewModel @Inject constructor(
         }
     }
 
+    /** Make [photo] this album's cover (Q4) and publish the manifest. */
+    fun setCover(photo: PhotoEntity) {
+        pickingCover = false
+        val a = album ?: return
+        viewModelScope.launch {
+            try {
+                album = albumRepository.setCover(a, photo.localId)
+                android.util.Log.i("AlbumDetailViewModel", "album ${a.localId} cover -> ${photo.localId}")
+            } catch (e: Exception) {
+                error = e.message
+                android.util.Log.e("AlbumDetailViewModel", "set cover failed", e)
+            }
+        }
+    }
+
     /** Rename this album (#35). No-op for a blank/unchanged name. Optimistically
      *  updates the title on success; logs + surfaces the error on failure. */
     fun renameAlbum(newName: String) {
@@ -287,8 +316,7 @@ class AlbumDetailViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val expanded = photoRepository.expandBurstSelection(ids)
-                albumRepository.addPhotosToAlbum(expanded.toList(), targetAlbumId)
-                albumRepository.getAlbum(targetAlbumId)?.let { albumRepository.syncAlbum(it) }
+                albumRepository.addPhotosAndPublish(expanded.toList(), targetAlbumId)
                 clearSelection()
                 showAddToAlbum = false
             } catch (e: Exception) {
@@ -308,8 +336,7 @@ class AlbumDetailViewModel @Inject constructor(
             try {
                 val created = albumRepository.createAlbum(name)
                 val expanded = photoRepository.expandBurstSelection(ids)
-                albumRepository.addPhotosToAlbum(expanded.toList(), created.localId)
-                albumRepository.getAlbum(created.localId)?.let { albumRepository.syncAlbum(it) }
+                albumRepository.addPhotosAndPublish(expanded.toList(), created.localId)
                 clearSelection()
                 showAddToAlbum = false
             } catch (e: Exception) {

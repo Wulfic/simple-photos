@@ -11,10 +11,35 @@ import kotlinx.coroutines.flow.Flow
 /** Room DAO for [PhotoEntity] CRUD, reactive queries, and sync-status management. */
 @Dao
 interface PhotoDao {
-    // Secondary sort by filename ensures deterministic order when takenAt ties
-    // (matches server's COALESCE(taken_at, created_at) DESC, filename ASC)
-    @Query("SELECT * FROM photos ORDER BY takenAt DESC, filename ASC")
-    fun getAllPhotos(): Flow<List<PhotoEntity>>
+    /**
+     * Every row a library surface may draw (grid, viewer pager, album grids and
+     * counts, smart albums, the secure-add picker) — NOT the whole table; batch
+     * work uses [getAllPhotosSnapshot].
+     *
+     * A device row (a `localPath`, no server ids) is drawn only once the backup
+     * triage has cleared it: it carries a `photoHash` (written only after the
+     * server said it does NOT hold that content) and no SYNCED row holds the same
+     * hash. Before this, a re-login drew every scanned device file at once — 5,179
+     * were Secure Gallery photos, which `excludeSecure` cannot catch on a row with
+     * no server ids, and thousands more were duplicates of server rows (O10).
+     * Unverified fails closed: the row appears when the triage adopts it (server
+     * ids) or clears it as new (hash). A row with any server id is drawn here and
+     * left to `excludeSecure`.
+     *
+     * A takenAt tie breaks on the base name, then filename, then id — the
+     * server's order (O9: a Save Copy shares its original's date and must sit
+     * beside it). The CASE is [com.simplephotos.data.album.COPY_BASE_NAME_SQL].
+     */
+    @Query(
+        "SELECT * FROM photos WHERE serverPhotoId IS NOT NULL OR serverBlobId IS NOT NULL " +
+            "OR localPath IS NULL " +
+            "OR (photoHash IS NOT NULL AND photoHash NOT IN " +
+            "(SELECT photoHash FROM photos WHERE syncStatus = 'SYNCED' AND photoHash IS NOT NULL)) " +
+            "ORDER BY takenAt DESC, " +
+            "CASE WHEN substr(filename, 1, 8) = 'Copy of ' THEN substr(filename, 9) ELSE filename END ASC, " +
+            "filename ASC, localId ASC"
+    )
+    fun getLibraryPhotos(): Flow<List<PhotoEntity>>
 
     /** Non-reactive snapshot of all photos (for dedup and batch operations). */
     @Query("SELECT * FROM photos")
@@ -32,13 +57,37 @@ interface PhotoDao {
     suspend fun getByStatus(status: SyncStatus): List<PhotoEntity>
 
     /**
-     * Count items still queued for upload/encryption on this device — PENDING or
-     * FAILED rows that were never successfully uploaded (no serverBlobId). Fed to
-     * the server's `/status/encryption/contribute` so the unified banner total
-     * includes local backup work the server can't see yet (TODO #2).
+     * Count what this device will really ENCRYPT and upload — fed to the server's
+     * `/status/encryption/contribute`, so the unified banner's "Encrypting
+     * photos… n/N" includes local backup work (TODO #2).
+     *
+     * Only rows a backup pass has hashed and found genuinely new: PENDING or
+     * FAILED, never uploaded, with a content hash that no SYNCED row holds. A
+     * row not hashed yet is unverified, and a row whose content a synced row
+     * already holds is a registration — neither is encryption (N4: after a
+     * re-login this counted 9,312 rows, of which ONE was uploaded). `NOT IN`
+     * over a subquery is materialized once by SQLite; no index needed (a Room
+     * version bump would wipe the mirror — see gotchas).
      */
-    @Query("SELECT COUNT(*) FROM photos WHERE (syncStatus = 'PENDING' OR syncStatus = 'FAILED') AND serverBlobId IS NULL")
+    @Query(
+        "SELECT COUNT(*) FROM photos WHERE (syncStatus = 'PENDING' OR syncStatus = 'FAILED') " +
+            "AND serverBlobId IS NULL AND photoHash IS NOT NULL " +
+            "AND photoHash NOT IN (SELECT photoHash FROM photos WHERE syncStatus = 'SYNCED' AND photoHash IS NOT NULL)"
+    )
     suspend fun countPendingUploads(): Int
+
+    /** Every content hash a SYNCED row holds — the backup triage's local-twin set, read once per pass. */
+    @Query("SELECT DISTINCT photoHash FROM photos WHERE syncStatus = 'SYNCED' AND photoHash IS NOT NULL")
+    suspend fun getSyncedHashes(): List<String>
+
+    /**
+     * Store a not-yet-uploaded row's FRESH content hash (the backup triage, N4).
+     * Unlike [setPhotoHashIfMissing] it overwrites — a file edited in place keeps
+     * its URI, so last pass's hash may be stale — but it never touches a row that
+     * has been uploaded, whose hash names what the server holds.
+     */
+    @Query("UPDATE photos SET photoHash = :hash WHERE localId = :localId AND serverBlobId IS NULL")
+    suspend fun setPendingPhotoHash(localId: String, hash: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(photo: PhotoEntity)
@@ -51,6 +100,30 @@ interface PhotoDao {
 
     @Query("UPDATE photos SET syncStatus = :status WHERE localId = :id")
     suspend fun updateSyncStatus(id: String, status: SyncStatus)
+
+    /**
+     * Forget a row's device file after Free up space deleted it (V6). Matches the
+     * path too, so a row re-pointed at a new file since the scan keeps it.
+     * Returns rows changed.
+     */
+    @Query("UPDATE photos SET localPath = NULL WHERE localId = :localId AND localPath = :expectedPath")
+    suspend fun clearLocalPath(localId: String, expectedPath: String): Int
+
+    /**
+     * Record a row's content hash WITHOUT touching any other column.
+     *
+     * The backup pass used to write `photo.copy(photoHash = …)` through [update]
+     * — a whole-row replace from the snapshot it took at pass start. Right after
+     * a hash-dedup registration that snapshot still said PENDING with no server
+     * ids, so the write reverted the row it had just synced, and the next pass
+     * registered or fully re-uploaded it again (3,837 rows on 2026-11-17).
+     */
+    @Query("UPDATE photos SET photoHash = :hash WHERE localId = :localId AND photoHash IS NULL")
+    suspend fun setPhotoHashIfMissing(localId: String, hash: String)
+
+    /** Correct a row's display dimensions WITHOUT touching any other column (see [setPhotoHashIfMissing]). */
+    @Query("UPDATE photos SET width = :width, height = :height WHERE localId = :localId")
+    suspend fun updateDimensions(localId: String, width: Int, height: Int)
 
     /**
      * Reset photos stuck at UPLOADING (from a crash) back to PENDING so they get retried.
@@ -118,6 +191,22 @@ interface PhotoDao {
     @Query("UPDATE photos SET cropMetadata = :metadata WHERE localId = :id")
     suspend fun updateCropMetadata(id: String, metadata: String?)
 
+    /** Server-wins classification on sync (O1): an animated image re-tagged `gif`. */
+    @Query("UPDATE photos SET mediaType = :mediaType, mimeType = :mimeType WHERE localId = :id")
+    suspend fun updateMediaType(id: String, mediaType: String, mimeType: String)
+
+    /** Server-wins date adoption on sync (TODO §4b P1c). */
+    @Query("UPDATE photos SET takenAt = :takenAt WHERE localId = :id")
+    suspend fun updateTakenAt(id: String, takenAt: Long)
+
+    /** Date repair: apply a server-confirmed new date to every row of that photo. */
+    @Query("UPDATE photos SET takenAt = :takenAt WHERE serverPhotoId = :serverPhotoId")
+    suspend fun updateTakenAtByServerId(serverPhotoId: String, takenAt: Long)
+
+    /** Rows that link a server photo to a file on this phone — the only rows a date repair may touch. */
+    @Query("SELECT serverPhotoId, localPath FROM photos WHERE serverPhotoId IS NOT NULL AND localPath IS NOT NULL")
+    suspend fun getServerFileLinks(): List<ServerFileLink>
+
     /** Persist a manual photo-subtype correction (Info-panel edit) WITHOUT
      *  clobbering the burst/motion fields that [backfillSubtypeFields] also
      *  writes. Matched by serverPhotoId so it lines up with the edit API. */
@@ -129,6 +218,14 @@ interface PhotoDao {
 
     @Query("SELECT * FROM photos WHERE serverPhotoId = :photoId LIMIT 1")
     suspend fun getByServerPhotoId(photoId: String): PhotoEntity?
+
+    /** EVERY row holding [photoId] — normally one; more is a twin (TODO.md D2). */
+    @Query("SELECT * FROM photos WHERE serverPhotoId = :photoId")
+    suspend fun getAllByServerPhotoId(photoId: String): List<PhotoEntity>
+
+    /** Server photo ids drawn by more than one row — the duplicate tiles. */
+    @Query("SELECT serverPhotoId FROM photos WHERE serverPhotoId IS NOT NULL GROUP BY serverPhotoId HAVING COUNT(*) > 1")
+    suspend fun twinnedServerPhotoIds(): List<String>
 
     /** Batch lookup: get all photos whose serverPhotoId is in the given list.
      *  Callers must chunk — see [com.simplephotos.data.repository.SQLITE_VARIABLE_CHUNK]. */
@@ -168,3 +265,9 @@ interface PhotoDao {
     @Query("DELETE FROM photos")
     suspend fun deleteAll()
 }
+
+/** Projection for [PhotoDao.getServerFileLinks]: server photo id ↔ the phone file's content URI. */
+data class ServerFileLink(
+    val serverPhotoId: String,
+    val localPath: String,
+)

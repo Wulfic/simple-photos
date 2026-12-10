@@ -19,6 +19,18 @@
 interface CacheEntry {
   url: string;
   mimeType: string;
+  /**
+   * Whether the bytes are an animated GIF, when the loader sniffed them (N3).
+   * `undefined` = not known; callers then fall back to the row's own MIME.
+   */
+  animated?: boolean;
+}
+
+/** What a cache lookup hands back. */
+export interface CachedThumb {
+  url: string;
+  mimeType: string;
+  animated?: boolean;
 }
 
 /**
@@ -62,11 +74,11 @@ class ThumbnailCache {
   }
 
   /** Get a cached thumbnail URL. Returns null on miss. */
-  get(blobId: string): { url: string; mimeType: string } | null {
+  get(blobId: string): CachedThumb | null {
     const entry = this.map.get(blobId);
     if (!entry) return null;
     this.touch(blobId, entry);
-    return { url: entry.url, mimeType: entry.mimeType };
+    return { url: entry.url, mimeType: entry.mimeType, animated: entry.animated };
   }
 
   /**
@@ -80,17 +92,19 @@ class ThumbnailCache {
     blobId: string,
     data: ArrayBuffer | Blob,
     mimeType: string,
-  ): { url: string; mimeType: string } {
+    animated?: boolean,
+  ): CachedThumb {
     const existing = this.map.get(blobId);
     if (existing) {
+      if (existing.animated === undefined && animated !== undefined) existing.animated = animated;
       this.touch(blobId, existing);
-      return { url: existing.url, mimeType: existing.mimeType };
+      return { url: existing.url, mimeType: existing.mimeType, animated: existing.animated };
     }
     const blob = data instanceof Blob ? data : new Blob([data], { type: mimeType });
-    const entry: CacheEntry = { url: URL.createObjectURL(blob), mimeType };
+    const entry: CacheEntry = { url: URL.createObjectURL(blob), mimeType, animated };
     this.map.set(blobId, entry);
     this.evict();
-    return { url: entry.url, mimeType: entry.mimeType };
+    return { url: entry.url, mimeType: entry.mimeType, animated: entry.animated };
   }
 
   /**

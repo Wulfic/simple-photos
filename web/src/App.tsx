@@ -23,6 +23,7 @@ const Welcome = lazy(() => import("./pages/Welcome"));
 const Trash = lazy(() => import("./pages/Trash"));
 const SecureGallery = lazy(() => import("./pages/SecureGallery"));
 const SharedAlbumDetail = lazy(() => import("./pages/SharedAlbumDetail"));
+const SharedViewer = lazy(() => import("./pages/SharedViewer"));
 const Search = lazy(() => import("./pages/Search"));
 const Diagnostics = lazy(() => import("./pages/Diagnostics"));
 const ExportDownloads = lazy(() => import("./pages/ExportDownloads"));
@@ -325,6 +326,7 @@ export default function App() {
           <Route path="/settings" element={<Settings />} />
           <Route path="/trash" element={<Trash />} />
           <Route path="/shared/:albumId" element={<SharedAlbumDetail />} />
+          <Route path="/shared/:albumId/photo/:ref" element={<SharedViewer />} />
           <Route path="/search" element={<Search />} />
           <Route path="/secure-gallery" element={<SecureGallery />} />
           <Route path="/diagnostics" element={<Diagnostics />} />

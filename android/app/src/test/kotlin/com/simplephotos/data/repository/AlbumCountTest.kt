@@ -2,6 +2,9 @@ package com.simplephotos.data.repository
 
 import com.simplephotos.data.repository.AlbumRepository.Companion.takeoutSettled
 import com.simplephotos.data.repository.AlbumRepository.Companion.visibleMemberCount
+import com.simplephotos.data.album.AlbumMemberIndex
+import com.simplephotos.data.local.entities.PhotoEntity
+import com.simplephotos.data.local.entities.SyncStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,7 +17,16 @@ import org.junit.Test
  * laptop".
  */
 class VisibleMemberCountTest {
-    private val mirror = setOf("b1", "b2", "b3", "b4")
+    // Synced rows: blob id "bN" (what this app writes), photo id "pN" (what web writes).
+    private val mirror = AlbumMemberIndex(
+        (1..4).map { n ->
+            PhotoEntity(
+                localId = "l$n", filename = "$n.jpg", mimeType = "image/jpeg", width = 1, height = 1,
+                takenAt = 0L, syncStatus = SyncStatus.SYNCED, localPath = null,
+                serverBlobId = "b$n", serverPhotoId = "p$n",
+            )
+        }
+    )
 
     @Test
     fun `counts members present in the mirror`() {
@@ -38,6 +50,14 @@ class VisibleMemberCountTest {
     @Test
     fun `a secure member missing from the mirror is not double-excluded`() {
         assertEquals(1, visibleMemberCount(listOf("b1", "gone"), mirror, setOf("gone")))
+    }
+
+    @Test
+    fun `counts a member web named by photo id, and a photo named twice once (O9)`() {
+        assertEquals(2, visibleMemberCount(listOf("p1", "b2"), mirror, emptySet()))
+        assertEquals(1, visibleMemberCount(listOf("p1", "b1"), mirror, emptySet()))
+        // A secured photo is hidden whichever id the manifest used.
+        assertEquals(0, visibleMemberCount(listOf("p3"), mirror, setOf("b3")))
     }
 
     @Test

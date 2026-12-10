@@ -46,18 +46,74 @@
  */
 package com.simplephotos.data.album
 
+import androidx.lifecycle.SavedStateHandle
 import com.simplephotos.data.local.entities.PhotoEntity
+import java.util.UUID
 
 /**
- * The key the launching grid writes its [GridPhotoIds.viewerIds] under, read back
- * by `PhotoViewerViewModel` from its own `SavedStateHandle`.
- *
- * Defined once, for the same reason [albumSortPrefKey] is: the writer and the
- * reader are in different files, and a second spelling would silently drop the
- * handoff and fall back to the gallery order — i.e. it would look exactly like
- * the bug it fixes, with nothing failing.
+ * The key the viewer's ViewModel keeps the handed-over [GridPhotoIds.viewerIds]
+ * under in its OWN `SavedStateHandle` once [takeViewerHandoff] has taken them,
+ * so a ViewModel recreated after process death still pages the grid's list.
  */
 const val VIEWER_PHOTO_IDS_KEY = "viewerPhotoIds"
+
+/**
+ * The viewer route's optional `handoff` argument: a [ViewerHandoffStore] nonce.
+ *
+ * Q9: the list used to ride `NavBackStackEntry.savedStateHandle`, which is NOT
+ * the handle the viewer's ViewModel gets — Navigation keeps the entry's handle
+ * in a private `SavedStateViewModel`, and Hilt builds each ViewModel its own
+ * with `createSavedStateHandle()`. Only route arguments seed both, so the
+ * handoff never arrived and every non-album grid paged the whole gallery.
+ * A route argument cannot carry thousands of ids, so it carries this nonce.
+ */
+const val VIEWER_HANDOFF_ARG = "handoff"
+
+/**
+ * In-process hand-over of a grid's list from `navigateToViewer` to the viewer's
+ * ViewModel (Q9). Take-once: the ViewModel moves the list into its own
+ * `SavedStateHandle` ([takeViewerHandoff]), which survives config change and
+ * process death; this store only has to bridge the one navigation.
+ *
+ * Bounded: a list that is never taken (navigation cancelled) is evicted once
+ * [MAX_PENDING] newer ones are waiting, so nothing grows without limit.
+ */
+object ViewerHandoffStore {
+    const val MAX_PENDING = 4
+    private val pending = LinkedHashMap<String, ArrayList<String>>()
+
+    /** Park [ids]; returns the nonce to put in the viewer route. */
+    @Synchronized
+    fun put(ids: List<String>): String {
+        val nonce = UUID.randomUUID().toString()
+        pending[nonce] = ArrayList(ids)
+        while (pending.size > MAX_PENDING) pending.remove(pending.keys.first())
+        return nonce
+    }
+
+    /** The list parked under [nonce], removed; null if unknown or evicted. */
+    @Synchronized
+    fun take(nonce: String): ArrayList<String>? = pending.remove(nonce)
+}
+
+/**
+ * The handed-over list for the viewer whose ViewModel owns [handle]; null = none.
+ *
+ * First call: takes the list from [store] by the route's [VIEWER_HANDOFF_ARG]
+ * nonce and writes it into [handle] under [VIEWER_PHOTO_IDS_KEY]. Later calls
+ * (a ViewModel recreated after process death) read it back from [handle] — the
+ * store is empty by then.
+ */
+fun takeViewerHandoff(
+    handle: SavedStateHandle,
+    store: ViewerHandoffStore = ViewerHandoffStore,
+): List<String>? {
+    handle.get<ArrayList<String>>(VIEWER_PHOTO_IDS_KEY)?.let { return it.takeIf { ids -> ids.isNotEmpty() } }
+    val nonce = handle.get<String>(VIEWER_HANDOFF_ARG) ?: return null
+    val ids = store.take(nonce) ?: return null
+    handle[VIEWER_PHOTO_IDS_KEY] = ids
+    return ids.takeIf { it.isNotEmpty() }
+}
 
 /**
  * One non-album grid's photo ids, in the order it renders them, in both id spaces.
@@ -73,7 +129,12 @@ data class GridPhotoIds(
     val serverIds: List<String> = emptyList(),
     val viewerIds: List<String> = emptyList(),
     private val serverToLocal: Map<String, String> = emptyMap(),
+    /** Mirrored GIF rows by server id, so the grid can animate them (G). */
+    private val gifs: Map<String, PhotoEntity> = emptyMap(),
 ) {
+    /** The mirrored row for [serverId] when it is a GIF, else null. */
+    fun gifPhoto(serverId: String): PhotoEntity? = gifs[serverId]
+
     /**
      * The id to navigate with when [serverId]'s tile is tapped.
      *
@@ -96,21 +157,34 @@ data class GridPhotoIds(
  * whole defect, and it is invisible in a debugger because both id spaces are
  * strings that look alike.
  *
+ * De-duplicates [serverIds] (first occurrence wins, order kept). The grids key
+ * their tiles on the server id, and a repeated key crashes `LazyVerticalGrid`
+ * ("Key … was already used"). The server legitimately repeats ids: the People
+ * drill-down returns one row per face DETECTION, so a photo with two faces of
+ * the same person arrives twice (§4i d1 — 365 such pairs on the live box).
+ * The client must survive any list the server sends, so this is not left to
+ * the endpoints.
+ *
  * @param serverIds the grid's order, straight from the server endpoint.
  * @param mirror the rows `PhotoRepository.getPhotosByServerPhotoIds(serverIds)`
  *   returned — a subset, in arbitrary order.
  */
 fun gridPhotoIds(serverIds: List<String>, mirror: List<PhotoEntity>): GridPhotoIds {
+    val unique = serverIds.distinct()
     val serverToLocal = mirror.asSequence()
         .mapNotNull { photo -> photo.serverPhotoId?.let { it to photo.localId } }
         .toMap()
     return GridPhotoIds(
-        serverIds = serverIds,
+        serverIds = unique,
         // mapNotNull, not map: an unmirrored id has nothing for the pager to
         // render, so carrying it would only make the handoff claim a page that
         // cannot exist. The grid still shows the tile.
-        viewerIds = serverIds.mapNotNull { serverToLocal[it] },
+        viewerIds = unique.mapNotNull { serverToLocal[it] },
         serverToLocal = serverToLocal,
+        gifs = mirror.asSequence()
+            .filter { it.mediaType == "gif" }
+            .mapNotNull { photo -> photo.serverPhotoId?.let { it to photo } }
+            .toMap(),
     )
 }
 

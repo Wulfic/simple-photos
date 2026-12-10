@@ -23,6 +23,16 @@ pub enum AppError {
     #[error("Unauthorized: {0}")]
     Unauthorized(String),
 
+    /// The secure-gallery unlock token is missing, expired or invalid (O7).
+    /// A 401 like [`AppError::Unauthorized`], but marked with the
+    /// [`GALLERY_LOCKED_HEADER`] header and `error_code: "gallery_locked"`:
+    /// the client's ACCOUNT session is fine, so it must re-unlock the secure
+    /// gallery instead of refreshing its access token. Without the marker both
+    /// clients read every expired-gallery 401 as an expired access token and
+    /// refreshed once per failing thumbnail.
+    #[error("Secure gallery locked: {0}")]
+    GalleryLocked(String),
+
     #[error("Forbidden: {0}")]
     Forbidden(String),
 
@@ -53,12 +63,26 @@ pub enum AppError {
 /// Internal errors (`Sqlx`, `Anyhow`, `Internal`) are logged with full detail
 /// but return a generic 500 response — never expose internal error messages to
 /// the client.
+/// Response header on every [`AppError::GalleryLocked`] 401.
+pub const GALLERY_LOCKED_HEADER: &str = "x-gallery-locked";
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        if let AppError::GalleryLocked(msg) = &self {
+            let body = axum::Json(json!({ "error": msg, "error_code": "gallery_locked" }));
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(GALLERY_LOCKED_HEADER, "1")],
+                body,
+            )
+                .into_response();
+        }
         let (status, message) = match &self {
             AppError::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
-            AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, msg.clone()),
+            AppError::Unauthorized(msg) | AppError::GalleryLocked(msg) => {
+                (StatusCode::UNAUTHORIZED, msg.clone())
+            }
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg.clone()),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
             AppError::PayloadTooLarge => {
@@ -107,5 +131,29 @@ impl IntoResponse for AppError {
 impl From<Response> for AppError {
     fn from(_response: Response) -> Self {
         AppError::TooManyRequests
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gallery_locked_is_a_marked_401() {
+        let r = AppError::GalleryLocked("expired".into()).into_response();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            r.headers().get(GALLERY_LOCKED_HEADER).map(|v| v.as_bytes()),
+            Some(&b"1"[..])
+        );
+    }
+
+    #[test]
+    fn a_plain_401_carries_no_gallery_marker() {
+        // Clients refresh the access token on an unmarked 401 — the marker must
+        // stay specific to the gallery gate.
+        let r = AppError::Unauthorized("bad session".into()).into_response();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        assert!(r.headers().get(GALLERY_LOCKED_HEADER).is_none());
     }
 }

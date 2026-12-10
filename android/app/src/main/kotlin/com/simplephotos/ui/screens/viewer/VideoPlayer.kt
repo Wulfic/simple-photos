@@ -31,14 +31,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import com.simplephotos.ui.theme.Violet
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -61,6 +58,37 @@ import kotlinx.coroutines.delay
  * which is what opening a new video should do.
  */
 data class VideoResume(val positionMs: Long, val playing: Boolean)
+
+/**
+ * Load [uri] into the viewer's shared player (PhotoViewerScreen owns it; the
+ * caller has already checked the URI actually changed).
+ *
+ * Don't call stop() first — it releases the MediaCodec, then prepare()
+ * allocates a new one. The old native buffers (~128 MB for 4K) may not be
+ * freed yet, causing a transient peak that triggers OOM. setMediaItem +
+ * prepare reuses the codec if the format is compatible (e.g. both H.264 MP4).
+ *
+ * A non-null [resume] means a #49 quality swap rather than a new video, so the
+ * playhead and play/pause state carry across. The start position goes through
+ * setMediaItem rather than a seekTo after prepare(): seeking afterwards makes
+ * the player visibly start at zero and jump, and a rendition has the same
+ * duration as its source so the position transfers directly. Null means a
+ * fresh load, which plays (O5: swiping onto a video starts it).
+ */
+internal fun loadSharedVideo(player: Player, uri: Uri, resume: VideoResume?) {
+    if (resume != null) {
+        player.setMediaItem(MediaItem.fromUri(uri), resume.positionMs)
+        player.prepare()
+        // Restore BOTH directions: the fresh-load path always plays, so without
+        // this a video the user had paused would silently resume on every
+        // quality change.
+        player.playWhenReady = resume.playing
+    } else {
+        player.setMediaItem(MediaItem.fromUri(uri))
+        player.prepare()
+        player.playWhenReady = true
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Video/Audio page — renders the shared ExoPlayer's PlayerView when this
@@ -212,52 +240,22 @@ internal fun VideoPlayerPage(
         }
     }
 
-    // Enforce trim boundaries during playback — seek to trimStart when
-    // playback begins, and at trimEnd either pause (edit mode, so the user can
-    // scrub the boundary) or loop back to trimStart (normal viewing, #22).
-    LaunchedEffect(isActivePage, trimStart, trimEnd, editMode) {
-        if (!isActivePage) return@LaunchedEffect
-        val listener = object : androidx.media3.common.Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) {
-                if (state == androidx.media3.common.Player.STATE_READY) {
-                    // Seek to trimStart if set and we're before it
-                    if (trimStart > 0.01f) {
-                        val currentMs = sharedPlayer.currentPosition
-                        if (currentMs < (trimStart * 1000).toLong() - 500) {
-                            sharedPlayer.seekTo((trimStart * 1000).toLong())
-                        }
-                    }
-                }
-            }
+    // Saved trim: start at trimStart, loop within the range while viewing,
+    // pause on the end handle while editing. Shared with the secure viewer
+    // (VideoTrim.kt); only the active page drives the shared player.
+    if (isActivePage) EnforceVideoTrim(sharedPlayer, trimStart, trimEnd, editMode)
 
-            override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
-                // Check trim end boundary
-                if (trimEnd > 0.01f) {
-                    val currentMs = sharedPlayer.currentPosition
-                    if (currentMs >= (trimEnd * 1000).toLong()) {
-                        if (editMode) {
-                            // Editing the trim: stop at the boundary so it can be scrubbed.
-                            sharedPlayer.playWhenReady = false
-                            sharedPlayer.seekTo((trimEnd * 1000).toLong())
-                        } else {
-                            // Normal viewing: loop within the trimmed range.
-                            sharedPlayer.seekTo((trimStart * 1000).toLong())
-                        }
-                    }
-                }
-            }
-        }
-        sharedPlayer.addListener(listener)
-        kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
-            cont.invokeOnCancellation { sharedPlayer.removeListener(listener) }
-        }
-    }
-
-    // Pause the shared player when swiping away from a video page.
-    // (The next video page will call onVideoUriReady which re-prepares.)
+    // Pause the shared player when swiping away from a video page, so its sound
+    // stops even while the next page is still loading (a spinner, an audio
+    // temp file). Only if the player still holds THIS page's item, read from
+    // the player when the effect runs — never the `activeVideoUri` parameter:
+    // that was captured at composition and still names this page, so when the
+    // incoming page's load effect ran first, this pause stopped the video that
+    // had just started (O5: "videos don't autoplay when swiping").
     LaunchedEffect(isActivePage) {
-        if (!isActivePage && activeVideoUri == uri) {
-            sharedPlayer.playWhenReady = false
+        if (!isActivePage) {
+            val loaded = sharedPlayer.currentMediaItem?.localConfiguration?.uri
+            if (loaded == uri || loaded == effectiveUri) sharedPlayer.playWhenReady = false
         }
     }
 
@@ -287,173 +285,22 @@ internal fun VideoPlayerPage(
         val activeBrightness = if (editMode) editBrightness else savedBrightness
         val activeRotation = if (editMode) editRotation else savedRotation
 
-        // Track the actual video frame dimensions and any container rotation
-        // that the TextureView doesn't auto-apply (unlike PlayerView/SurfaceView).
-        var videoFrameW by remember { mutableIntStateOf(0) }
-        var videoFrameH by remember { mutableIntStateOf(0) }
-        var unappliedRotation by remember { mutableIntStateOf(0) }
-        DisposableEffect(sharedPlayer) {
-            val listener = object : androidx.media3.common.Player.Listener {
-                override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
-                    videoFrameW = videoSize.width
-                    videoFrameH = videoSize.height
-                    @Suppress("DEPRECATION")
-                    unappliedRotation = videoSize.unappliedRotationDegrees
-                }
-            }
-            sharedPlayer.addListener(listener)
-            // Check current state in case already ready
-            val sz = sharedPlayer.videoSize
-            if (sz.width > 0 && sz.height > 0) {
-                videoFrameW = sz.width
-                videoFrameH = sz.height
-                @Suppress("DEPRECATION")
-                unappliedRotation = sz.unappliedRotationDegrees
-            }
-            onDispose { sharedPlayer.removeListener(listener) }
-        }
-
-        // Combine user-requested rotation with any container rotation the
-        // decoder didn't handle (unappliedRotationDegrees from the container).
-        val totalRotation = (activeRotation + unappliedRotation) % 360
-
-        // For 90/270 rotation, scale down so the rotated video fits the container.
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val containerW = constraints.maxWidth.toFloat()
-            val containerH = constraints.maxHeight.toFloat()
-            val rot = totalRotation % 360
-            val isSwapped = rot == 90 || rot == 270 || rot == -90 || rot == -270
-
-            // Use the ORIGINAL (pre-rotation) frame aspect for the TextureView
-            // because ExoPlayer delivers unrotated frames — the graphicsLayer
-            // rotation on the parent Box handles the visual transform.
-            val textureAspect = if (videoFrameW > 0 && videoFrameH > 0) {
-                videoFrameW.toFloat() / videoFrameH.toFloat()
-            } else if (photoWidth > 0 && photoHeight > 0) {
-                photoWidth.toFloat() / photoHeight.toFloat()
-            } else 0f
-
-            val videoRotationModifier = if (totalRotation != 0) {
-                if (isSwapped && videoFrameW > 0 && videoFrameH > 0 && containerW > 0 && containerH > 0) {
-                    // Known media dimensions — precise scaling so the rotated video fits
-                    val origAspect = videoFrameW.toFloat() / videoFrameH.toFloat()
-                    val containerAspect = containerW / containerH
-                    val origRendW: Float
-                    val origRendH: Float
-                    if (origAspect > containerAspect) {
-                        origRendW = containerW; origRendH = containerW / origAspect
-                    } else {
-                        origRendH = containerH; origRendW = containerH * origAspect
-                    }
-                    val rotScale = minOf(containerW / origRendH, containerH / origRendW)
-                    Modifier.graphicsLayer {
-                        scaleX = rotScale; scaleY = rotScale
-                        rotationZ = totalRotation.toFloat()
-                    }
-                } else if (isSwapped && containerW > 0 && containerH > 0) {
-                    // Unknown media dimensions — use container-based scale to prevent overflow
-                    val rotScale = minOf(containerW / containerH, containerH / containerW)
-                    Modifier.graphicsLayer {
-                        scaleX = rotScale; scaleY = rotScale
-                        rotationZ = totalRotation.toFloat()
-                    }
-                } else {
-                    Modifier.graphicsLayer { rotationZ = totalRotation.toFloat() }
-                }
-            } else Modifier
-
-            // Constrain the TextureView to the video's original aspect ratio
-            // so it letterboxes correctly instead of stretching to fill.
-            val textureModifier = if (textureAspect > 0f) {
-                Modifier.aspectRatio(textureAspect, matchHeightConstraintsFirst = textureAspect < 1f)
-            } else {
-                Modifier.fillMaxSize()
-            }
-
-            // ── Crop display (saved metadata crop, non-edit mode) ───────────
-            // Mirror of the photo path's cropFit (PhotoViewerComponents): fit the
-            // crop sub-rect to the viewport, centre it, and CLIP to it. Without
-            // this a cropped video plays back at its full (uncropped) frame.
-            // Edit mode shows the full frame so a new crop can be drawn.
-            val isCropped = savedCropW < 0.999f || savedCropH < 0.999f
-            val density = LocalDensity.current
-            // Contain-fit size of the UN-rotated video in the container — the
-            // element the crop fractions are measured against (cropFit's elW/elH)
-            // and the exact size we give the TextureView so the two agree.
-            val containerAspect = if (containerH > 0f) containerW / containerH else 1f
-            val elW: Float
-            val elH: Float
-            if (textureAspect > 0f && containerW > 0f && containerH > 0f) {
-                if (textureAspect > containerAspect) {
-                    elW = containerW; elH = containerW / textureAspect
-                } else {
-                    elH = containerH; elW = containerH * textureAspect
-                }
-            } else {
-                elW = containerW; elH = containerH
-            }
-            val cropFitData = if (!editMode && isCropped && textureAspect > 0f &&
-                containerW > 0f && containerH > 0f
-            ) {
-                cropFit(
-                    savedCropX, savedCropY, savedCropW, savedCropH, totalRotation,
-                    elW, elH, containerW, containerH
-                )
-            } else null
-
-            // When cropped, cropFit carries rotation + scale + clip; the
-            // TextureView is sized to the exact contain-fit so the crop math
-            // lines up. Otherwise fall back to the plain rotation handling.
-            val containerModifier = if (cropFitData != null) {
-                Modifier.graphicsLayer {
-                    scaleX = cropFitData.scale
-                    scaleY = cropFitData.scale
-                    translationX = cropFitData.tx
-                    translationY = cropFitData.ty
-                    rotationZ = cropFitData.rot
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                    clip = true
-                    shape = CropInsetShape(cropFitData.insL, cropFitData.insT, cropFitData.insR, cropFitData.insB)
-                }
-            } else videoRotationModifier
-            val activeTextureModifier = if (cropFitData != null) {
-                with(density) { Modifier.width(elW.toDp()).height(elH.toDp()) }
-            } else textureModifier
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(containerModifier),
-                contentAlignment = Alignment.Center
-            ) {
-                // Use a raw TextureView instead of PlayerView's default SurfaceView.
-                // SurfaceView creates a separate window surface that doesn't support
-                // Compose graphicsLayer transforms (rotation, scale) — it crashes or
-                // renders incorrectly on many devices. TextureView renders into a
-                // regular texture that participates in normal view compositing.
-                AndroidView(
-                factory = { ctx ->
-                    android.view.TextureView(ctx)
-                },
-                update = { view ->
-                    sharedPlayer.setVideoTextureView(view)
-                },
-                modifier = activeTextureModifier
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Frame geometry, container rotation, saved crop and brightness —
+            // shared with the secure viewer so the two cannot drift (V3).
+            VideoSurface(
+                player = sharedPlayer,
+                rotation = activeRotation,
+                brightness = activeBrightness,
+                crop = CropInfo(
+                    x = savedCropX, y = savedCropY,
+                    width = savedCropW, height = savedCropH,
+                    brightness = savedBrightness, rotate = savedRotation,
+                ),
+                photoWidth = photoWidth,
+                photoHeight = photoHeight,
+                editMode = editMode,
             )
-            // Brightness overlay: positive = brighten (white overlay),
-            // negative = darken (black overlay). Matches CSS brightness() filter.
-            if (activeBrightness != 0f) {
-                val overlayColor = if (activeBrightness > 0f) {
-                    Color.White.copy(alpha = (activeBrightness / 200f).coerceIn(0f, 0.5f))
-                } else {
-                    Color.Black.copy(alpha = (-activeBrightness / 150f).coerceIn(0f, 0.7f))
-                }
-                Box(
-                    modifier = activeTextureModifier
-                        .background(overlayColor)
-                )
-            }
-        }
 
             // Tap catcher — toggles custom controls visibility.
             // Sits between the video and the controls overlay so taps on

@@ -63,7 +63,7 @@ pub struct AiStatusResponse {
 /// 0.0–1.0) within the representative photo, so clients can crop the People-grid
 /// tile to the detected face instead of showing the whole photo. They are
 /// `None` when no matching detection exists (additive — old clients ignore them).
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct FaceClusterSummary {
     pub id: i64,
     pub label: Option<String>,
@@ -115,7 +115,7 @@ pub struct PhotoFaceRecord {
 /// can frame its tile instead of centre-cropping it. `None` until the photo has
 /// been processed by a build that stores the box, or when migration 039 could
 /// not recover one (additive — old clients ignore them).
-#[derive(Debug, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize, FromRow)]
 pub struct PetClusterSummary {
     pub id: i64,
     pub label: Option<String>,
@@ -171,10 +171,28 @@ pub struct RenameFaceRequest {
     pub name: String,
 }
 
-/// Request body for merging face clusters.
+/// Request body for merging face (or pet) clusters: `cluster_ids[0]` is the
+/// cluster that remains; the rest are merged into it (see `ai::merge`).
 #[derive(Debug, Deserialize)]
 pub struct MergeFacesRequest {
     pub cluster_ids: Vec<i64>,
+    /// Name for the merged cluster. Absent = the target's name, else the first
+    /// named source's.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// Request body for "Not the same" on a "Same person?" suggestion.
+#[derive(Debug, Deserialize)]
+pub struct DismissPairRequest {
+    pub a: i64,
+    pub b: i64,
+}
+
+/// Request body for undoing a merge.
+#[derive(Debug, Deserialize)]
+pub struct MergeUndoRequest {
+    pub merge_id: String,
 }
 
 /// Request body for splitting faces out of a cluster.

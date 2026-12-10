@@ -24,6 +24,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.simplephotos.ui.components.rememberBytesRequest
 import com.simplephotos.ui.components.rememberThumbnailRequest
 import com.simplephotos.R
 import com.simplephotos.data.local.entities.PhotoEntity
@@ -49,23 +52,44 @@ internal fun SecureItemTile(
     val crop = rememberSecureTileCrop(item.cropMetadata)
 
     LaunchedEffect(item.blobId) {
-        loading = true
-        try {
-            val data = viewModel.downloadThumb(item.blobId, item.encryptedThumbBlobId)
-            // Detect GIF by magic bytes (GIF87a / GIF89a)
-            val isGif = data.size > 3 &&
-                data[0] == 0x47.toByte() && data[1] == 0x49.toByte() && data[2] == 0x46.toByte()
-            if (isGif) {
-                gifBytes = data
-            } else {
-                bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
+        // Scroll-back to a GIF whose full file is already in the session cache.
+        viewModel.peekFullGif(item.blobId)?.let {
+            gifBytes = it
+            loading = false
+            return@LaunchedEffect
+        }
+        // Already in the session cache (scroll-back): no spinner frame.
+        loading = viewModel.peekThumb(item.blobId) == null
+        val thumb: ByteArray = try {
+            viewModel.downloadThumb(item.blobId, item.encryptedThumbBlobId).also { data ->
+                if (isGifBytes(data)) {
+                    gifBytes = data
+                } else {
+                    // Off the main thread (N3): this ran in the composition's
+                    // coroutine — the UI thread — once per tile while scrolling.
+                    bitmap = decodeThumbBitmap(data)
+                }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e // tile scrolled away — not a failure
         } catch (e: Exception) {
             android.util.Log.e("SecureItemTile", "Failed to load thumb for blobId=${item.blobId}", e)
             bitmap = null
             gifBytes = null
+            return@LaunchedEffect
         } finally {
             loading = false
+        }
+        // A GIF whose thumbnail is a still (phone uploads store the first
+        // frame as JPEG): the still shows now, the full GIF replaces it (N10).
+        if (needsFullGif(item.mediaType, thumb)) {
+            try {
+                gifBytes = viewModel.downloadFullGif(item.blobId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // tile scrolled away before its turn — not a failure
+            } catch (e: Exception) {
+                android.util.Log.w("SecureItemTile", "Full GIF failed for blobId=${item.blobId}; keeping the still", e)
+            }
         }
     }
 
@@ -86,10 +110,7 @@ internal fun SecureItemTile(
                 strokeWidth = 2.dp
             )
             gifBytes != null -> AsyncImage(
-                model = rememberThumbnailRequest(
-                    data = java.nio.ByteBuffer.wrap(gifBytes!!),
-                    crossfade = false,
-                ),
+                model = rememberBytesRequest(gifBytes!!),
                 contentDescription = "Secure photo",
                 modifier = Modifier.fillMaxSize().then(crop.modifier),
                 contentScale = crop.scale,
@@ -129,6 +150,25 @@ internal fun SecureItemTile(
         )
     }
 }
+
+/**
+ * Decode a decrypted secure thumbnail on [Dispatchers.Default], sampled so its
+ * longest edge is at most [THUMB_DECODE_MAX_EDGE] (see [thumbSampleSize]).
+ * Returns null — and logs — when the bytes are not a decodable image.
+ */
+internal suspend fun decodeThumbBitmap(data: ByteArray): android.graphics.Bitmap? =
+    withContext(Dispatchers.Default) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = thumbSampleSize(bounds.outWidth, bounds.outHeight)
+        }
+        BitmapFactory.decodeByteArray(data, 0, data.size, opts).also {
+            if (it == null) {
+                android.util.Log.w("SecureItemTile", "thumbnail of ${data.size} B did not decode")
+            }
+        }
+    }
 
 /**
  * Subtype / media badge overlay shared by the secure grid tiles AND the

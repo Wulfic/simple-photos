@@ -65,7 +65,22 @@ pub fn api_routes(state: AppState) -> Router<AppState> {
             require_wizard_completed,
         ));
 
-    open.merge(gated)
+    // Outside the wizard gate: an unknown path is 404 whatever the wizard state.
+    open.merge(gated).fallback(api_not_found)
+}
+
+/// Fallback for every unknown `/api/*` path: a JSON 404.
+///
+/// Without it the outer SPA `fallback_service` answered `200 text/html` with
+/// `index.html`, so a client that typoed an endpoint parsed HTML (TODO §2).
+/// Axum 0.8 uses a nested router's own fallback before the outer one. INFO,
+/// not WARN: bots probe `/api/*`, and the deploy census counts WARNs.
+pub async fn api_not_found(
+    method: axum::http::Method,
+    uri: axum::extract::OriginalUri,
+) -> crate::error::AppError {
+    tracing::info!(%method, path = %uri.0.path(), "unknown API route -> 404");
+    crate::error::AppError::NotFound
 }
 
 // ── Setup & first-run ────────────────────────────────────────────────
@@ -122,6 +137,11 @@ fn blob_routes() -> Router<AppState> {
         .route("/blobs", post(crate::blobs::handlers::upload))
         .route("/blobs", get(crate::blobs::handlers::list))
         .route("/blobs/{id}", get(crate::blobs::download::download))
+        // Decrypted, Range-capable media for <video>/<audio> (O11)
+        .route(
+            "/blobs/{id}/stream",
+            get(crate::photos::serve::serve_blob_stream),
+        )
         .route("/blobs/{id}", delete(crate::blobs::handlers::delete))
         .route(
             "/blobs/{id}/thumb",
@@ -219,6 +239,54 @@ fn admin_routes() -> Router<AppState> {
             "/admin/import/ingest",
             post(crate::setup::import::import_ingest),
         )
+        // Orphan-thumbnail quarantine (TODO.md F1) — dry run unless apply
+        .route(
+            "/admin/maintenance/orphan-thumbnails",
+            post(crate::maintenance::handlers::sweep_orphan_thumbnails),
+        )
+        .route(
+            "/admin/maintenance/orphan-thumbnails/restore",
+            post(crate::maintenance::handlers::restore_orphan_thumbnails),
+        )
+        .route(
+            "/admin/maintenance/orphan-thumbnails/purge",
+            post(crate::maintenance::handlers::purge_orphan_thumbnails),
+        )
+        // Legacy secure-clone reclaim (TODO.md §4d S5) — dry run unless apply
+        .route(
+            "/admin/maintenance/secure-clones",
+            post(crate::maintenance::handlers::reclaim_secure_clones),
+        )
+        .route(
+            "/admin/maintenance/secure-clones/undo",
+            post(crate::maintenance::handlers::undo_secure_clones),
+        )
+        .route(
+            "/admin/maintenance/secure-clones/purge",
+            post(crate::maintenance::handlers::purge_secure_clones),
+        )
+        // Oversized GIF thumbnail regeneration (TODO.md §4e N3f) — dry run unless apply
+        .route(
+            "/admin/maintenance/gif-thumbnails",
+            post(crate::maintenance::handlers::regenerate_gif_thumbnails),
+        )
+        .route(
+            "/admin/maintenance/gif-thumbnails/undo",
+            post(crate::maintenance::handlers::undo_gif_thumbnails),
+        )
+        .route(
+            "/admin/maintenance/gif-thumbnails/purge",
+            post(crate::maintenance::handlers::purge_gif_thumbnails),
+        )
+        // Re-tag animated images stored as `photo` (TODO.md §1 O1) — dry run unless apply
+        .route(
+            "/admin/maintenance/animated-retag",
+            post(crate::maintenance::handlers::retag_animated),
+        )
+        .route(
+            "/admin/maintenance/animated-retag/undo",
+            post(crate::maintenance::handlers::undo_animated_retag),
+        )
 }
 
 // ── Google Photos / metadata import ──────────────────────────────────
@@ -288,6 +356,11 @@ fn photo_routes() -> Router<AppState> {
             "/photos/register-encrypted",
             post(crate::photos::handlers::register_encrypted_photo),
         )
+        .route(
+            "/photos/lookup-hashes",
+            post(crate::photos::handlers::lookup_hashes),
+        )
+        .route("/photos/held", post(crate::photos::held::held))
         .route("/photos/upload", post(crate::photos::upload::upload_photo))
         .route("/photos/{id}/file", get(crate::photos::serve::serve_photo))
         .route(
@@ -421,6 +494,19 @@ fn photo_routes() -> Router<AppState> {
             "/photos/{id}/metadata/write-exif",
             post(crate::photos::metadata_edit::write_exif_to_file),
         )
+        // Batch date repair — dry run by default, with undo (TODO §4b P1b)
+        .route(
+            "/photos/dates/repair",
+            post(crate::photos::date_repair::repair_dates),
+        )
+        .route(
+            "/photos/dates/repair/undo",
+            post(crate::photos::date_repair::undo_repair),
+        )
+        .route(
+            "/photos/dates/needs-repair",
+            get(crate::photos::date_repair::needs_repair_handler),
+        )
 }
 
 // ── Secure galleries ─────────────────────────────────────────────────
@@ -440,6 +526,10 @@ fn gallery_routes() -> Router<AppState> {
             post(crate::gallery::secure::unlock_secure_galleries),
         )
         .route(
+            "/galleries/secure/renew",
+            post(crate::gallery::secure::renew_secure_token),
+        )
+        .route(
             "/galleries/secure/blob-ids",
             get(crate::gallery::secure::list_secure_blob_ids),
         )
@@ -449,7 +539,8 @@ fn gallery_routes() -> Router<AppState> {
         )
         .route(
             "/galleries/secure/{id}",
-            delete(crate::gallery::secure::delete_secure_gallery),
+            delete(crate::gallery::secure::delete_secure_gallery)
+                .patch(crate::gallery::secure::patch_secure_gallery),
         )
         .route(
             "/galleries/secure/{id}/items",
@@ -470,6 +561,10 @@ fn gallery_routes() -> Router<AppState> {
         .route(
             "/galleries/secure/{id}/items/{item_id}/crop",
             put(crate::gallery::secure::set_gallery_item_crop),
+        )
+        .route(
+            "/galleries/secure/{id}/items/{item_id}/duplicate",
+            post(crate::editing::save_copy::duplicate_secure_item),
         )
 }
 
@@ -594,6 +689,14 @@ fn backup_routes() -> Router<AppState> {
             post(crate::backup::serve_receive::backup_receive),
         )
         .route(
+            "/backup/receive-photo-rows",
+            post(crate::backup::serve::backup_receive_photo_rows),
+        )
+        .route(
+            "/backup/receive-trash-rows",
+            post(crate::backup::serve::backup_receive_trash_rows),
+        )
+        .route(
             "/backup/sync-deletions",
             post(crate::backup::serve::backup_sync_deletions),
         )
@@ -686,6 +789,10 @@ fn sharing_routes() -> Router<AppState> {
         .route(
             "/sharing/albums/{id}/photos",
             post(crate::gallery::shared::add_photo),
+        )
+        .route(
+            "/sharing/albums/{id}/photos/batch",
+            post(crate::gallery::shared::add_photos_batch),
         )
         .route(
             "/sharing/albums/{album_id}/photos/{photo_id}",
@@ -829,6 +936,27 @@ fn ai_routes() -> Router<AppState> {
             post(crate::ai::handlers::merge_face_clusters),
         )
         .route(
+            "/ai/faces/merge/undo",
+            post(crate::ai::handlers::undo_face_merge),
+        )
+        // "Same person?" suggestions (O2).
+        .route(
+            "/ai/faces/suggestions",
+            get(crate::ai::handlers::face_merge_suggestions),
+        )
+        .route(
+            "/ai/faces/suggestions/dismiss",
+            post(crate::ai::handlers::dismiss_face_suggestion),
+        )
+        .route(
+            "/ai/pets/suggestions",
+            get(crate::ai::handlers::pet_merge_suggestions),
+        )
+        .route(
+            "/ai/pets/suggestions/dismiss",
+            post(crate::ai::handlers::dismiss_pet_suggestion),
+        )
+        .route(
             "/ai/faces/split",
             post(crate::ai::handlers::split_face_cluster),
         )
@@ -839,6 +967,17 @@ fn ai_routes() -> Router<AppState> {
             get(crate::ai::handlers::list_photo_faces),
         )
         .route("/ai/faces/assign", post(crate::ai::handlers::assign_face))
+        // People repair (N8c): admin, dry run by default, undoable.
+        .route("/ai/faces/recluster", post(crate::ai::recluster::recluster))
+        .route(
+            "/ai/faces/recluster/undo",
+            post(crate::ai::recluster::recluster_undo),
+        )
+        .route("/ai/pets/rebuild", post(crate::ai::pets_rebuild::rebuild))
+        .route(
+            "/ai/pets/rebuild/undo",
+            post(crate::ai::pets_rebuild::rebuild_undo),
+        )
         .route(
             "/ai/faces/{cluster_id}/photos",
             get(crate::ai::handlers::list_cluster_photos),
@@ -858,6 +997,10 @@ fn ai_routes() -> Router<AppState> {
         .route(
             "/ai/pets/merge",
             post(crate::ai::handlers::merge_pet_clusters),
+        )
+        .route(
+            "/ai/pets/merge/undo",
+            post(crate::ai::handlers::undo_pet_merge),
         )
         .route(
             "/ai/pets/{cluster_id}/photos",

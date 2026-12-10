@@ -13,7 +13,12 @@ import { useLiveQuery } from "dexie-react-hooks";
 import AppHeader from "../components/AppHeader";
 import AppIcon from "../components/AppIcon";
 import { getErrorMessage } from "../utils/formatters";
-import { clusterFaceCropStyle } from "../utils/thumbnailCss";
+import { diagnosticLogger } from "../utils/diagnosticLogger";
+import { loadWithRetry } from "../utils/loadWithRetry";
+import { cachedDiscover, rememberDiscover, type DiscoverSection } from "../gallery/discoverCache";
+import { albumCoverCandidates } from "../gallery/albumCover";
+import { clusterFaceBox } from "../utils/thumbnailCss";
+import { FaceFramedImg } from "../components/FaceFramedImg";
 import { randomUuid } from "../utils/uuid";
 import { toast } from "../store/toast";
 import { useIsBackupServer } from "../hooks/useIsBackupServer";
@@ -27,17 +32,8 @@ import { countRegularAlbum, reconcileAlbumCount } from "../hooks/useAlbumPhotos"
 import { resolveSmartAlbumCounts } from "../gallery/smartAlbumCounts";
 import type { FaceCluster, PetCluster } from "../api/ai";
 
-type SharedAlbumInfo = {
-  id: string;
-  name: string;
-  owner_username: string;
-  is_owner: boolean;
-  photo_count: number;
-  member_count: number;
-  created_at: string;
-};
-
-import type { ShareUser } from "../types/sharing";
+import type { ShareUser, SharedAlbumInfo } from "../types/sharing";
+import { sharedMediaUrl } from "../gallery/sharedViewer";
 import { AlbumGridSkeleton } from "../components/skeletons";
 import SharePickerModal from "../components/SharePickerModal";
 
@@ -74,11 +70,16 @@ export default function Albums() {
   const [confirmDeleteSharedId, setConfirmDeleteSharedId] = useState<string | null>(null);
 
   // People clusters
-  const [peopleClusters, setPeopleClusters] = useState<FaceCluster[]>([]);
+  // D2: start from the lists last shown this session; the load replaces them.
+  const [peopleClusters, setPeopleClusters] = useState<FaceCluster[]>(
+    () => cachedDiscover<FaceCluster[]>("people") ?? [],
+  );
   const [peopleThumbUrls, setPeopleThumbUrls] = useState<Record<number, string>>({});
 
   // Pet clusters
-  const [petClusters, setPetClusters] = useState<PetCluster[]>([]);
+  const [petClusters, setPetClusters] = useState<PetCluster[]>(
+    () => cachedDiscover<PetCluster[]>("pets") ?? [],
+  );
   const [petThumbUrls, setPetThumbUrls] = useState<Record<number, string>>({});
 
   // Memories
@@ -86,7 +87,7 @@ export default function Albums() {
     id: string; name: string; city: string; country: string;
     date_label: string; photo_count: number;
     first_photo_id: string | null; first_thumb_path: string | null;
-  }>>([]);
+  }>>(() => cachedDiscover("memories") ?? []);
   const [memoryThumbUrls, setMemoryThumbUrls] = useState<Record<string, string>>({});
 
   // Trips (multi-day smart location albums)
@@ -95,7 +96,7 @@ export default function Albums() {
     country_code: string; start_date: string; end_date: string;
     date_label: string; photo_count: number; day_count: number;
     first_photo_id: string | null; first_thumb_path: string | null;
-  }>>([]);
+  }>>(() => cachedDiscover("trips") ?? []);
   const [tripThumbUrls, setTripThumbUrls] = useState<Record<string, string>>({});
 
   // Encrypted photos from IndexedDB (for smart album counts)
@@ -121,6 +122,15 @@ export default function Albums() {
   const photoSummary = usePhotoSummary();
 
   const albums = useLiveQuery(() => db.albums.orderBy("name").toArray());
+
+  // Lets a retrying section load stop once the page is gone (N7).
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     loadAlbums();
@@ -184,32 +194,43 @@ export default function Albums() {
     );
   }, [albums, encryptedPhotos, secureBlobIds]);
 
-  async function loadPeopleClusters() {
-    try {
-      const data = await api.ai.listFaceClusters();
-      setPeopleClusters(data);
-    } catch { /* AI may not be enabled */ }
+  // N7: the discover sections used to load once inside an empty catch, so a
+  // server busy processing (these lists 500'd) dropped the section with no
+  // trace. Every failure is now reported, what is shown stays, and the load is
+  // retried. A disabled AI/geo feature answers [] — that is not an error.
+  async function loadDiscoverSection<T>(
+    section: DiscoverSection,
+    load: () => Promise<T>,
+    apply: (data: T) => void,
+  ) {
+    const data = await loadWithRetry(load, {
+      isCancelled: () => !mountedRef.current,
+      onError: (err, attempt, willRetry) => {
+        const error = getErrorMessage(err);
+        console.warn(`[Albums] ${section} list failed (attempt ${attempt})`, err);
+        diagnosticLogger.warn("Albums", `${section} list failed`, { attempt, willRetry, error });
+      },
+    });
+    if (data !== undefined && mountedRef.current) {
+      rememberDiscover(section, data);
+      apply(data);
+    }
   }
 
-  async function loadPetClusters() {
-    try {
-      const data = await api.ai.listPetClusters();
-      setPetClusters(data);
-    } catch { /* AI may not be enabled */ }
+  function loadPeopleClusters() {
+    return loadDiscoverSection("people", () => api.ai.listFaceClusters(), setPeopleClusters);
   }
 
-  async function loadMemories() {
-    try {
-      const data = await api.geo.listMemories();
-      setMemories(data);
-    } catch { /* Geo may not be enabled */ }
+  function loadPetClusters() {
+    return loadDiscoverSection("pets", () => api.ai.listPetClusters(), setPetClusters);
   }
 
-  async function loadTrips() {
-    try {
-      const data = await api.geo.listTrips();
-      setTrips(data);
-    } catch { /* Geo may not be enabled */ }
+  function loadMemories() {
+    return loadDiscoverSection("memories", () => api.geo.listMemories(), setMemories);
+  }
+
+  function loadTrips() {
+    return loadDiscoverSection("trips", () => api.geo.listTrips(), setTrips);
   }
 
   // Load thumbnails for people clusters
@@ -662,16 +683,13 @@ export default function Albums() {
               >
                 <div className="relative aspect-square bg-surface-raised rounded-full mb-2 mx-auto w-20 h-20 flex items-center justify-center overflow-hidden">
                   {peopleThumbUrls[cluster.id] ? (
-                    <img
+                    // Same face framing as the full People page (#48d): this
+                    // row rendered a plain cover-crop, so the same person's
+                    // tile was framed differently in two places.
+                    <FaceFramedImg
                       src={peopleThumbUrls[cluster.id]}
                       alt={cluster.label || "Unknown"}
-                      // Same face framing as the full People page (#48d): this
-                      // row rendered a plain cover-crop, so the same person's
-                      // tile was framed differently in two places.
-                      style={clusterFaceCropStyle(cluster)}
-                      // Parent clips; see SmartClusterList for why the image
-                      // must not round itself.
-                      className="w-full h-full object-cover"
+                      box={clusterFaceBox(cluster)}
                     />
                   ) : (
                     <svg className="w-10 h-10 text-fg-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -721,20 +739,17 @@ export default function Albums() {
                 onClick={() => navigate(`/albums/smart-pets/${cluster.id}`)}
                 className="card card-interactive p-3 cursor-pointer"
               >
-                {/* `relative` is load-bearing, not tidying: clusterFaceCropStyle
+                {/* `relative` is load-bearing, not tidying: FaceFramedImg
                     positions the image absolutely, so without a positioned
                     ancestor here the blown-up thumb escapes the tile entirely. */}
                 <div className="relative aspect-square bg-surface-raised rounded-full mb-2 mx-auto w-20 h-20 flex items-center justify-center overflow-hidden">
                   {petThumbUrls[cluster.id] ? (
-                    <img
+                    // Same pet framing as the full Pets page (#48d) — the
+                    // mistake #48(d) already caught on the People row.
+                    <FaceFramedImg
                       src={petThumbUrls[cluster.id]}
                       alt={cluster.label || cluster.species}
-                      // Same pet framing as the full Pets page (#48d) — the
-                      // mistake #48(d) already caught on the People row.
-                      style={clusterFaceCropStyle(cluster)}
-                      // Parent clips; rounding the image itself would round the
-                      // zoomed window instead of the tile.
-                      className="w-full h-full object-cover"
+                      box={clusterFaceBox(cluster)}
                     />
                   ) : (
                     <svg className="w-10 h-10 text-fg-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -935,10 +950,27 @@ export default function Albums() {
             >
               <div
                 onClick={() => navigate(`/shared/${sa.id}`)}
-                className="aspect-square bg-gradient-to-br from-green-50 to-accent-50 dark:from-green-900/20 dark:to-accent-900/20 rounded mb-1.5 flex flex-col items-center justify-center"
+                className="relative aspect-square overflow-hidden bg-gradient-to-br from-green-50 to-accent-50 dark:from-green-900/20 dark:to-accent-900/20 rounded mb-1.5 flex flex-col items-center justify-center"
               >
-                <span className="text-xl font-semibold text-green-600 dark:text-green-400">{sa.photo_count}</span>
-                <span className="text-xs text-fg-muted mt-0.5">{sa.member_count} member{sa.member_count !== 1 ? "s" : ""}</span>
+                {sa.cover_photo_ref ? (
+                  <>
+                    {/* Cover = the album's first photo in grid order (Q12b). */}
+                    <img
+                      src={sharedMediaUrl(sa.cover_photo_ref, "thumb", accessToken)}
+                      alt=""
+                      loading="lazy"
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                    <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/60 text-white text-[11px] tabular-nums">
+                      {sa.photo_count} · {sa.member_count} member{sa.member_count !== 1 ? "s" : ""}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-xl font-semibold text-green-600 dark:text-green-400">{sa.photo_count}</span>
+                    <span className="text-xs text-fg-muted mt-0.5">{sa.member_count} member{sa.member_count !== 1 ? "s" : ""}</span>
+                  </>
+                )}
               </div>
               <p className="font-medium text-sm truncate">{sa.name}</p>
               <p className="text-xs text-fg-muted">
@@ -989,22 +1021,34 @@ export default function Albums() {
 function AlbumCard({ album, count, onClick }: { album: CachedAlbum; count: number; onClick: () => void }) {
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
 
-  const firstBlobId = album.photoBlobIds[0];
+  // The chosen cover while it is still a member, else the first photo (Q4).
+  const candidates = albumCoverCandidates(album);
+  const candidateKey = candidates.join("|");
   useEffect(() => {
     let cancelled = false;
-    if (!firstBlobId) return;
+    if (candidateKey === "") return;
 
     (async () => {
-      // Use the first photo in the album as the cover.
-      const localPhoto = await db.photos.get(firstBlobId);
-      if (cancelled) return;
-      const thumb = await resolveThumb(localPhoto);
-      if (cancelled || !thumb) return;
-      setThumbUrl(URL.createObjectURL(new Blob([thumb.data], { type: thumb.mime })));
+      // The manifest may name a photo by IDB key, server photo id or (Android)
+      // encrypted blob id — O9. A candidate this browser can't resolve (secured,
+      // not synced yet) falls through to the next.
+      for (const id of candidateKey.split("|")) {
+        const localPhoto =
+          (await db.photos.get(id)) ??
+          (await db.photos.where("serverPhotoId").equals(id).first()) ??
+          (await db.photos.filter((p) => p.storageBlobId === id).first());
+        if (cancelled) return;
+        if (!localPhoto) continue;
+        const thumb = await resolveThumb(localPhoto);
+        if (cancelled) return;
+        if (!thumb) continue;
+        setThumbUrl(URL.createObjectURL(new Blob([thumb.data], { type: thumb.mime })));
+        return;
+      }
     })();
 
     return () => { cancelled = true; };
-  }, [firstBlobId]);
+  }, [candidateKey]);
 
   useEffect(() => {
     return () => {

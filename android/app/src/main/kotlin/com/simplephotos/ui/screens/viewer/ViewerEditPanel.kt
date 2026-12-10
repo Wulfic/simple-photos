@@ -30,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.simplephotos.R
-import com.simplephotos.data.local.entities.PhotoEntity
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -48,7 +47,10 @@ fun ViewerEditPanel(
     trimEnd: Float,
     onTrimEndChange: (Float) -> Unit,
     mediaDuration: Float,
-    currentPhoto: PhotoEntity?,
+    /** The edited item's media type ("photo", "gif", "video", "audio"). */
+    mediaType: String,
+    /** The item already carries a stored edit — offers Reset. */
+    hasSavedEdit: Boolean,
     onSave: () -> Unit,
     onSaveCopy: () -> Unit,
     onReset: () -> Unit,
@@ -61,7 +63,7 @@ fun ViewerEditPanel(
         exit = slideOutVertically { it },
         modifier = modifier
     ) {
-        val currentMediaType = currentPhoto?.mediaType ?: "photo"
+        val currentMediaType = mediaType
         val isPhoto = currentMediaType == "photo"
         val isGif = currentMediaType == "gif"
         val isVideo = currentMediaType == "video"
@@ -399,7 +401,7 @@ fun ViewerEditPanel(
                         variant = if (isGif) SpButtonVariant.Primary else SpButtonVariant.Secondary,
                         fontSize = 14
                     )
-                    if (currentPhoto?.cropMetadata != null) {
+                    if (hasSavedEdit) {
                         SpButton("Reset", onClick = onReset, variant = SpButtonVariant.Secondary, fontSize = 14)
                     }
                     SpButton("Cancel", onClick = onCancel, variant = SpButtonVariant.Secondary, fontSize = 14)

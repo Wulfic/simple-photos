@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { runSecureAddBatch, secureAddResultMessage } from "./secureAdd";
+import { runSecureAddBatch, secureAddResultMessage, secureCacheEntry } from "./secureAdd";
+import type { CachedPhoto } from "../db";
 
 describe("runSecureAddBatch", () => {
   beforeEach(() => {
@@ -95,5 +96,48 @@ describe("secureAddResultMessage", () => {
 
   it("returns an empty object when there is nothing to report", () => {
     expect(secureAddResultMessage({ added: 0, failed: 0 }, "Vault")).toEqual({});
+  });
+});
+
+describe("secureCacheEntry (S2: secure albums move, not copy)", () => {
+  const original: CachedPhoto = {
+    blobId: "P",
+    filename: "a.jpg",
+    takenAt: 1,
+    mimeType: "image/jpeg",
+    mediaType: "photo",
+    width: 1,
+    height: 1,
+    albumIds: [],
+    serverPhotoId: "P",
+    serverSide: true,
+    storageBlobId: "E",
+  };
+
+  it("writes nothing when the published id is the id that was sent", () => {
+    expect(secureCacheEntry(original, "P", { new_blob_id: "P", moved: true })).toBeNull();
+  });
+
+  it("writes nothing when the photo was never cached", () => {
+    expect(secureCacheEntry(undefined, "P", { new_blob_id: "E", moved: true })).toBeNull();
+  });
+
+  it("keeps a moved photo's server photo id (it was not copied)", () => {
+    const e = secureCacheEntry(original, "P", { new_blob_id: "E", moved: true });
+    expect(e?.blobId).toBe("E");
+    expect(e?.serverPhotoId).toBe("P");
+    expect(e?.storageBlobId).toBeUndefined();
+  });
+
+  it("treats an adoption like a move", () => {
+    const e = secureCacheEntry(original, "P", { new_blob_id: "E", adopted: true });
+    expect(e?.serverPhotoId).toBe("P");
+  });
+
+  it("still rewrites for a legacy server's clone", () => {
+    const e = secureCacheEntry(original, "P", { new_blob_id: "C" });
+    expect(e?.blobId).toBe("C");
+    expect(e?.serverPhotoId).toBe("C");
+    expect(e?.storageBlobId).toBeUndefined();
   });
 });

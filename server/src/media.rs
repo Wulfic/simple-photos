@@ -111,7 +111,7 @@ pub fn mime_from_extension(name: &str) -> &'static str {
 /// type. Single source of truth for the derivation that every import path
 /// previously reimplemented inline. Note this is only as reliable as the MIME
 /// itself — extension-derived MIMEs miss content-renamed files, so callers with
-/// the file bytes on hand should follow up with [`gif_override`].
+/// the file bytes on hand should follow up with [`animated_override`].
 pub fn media_type_from_mime(mime: &str) -> &'static str {
     if mime.starts_with("video/") {
         "video"
@@ -130,24 +130,47 @@ pub fn is_gif_header(header: &[u8]) -> bool {
     header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a")
 }
 
-/// Content-based GIF rescue. Extension- and MIME-based classification silently
-/// misses GIFs that were renamed (`funny.jpg`), delivered with a generic MIME
-/// (`application/octet-stream`), or exported oddly by Google Takeout — they get
-/// tagged `photo` and vanish from the GIF smart album (issue #14). When the
-/// leading file bytes are actually a GIF but the current `media_type` says
-/// otherwise, this returns the corrected `(mime, media_type)` to apply; `None`
-/// when no correction is needed. Only ever upgrades an image to `gif` — never
-/// touches `video`/`audio`, which a GIF signature can't legitimately override.
-pub fn gif_override(
+/// True when `header` opens an **animated** WebP: a `RIFF….WEBP` container
+/// whose first chunk is the extended `VP8X` header with the animation flag
+/// (bit 1 of byte 20) set. Needs the first 21 bytes; anything shorter is not
+/// animated. A still WebP (`VP8 `/`VP8L`, or `VP8X` without the flag) is false.
+pub fn is_animated_webp_header(header: &[u8]) -> bool {
+    header.len() > 20
+        && &header[0..4] == b"RIFF"
+        && &header[8..12] == b"WEBP"
+        && &header[12..16] == b"VP8X"
+        && header[20] & 0x02 != 0
+}
+
+/// Bytes of leading content [`animated_override`] needs to see.
+pub const ANIMATION_SNIFF_BYTES: usize = 32;
+
+/// Content-based rescue of **animated images** (#14, O1). `media_type = 'gif'`
+/// means "animated image": the GIF album, the tile badge and grid autoplay key
+/// on it. Extension- and MIME-based classification misses
+/// - GIFs that were renamed (`funny.jpg`), delivered with a generic MIME, or
+///   tagged by an extension-based MediaStore on the phone (#14, O1), and
+/// - animated WebP, which an `image/webp` MIME classifies as a still photo
+///   (O1: ≈807 of them on CT132, 12-03).
+///
+/// When `header` (the leading [`ANIMATION_SNIFF_BYTES`] of the content) is one
+/// of those but `current_media_type` says otherwise, returns the corrected
+/// `(content mime, "gif")`; `None` when no correction is needed. The MIME is
+/// the content's own — `image/gif` or `image/webp` — so everything that needs
+/// GIF *bytes* (ffmpeg render, animated thumbnails) can keep keying on
+/// `mime_type = 'image/gif'`. Only ever upgrades an image; never touches
+/// `video`/`audio`.
+pub fn animated_override(
     current_media_type: &str,
     header: &[u8],
 ) -> Option<(&'static str, &'static str)> {
-    if current_media_type != "gif"
-        && current_media_type != "video"
-        && current_media_type != "audio"
-        && is_gif_header(header)
-    {
+    if matches!(current_media_type, "gif" | "video" | "audio") {
+        return None;
+    }
+    if is_gif_header(header) {
         Some(("image/gif", "gif"))
+    } else if is_animated_webp_header(header) {
+        Some(("image/webp", "gif"))
     } else {
         None
     }
@@ -234,19 +257,54 @@ mod tests {
         assert!(!is_gif_header(b"")); // empty
     }
 
+    /// The first 32 bytes of a WebP whose VP8X flags byte is `flags`.
+    fn webp_vp8x(flags: u8) -> Vec<u8> {
+        let mut h = b"RIFF".to_vec();
+        h.extend_from_slice(&[0, 16, 0, 0]);
+        h.extend_from_slice(b"WEBPVP8X");
+        h.extend_from_slice(&[10, 0, 0, 0]);
+        h.push(flags);
+        h.extend_from_slice(&[0u8; 11]);
+        h
+    }
+
+    #[test]
+    fn animated_webp_header_needs_the_animation_flag() {
+        assert!(is_animated_webp_header(&webp_vp8x(0x02)));
+        assert!(is_animated_webp_header(&webp_vp8x(0x12))); // animation + alpha
+        assert!(!is_animated_webp_header(&webp_vp8x(0x10))); // alpha only: still
+                                                             // A simple (lossy `VP8 `) WebP is never animated, whatever byte 20 holds.
+        let mut lossy = webp_vp8x(0x02);
+        lossy[12..16].copy_from_slice(b"VP8 ");
+        assert!(!is_animated_webp_header(&lossy));
+        assert!(!is_animated_webp_header(&webp_vp8x(0x02)[..20])); // too short to tell
+        assert!(!is_animated_webp_header(b"GIF89a"));
+    }
+
+    #[test]
+    fn animated_override_tags_animated_webp_as_gif_keeping_its_mime() {
+        assert_eq!(
+            animated_override("photo", &webp_vp8x(0x02)),
+            Some(("image/webp", "gif"))
+        );
+        assert_eq!(animated_override("photo", &webp_vp8x(0x10)), None);
+        assert_eq!(animated_override("gif", &webp_vp8x(0x02)), None);
+        assert_eq!(animated_override("video", &webp_vp8x(0x02)), None);
+    }
+
     #[test]
     fn gif_override_rescues_misclassified_gif() {
         // A GIF whose extension/MIME made it look like a plain photo.
         assert_eq!(
-            gif_override("photo", b"GIF89a...."),
+            animated_override("photo", b"GIF89a...."),
             Some(("image/gif", "gif"))
         );
         // Already correctly a gif — no override churn.
-        assert_eq!(gif_override("gif", b"GIF89a...."), None);
+        assert_eq!(animated_override("gif", b"GIF89a...."), None);
         // A real photo stays a photo.
-        assert_eq!(gif_override("photo", b"\xFF\xD8\xFF\xE0"), None);
+        assert_eq!(animated_override("photo", b"\xFF\xD8\xFF\xE0"), None);
         // Never reclassify video/audio off a stray GIF signature.
-        assert_eq!(gif_override("video", b"GIF89a...."), None);
-        assert_eq!(gif_override("audio", b"GIF89a...."), None);
+        assert_eq!(animated_override("video", b"GIF89a...."), None);
+        assert_eq!(animated_override("audio", b"GIF89a...."), None);
     }
 }

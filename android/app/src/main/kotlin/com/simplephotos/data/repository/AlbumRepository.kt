@@ -6,6 +6,13 @@ package com.simplephotos.data.repository
 
 import androidx.room.withTransaction
 import com.simplephotos.crypto.CryptoManager
+import com.simplephotos.data.album.AlbumMemberIndex
+import com.simplephotos.data.album.albumsHolding
+import com.simplephotos.data.album.byManifestIds
+import com.simplephotos.data.album.coverManifestId
+import com.simplephotos.data.album.membershipAfterAdd
+import com.simplephotos.data.album.membershipAfterRemove
+import com.simplephotos.data.excludeSecure
 import com.simplephotos.data.local.AppDatabase
 import com.simplephotos.data.local.entities.AlbumEntity
 import com.simplephotos.data.local.entities.PhotoAlbumXRef
@@ -98,9 +105,24 @@ class AlbumRepository @Inject constructor(
      */
     suspend fun renameAlbum(album: AlbumEntity, newName: String): AlbumEntity {
         val trimmed = newName.trim()
-        db.albumDao().update(album.copy(name = trimmed, syncStatus = SyncStatus.PENDING))
+        // From the stored row, not the caller's copy: an entity captured before
+        // an add/remove would otherwise write the old membership back.
+        val current = db.albumDao().getById(album.localId) ?: album
+        db.albumDao().update(current.copy(name = trimmed, syncStatus = SyncStatus.PENDING))
         syncAlbum(album)
         return db.albumDao().getById(album.localId) ?: album.copy(name = trimmed)
+    }
+
+    /**
+     * Make [photoLocalId] the album's cover (Q4) and re-upload the manifest so
+     * every device shows it. Same shape as [renameAlbum]; returns the refreshed
+     * entity.
+     */
+    suspend fun setCover(album: AlbumEntity, photoLocalId: String): AlbumEntity {
+        val current = db.albumDao().getById(album.localId) ?: album
+        db.albumDao().update(current.copy(coverPhotoLocalId = photoLocalId, syncStatus = SyncStatus.PENDING))
+        syncAlbum(album)
+        return db.albumDao().getById(album.localId) ?: album.copy(coverPhotoLocalId = photoLocalId)
     }
 
     suspend fun deleteAlbum(album: AlbumEntity) {
@@ -143,14 +165,59 @@ class AlbumRepository @Inject constructor(
         // A photo with no serverBlobId hasn't been uploaded yet, so it cannot be
         // named in a manifest. It still gets an xref (it's in the album locally);
         // a later sync, once it has a blob id, puts it in the manifest.
-        val blobIds = photosByLocalIds(photoLocalIds).mapNotNull { it.serverBlobId }
-        val merged = (album.photoBlobIds + blobIds).distinct()
+        // A photo already listed under its other id (web names members by photo
+        // id) is not listed again (O9).
+        val merged = membershipAfterAdd(album.photoBlobIds, photosByLocalIds(photoLocalIds))
         db.withTransaction {
             db.albumDao().insertXRefs(photoLocalIds.map { PhotoAlbumXRef(it, albumLocalId) })
             if (merged.size != album.photoBlobIds.size) {
                 db.albumDao().update(album.copy(photoBlobIds = merged))
             }
         }
+    }
+
+    /**
+     * Add photos to an album **and publish the new manifest** — what every "Add
+     * to album" control means. Without the publish the photos join the album on
+     * this device only: every other device keeps the old manifest, and the
+     * album's own next manifest sync overwrites the local addition away.
+     *
+     * One place for the pair, so the gallery, album detail and viewer (V2) can't
+     * drift apart on the second half.
+     */
+    suspend fun addPhotosAndPublish(photoLocalIds: List<String>, albumLocalId: String) {
+        addPhotosToAlbum(photoLocalIds, albumLocalId)
+        getAlbum(albumLocalId)?.let { syncAlbum(it) }
+    }
+
+    /** Album names a Save Copy was filed into, and those whose upload failed. */
+    data class CopyAlbumsResult(val added: List<String>, val failed: List<String>)
+
+    /**
+     * Save Copy (O9): file [copyLocalId] into every album holding [original]
+     * (owner 12-07; the Secure Gallery already does this server-side). Albums
+     * are E2E manifests, so this runs on the client after the server's
+     * duplicate returns: one [addPhotosAndPublish] per album. A failed album is
+     * logged and reported; the copy itself is never undone.
+     */
+    suspend fun addCopyToOriginalsAlbums(original: PhotoEntity, copyLocalId: String): CopyAlbumsResult {
+        require(copyLocalId.isNotEmpty()) { "addCopyToOriginalsAlbums: empty copy id" }
+        val holding = albumsHolding(db.albumDao().getAllAlbumsSnapshot(), original)
+        val added = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        for (album in holding) {
+            try {
+                addPhotosAndPublish(listOf(copyLocalId), album.localId)
+                added += album.name
+            } catch (e: Exception) {
+                android.util.Log.e("AlbumRepository", "[EDIT:saveCopy] Could not add copy $copyLocalId to album '${album.name}'", e)
+                failed += album.name
+            }
+        }
+        if (holding.isNotEmpty()) {
+            android.util.Log.i("AlbumRepository", "[EDIT:saveCopy] Copy $copyLocalId filed: added=${added.size} failed=${failed.size}")
+        }
+        return CopyAlbumsResult(added, failed)
     }
 
     /** Remove photos from an album — see [addPhotosToAlbum] for why it batches. */
@@ -161,8 +228,8 @@ class AlbumRepository @Inject constructor(
             android.util.Log.w("AlbumRepository", "removePhotosFromAlbum: no album '$albumLocalId'")
             return
         }
-        val dropped = photosByLocalIds(photoLocalIds).mapNotNull { it.serverBlobId }.toSet()
-        val remaining = album.photoBlobIds.filter { it !in dropped }
+        // Drop each photo under every id a manifest may name it by (O9).
+        val remaining = membershipAfterRemove(album.photoBlobIds, photosByLocalIds(photoLocalIds))
         db.withTransaction {
             for (id in photoLocalIds) db.albumDao().deleteXRef(id, albumLocalId)
             if (remaining.size != album.photoBlobIds.size) {
@@ -182,8 +249,9 @@ class AlbumRepository @Inject constructor(
     private suspend fun photosByLocalIds(ids: List<String>): List<PhotoEntity> =
         ids.chunked(SQLITE_VARIABLE_CHUNK).flatMap { db.photoDao().getByIds(it) }
 
-    private suspend fun photosByServerBlobIds(blobIds: List<String>): List<PhotoEntity> =
-        blobIds.chunked(SQLITE_VARIABLE_CHUNK).flatMap { db.photoDao().getByServerBlobIds(it) }
+    /** Local photos a manifest names, by blob id (this app) or photo id (web) — O9. */
+    private suspend fun photosByManifestIds(ids: List<String>): List<PhotoEntity> =
+        db.photoDao().byManifestIds(ids)
 
     /**
      * Project an album's stored membership onto the local photo mirror, so the
@@ -202,7 +270,7 @@ class AlbumRepository @Inject constructor(
      * sync in — not on the manifest.
      */
     private suspend fun reconcileXRefs(album: AlbumEntity) {
-        val desired = photosByServerBlobIds(album.photoBlobIds).map { it.localId }.toSet()
+        val desired = photosByManifestIds(album.photoBlobIds).map { it.localId }.toSet()
         val current = db.albumDao().getPhotoIdsForAlbum(album.localId).toSet()
         if (desired == current) return
         db.withTransaction {
@@ -223,8 +291,10 @@ class AlbumRepository @Inject constructor(
     suspend fun syncAlbum(album: AlbumEntity) {
         val current = db.albumDao().getById(album.localId) ?: album
 
+        // Under the id the manifest already lists the photo by (O9, Q4): web
+        // shows a cover only when it appears in the member list verbatim.
         val coverBlobId = current.coverPhotoLocalId?.let { localId ->
-            db.photoDao().getById(localId)?.serverBlobId
+            db.photoDao().getById(localId)?.let { coverManifestId(it, current.photoBlobIds) }
         }
 
         val payload = AlbumManifest.payloadFor(current, coverBlobId)
@@ -294,7 +364,7 @@ class AlbumRepository @Inject constructor(
                 serverAlbumIds.add(manifest.albumId)
 
                 val coverLocalId = manifest.coverPhotoBlobId?.let { bId ->
-                    db.photoDao().getByServerBlobId(bId)?.localId
+                    (db.photoDao().getByServerBlobId(bId) ?: db.photoDao().getByServerPhotoId(bId))?.localId
                 }
 
                 // Only write when something actually changed: Room's
@@ -583,8 +653,8 @@ class AlbumRepository @Inject constructor(
          */
         fun visibleMemberCount(
             photoBlobIds: List<String>,
-            mirrorBlobIds: Set<String>,
+            mirror: AlbumMemberIndex,
             secureBlobIds: Set<String>,
-        ): Int = photoBlobIds.count { it in mirrorBlobIds && it !in secureBlobIds }
+        ): Int = mirror.members(photoBlobIds).excludeSecure(secureBlobIds).size
     }
 }

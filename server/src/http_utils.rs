@@ -207,6 +207,9 @@ pub fn is_cacheable_media_route(method: &axum::http::Method, path: &str) -> bool
         // `/api/blobs/{id}` and `/api/blobs/{id}/thumb`.
         ["api", "blobs", _id] => true,
         ["api", "blobs", _id, "thumb"] => true,
+        // `/api/blobs/{id}/stream` — decrypted media for <video> (O11). The
+        // handler's own `Cache-Control` still says `no-store` for a secure blob.
+        ["api", "blobs", _id, "stream"] => true,
         _ => false,
     }
 }
@@ -251,6 +254,17 @@ pub fn media_compression_predicate() -> impl tower_http::compression::Predicate 
         .and(NotForContentType::const_new("audio/"))
 }
 
+/// The SPA: files under `static_root`, anything else → `index.html` (client
+/// routing). `main` mounts it as the OUTER fallback, so `/api/*` must carry its
+/// own (`routes::api_not_found`) or unknown API paths come back as HTML.
+pub fn spa_service(
+    static_root: &std::path::Path,
+) -> tower_http::services::ServeDir<tower_http::services::ServeFile> {
+    tower_http::services::ServeDir::new(static_root).fallback(tower_http::services::ServeFile::new(
+        static_root.join("index.html"),
+    ))
+}
+
 #[cfg(test)]
 mod cache_policy_tests {
     use super::*;
@@ -271,6 +285,7 @@ mod cache_policy_tests {
             format!("/api/photos/{id}/motion-video"),
             format!("/api/blobs/{id}"),
             format!("/api/blobs/{id}/thumb"),
+            format!("/api/blobs/{id}/stream"),
         ] {
             assert!(
                 is_cacheable_media_route(&Method::GET, &path),
@@ -460,5 +475,62 @@ mod compression_predicate_tests {
             !p.should_compress(&tiny),
             "SizeAbove(32) must survive — compressing 8 bytes costs more than it saves"
         );
+    }
+}
+
+#[cfg(test)]
+mod spa_fallback_tests {
+    use super::*;
+    use axum::http::Request;
+    use axum::routing::get;
+    use axum::Router;
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+
+    /// `main`'s shape: `/api` nested with its fallback, the SPA as the outer
+    /// fallback_service. The API fallback must win for `/api/*` only.
+    async fn get_path(root: &std::path::Path, path: &str) -> (StatusCode, String, String) {
+        let app: Router = Router::new()
+            .nest(
+                "/api",
+                Router::new()
+                    .route("/known", get(|| async { "known" }))
+                    .fallback(crate::routes::api_not_found),
+            )
+            .fallback_service(spa_service(root));
+        let res = app
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let ctype = res
+            .headers()
+            .get("content-type")
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, ctype, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn unknown_api_path_is_json_404_but_client_routes_still_get_the_spa() {
+        let root = std::env::temp_dir().join(format!("sp-spa-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.html"), "<!doctype html><p>spa</p>").unwrap();
+
+        let (st, ct, body) = get_path(&root, "/api/no-such-endpoint").await;
+        let (st2, _, body2) = get_path(&root, "/api/photos/xyz/nope").await;
+        let (known, _, known_body) = get_path(&root, "/api/known").await;
+        let (spa, spa_ct, spa_body) = get_path(&root, "/albums/smart-pets").await;
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(st, StatusCode::NOT_FOUND, "body: {body}");
+        assert!(ct.starts_with("application/json"), "content-type {ct}");
+        assert_eq!(body, r#"{"error":"Not found"}"#);
+        assert_eq!(st2, StatusCode::NOT_FOUND, "nested unknown path: {body2}");
+        assert_eq!((known, known_body.as_str()), (StatusCode::OK, "known"));
+        assert_eq!(spa, StatusCode::OK);
+        assert!(spa_ct.starts_with("text/html"), "content-type {spa_ct}");
+        assert!(spa_body.contains("spa"));
     }
 }

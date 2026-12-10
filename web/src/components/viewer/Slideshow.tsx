@@ -11,6 +11,7 @@ import { useEffect, useState, useCallback, useRef } from "react";
 import { api } from "../../api/client";
 import { decryptPhotoBlobToBlob } from "../../crypto/blobEnvelope";
 import { db } from "../../db";
+import { persistFullPhoto, readFullPhoto } from "../../gallery/cache/fullPhotoStore";
 import SlideshowTransitions from "./SlideshowTransitions";
 import type { SlideshowTransition } from "../../hooks/useSlideshow";
 import { castMedia, getCastState } from "../../utils/cast";
@@ -33,6 +34,17 @@ interface Props {
   onSetSpeed: (ms: number) => void;
   onSetTransition: (t: SlideshowTransition) => void;
   onExit: () => void;
+  /**
+   * Keep decrypted photos in the IndexedDB `fullPhotos` cache for next time.
+   * `false` for secure items (Q4): their bytes must not outlive the unlock.
+   */
+  persist?: boolean;
+  /**
+   * Slides that aren't the user's own library rows (a shared album's photos,
+   * Q12b): the authenticated URL to fetch for an id. When set, the IDB photo
+   * cache is neither read nor written — those ids have no `db.photos` row.
+   */
+  remoteUrl?: (id: string) => string;
 }
 
 const SPEED_OPTIONS = [
@@ -65,7 +77,13 @@ export default function Slideshow({
   onSetSpeed,
   onSetTransition,
   onExit,
+  persist = true,
+  remoteUrl,
 }: Props) {
+  // A ref, so a caller's inline arrow doesn't reload the slide every render.
+  const remoteUrlRef = useRef(remoteUrl);
+  remoteUrlRef.current = remoteUrl;
+  const isRemote = remoteUrl !== undefined;
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [showControls, setShowControls] = useState(true);
@@ -102,8 +120,23 @@ export default function Slideshow({
     (async () => {
       setLoading(true);
       try {
-        // Check IndexedDB cache first.
-        const cached = await db.fullPhotos.get(currentBlobId);
+        const remote = remoteUrlRef.current;
+        if (remote) {
+          const res = await fetch(remote(currentBlobId));
+          if (cancelled) return;
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const remoteBlob = await res.blob();
+          if (cancelled) return;
+          const url = URL.createObjectURL(remoteBlob);
+          if (prevUrlRef.current) URL.revokeObjectURL(prevUrlRef.current);
+          prevUrlRef.current = url;
+          setMediaUrl(url);
+          return;
+        }
+
+        // Check IndexedDB cache first (never for secure items: nothing of
+        // theirs is written there, and a stale hit would bypass the unlock).
+        const cached = await readFullPhoto(currentBlobId, { secure: !persist });
         if (cached && !cancelled) {
           const blob = new Blob([cached.data], { type: cached.mimeType });
           const url = URL.createObjectURL(blob);
@@ -166,31 +199,29 @@ export default function Slideshow({
         prevUrlRef.current = url;
         setMediaUrl(url);
 
-        // Cache for future.  Skip very large blobs (IndexedDB quota) — and only
-        // then materialize the bytes, so a big video never lands on the JS heap.
-        if (blob.size < 50 * 1024 * 1024) {
-          try {
-            const data = await blob.arrayBuffer();
-            await db.fullPhotos.put({
-              photoId: currentBlobId,
-              filename,
-              mimeType,
-              mediaType,
-              isFavorite: dbCached?.isFavorite ?? false,
-              data,
-              cachedAt: Date.now(),
-            });
-          } catch { /* non-fatal */ }
-        }
-      } catch {
-        // Silently skip on error — slideshow will auto-advance.
+        // Cache for future: a main-library photo under the size cap only (the
+        // store logs a failed write; the slide still shows either way).
+        await persistFullPhoto(
+          {
+            photoId: currentBlobId,
+            filename,
+            mimeType,
+            mediaType,
+            isFavorite: dbCached?.isFavorite ?? false,
+            data: blob,
+          },
+          { secure: !persist, libraryRow: dbCached !== undefined },
+        );
+      } catch (err: unknown) {
+        // Skip this slide — the timer auto-advances past it.
+        console.warn(`[Slideshow] loading ${currentBlobId} failed`, err);
       } finally {
         if (!cancelled) setLoading(false);
       }
     })();
 
     return () => { cancelled = true; };
-  }, [currentBlobId]);
+  }, [currentBlobId, persist, isRemote]);
 
   // Preload next photo.
   useEffect(() => {
@@ -224,6 +255,11 @@ export default function Slideshow({
     if (state !== "connected") return;
     let cancelled = false;
     (async () => {
+      const remote = remoteUrlRef.current;
+      if (remote) {
+        castMedia(`${window.location.origin}${remote(currentBlobId)}`, "image/jpeg", "photo", transition);
+        return;
+      }
       const cached = await db.photos.get(currentBlobId).catch(() => undefined);
       if (cancelled) return;
       const serverId = cached?.serverPhotoId ?? cached?.storageBlobId ?? currentBlobId;

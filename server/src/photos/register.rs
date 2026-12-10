@@ -36,7 +36,7 @@ use crate::photos::utils::{compute_photo_hash_streaming, resolve_taken_at, utc_n
 pub(crate) async fn read_header_bytes(path: &Path) -> Option<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     let mut file = tokio::fs::File::open(path).await.ok()?;
-    let mut buf = [0u8; 16];
+    let mut buf = [0u8; crate::media::ANIMATION_SNIFF_BYTES];
     let n = file.read(&mut buf).await.ok()?;
     Some(buf[..n].to_vec())
 }
@@ -287,7 +287,7 @@ pub(crate) async fn register_native_file(
     // they never reach the GIF smart album. Sniff the first bytes and correct the
     // classification before it's persisted.
     let (mime, media_type): (&str, &str) = match read_header_bytes(&cand.abs_path).await {
-        Some(header) => match crate::media::gif_override(cand.media_type, &header) {
+        Some(header) => match crate::media::animated_override(cand.media_type, &header) {
             Some((m, t)) => {
                 tracing::info!(
                     file = %cand.rel_path,

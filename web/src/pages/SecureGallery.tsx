@@ -1,14 +1,16 @@
 /**
  * Password-protected secure gallery page.
  *
- * Users can create PIN/password-gated galleries, add photos from the main
- * library, and unlock them with a password. Photos inside secure galleries
- * are hidden from the main gallery view.
+ * Unlocked with the account password. Every secured photo lives in the
+ * Secure Gallery (L1, TODO §4f): photos are IMPORTED there from the regular
+ * gallery, and custom secure albums are subsets of it. Removing from an album
+ * or deleting an album keeps photos secure; only "Move out of Secure" from the
+ * Secure Gallery (or a smart view of it) returns them to the main gallery.
  */
-import { useState, useCallback, useEffect, useRef } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useAppNavigate } from "../hooks/useAppNavigate";
-import { useScrollMemory } from "../hooks/useScrollMemory";
+import { useElementScrollMemory, useScrollMemory } from "../hooks/useScrollMemory";
 import { usePhotoSelection } from "../hooks/usePhotoSelection";
 import { api } from "../api/client";
 import { db } from "../db";
@@ -18,13 +20,13 @@ import JustifiedGrid from "../components/gallery/JustifiedGrid";
 import { getErrorMessage } from "../utils/formatters";
 import { getEffectiveAspectRatio } from "../utils/thumbnailCss";
 import {
-  otherSecureAlbumItems,
-  resolveSecureMoves,
-  expandSecureSelection,
-  planSecureAddsToTarget,
+  collapseBurstStacks,
   secureMoveTargets,
 } from "../gallery/secureMovePicker";
-import { isConflict } from "../api/core";
+import { addableToAlbum, secureViewKind, splitSecureGalleries } from "../gallery/secureLibrary";
+import { addSecureItemsTo, secureAddSummary } from "../gallery/secureAddToAlbum";
+import SecureAddToAlbumDialog from "../components/SecureAddToAlbumDialog";
+import { secureOpenIndex } from "../gallery/secureDeepLink";
 import { useIsBackupServer } from "../hooks/useIsBackupServer";
 import { useAuthStore } from "../store/auth";
 import {
@@ -33,7 +35,9 @@ import {
   clearGalleryToken,
   hasFreshGalleryToken,
   isGalleryTokenRejection,
+  onGalleryTokenCleared,
 } from "../utils/galleryToken";
+import { useGalleryTokenRenewal } from "../hooks/useGalleryTokenRenewal";
 import { useSecureAdd } from "../store/secureAdd";
 import {
   SecureGalleryItem,
@@ -47,19 +51,34 @@ import {
   type SecureSmartAlbum,
 } from "../gallery/secureSmartAlbums";
 import type { SecureGalleryItem as SecureItem } from "../api/galleries";
+import { useAlbumSort } from "../hooks/useAlbumSort";
+import AlbumSortControl from "../components/AlbumSortControl";
+import { sortSecureItems } from "../gallery/secureSort";
 import { GallerySkeleton, AlbumGridSkeleton } from "../components/skeletons";
-import { ConfirmDialog } from "../components/ui";
+import { ConfirmDialog, Modal } from "../components/ui";
+import AlbumMenu from "../components/AlbumMenu";
+import { albumMenuItems, type AlbumMenuKind } from "../gallery/albumMenu";
+import { usePhotoSlideshow } from "../hooks/useSlideshow";
+import SlideshowHost from "../components/viewer/SlideshowHost";
+import { secureAlbumDeletePrompt } from "../gallery/albumRemoval";
 import {
-  otherSecureAlbumCount,
-  secureRemovalPrompt,
-  type SecureRemovalVerdict,
-} from "../gallery/albumRemoval";
+  planSecureRemoval,
+  executeSecureRemoval,
+  secureRemovalOutcome,
+  readSecureFlash,
+  type SecureRemovalPlan,
+} from "../gallery/secureRemoval";
 
 interface Gallery {
   id: string;
   name: string;
   created_at: string;
   item_count: number;
+  /** `library` = the Secure Gallery (L1); `album` (or absent, older server) = a custom album. */
+  kind?: string | null;
+  /** The album's first feed item (N3a); null for an empty album. */
+  cover_blob_id?: string | null;
+  cover_thumb_blob_id?: string | null;
 }
 
 // Item shape from the secure-gallery API (per-album and aggregate). `gallery_id`
@@ -69,6 +88,17 @@ type GalleryItem = SecureItem;
 /** Synthesize a Gallery card from a computed secure smart album. */
 function smartToGallery(sa: SecureSmartAlbum): Gallery {
   return { id: sa.id, name: sa.label, created_at: "", item_count: sa.count };
+}
+
+const SESSION_EXPIRED = "Your secure session expired. Enter your password to continue.";
+
+/**
+ * The unlock token to send now. Renewal (O7) replaces the stored token without
+ * re-rendering this page, so the page's state copy can be one renewal behind;
+ * the stored one is current. The state copy covers a store that can't be read.
+ */
+function currentToken(fallback: string): string {
+  return getGalleryToken() ?? fallback;
 }
 
 /**
@@ -105,22 +135,32 @@ export default function SecureGallery() {
   // Gallery list state
   const [galleries, setGalleries] = useState<Gallery[]>([]);
   const [galleriesLoading, setGalleriesLoading] = useState(false);
+  // The item feed waits for the first list: it reads the Secure Gallery's id.
+  const [galleriesLoaded, setGalleriesLoaded] = useState(false);
+  const { library, albums } = splitSecureGalleries(galleries);
+  const libraryId = library?.id;
   const [selectedGallery, setSelectedGallery] = useState<Gallery | null>(null);
+  // Date / Name sort (N9) — the regular albums' control, remembered per secure album.
+  const { sort, displaySort, selectField } = useAlbumSort(
+    selectedGallery ? `secure:${selectedGallery.id}` : undefined,
+  );
 
   // Gallery items state
   const [items, setItems] = useState<GalleryItem[]>([]);
   const [itemsLoading, setItemsLoading] = useState(false);
 
-  // Aggregate feed across ALL secure galleries — drives the built-in secure
-  // smart albums (Secure Gallery / Photos / GIFs / Videos / Audio). Fetched
-  // once after unlock and refreshed on every mutation (create/delete/remove).
+  // Every secured photo, once: the Secure Gallery's own feed (L1), or the
+  // aggregate feed on an older server. Drives the smart albums (Photos / GIFs /
+  // Videos / Audio) and the albums' "Add from Secure Gallery" picker. Refreshed
+  // on every mutation.
   const [allItems, setAllItems] = useState<GalleryItem[]>([]);
   const [allItemsLoading, setAllItemsLoading] = useState(false);
 
   // Visible secure smart albums (non-empty types only), recomputed as the feed
-  // changes. Cheap pure derivation — no memo needed. Declared here so the
-  // ?album restore effect (below) can reference it.
-  const smartAlbums = computeSecureSmartAlbums(allItems);
+  // changes. Memoised on the feed: Recently Added (Q8) sorts the whole Secure
+  // Gallery (11k+ items), which must not rerun on every selection tap. Declared
+  // here so the ?album restore effect (below) can reference it.
+  const smartAlbums = useMemo(() => computeSecureSmartAlbums(allItems), [allItems]);
 
   // Preserve scroll position per secure album when opening a photo and
   // returning. Keyed by the selected gallery so each album restores its own.
@@ -131,10 +171,8 @@ export default function SecureGallery() {
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
 
-  // Cross-secure-album picker (#31): MOVE items INTO the open album from the
-  // user's OTHER secure albums. Deliberately still a move: "bring these here"
-  // is what this picker means, and Z1 only removed the constraint that forced
-  // it to be one — it did not make every transfer a copy.
+  // An album's picker (L1): ADD photos to the open album FROM the Secure
+  // Gallery. (Before L1 this moved items in from the other albums.)
   const [showMovePicker, setShowMovePicker] = useState(false);
   const [moveSelected, setMoveSelected] = useState<Set<string>>(new Set());
   const [moving, setMoving] = useState(false);
@@ -152,23 +190,35 @@ export default function SecureGallery() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  // Pending single-item removal (Z1d). Held as state rather than run inline
-  // behind `confirm()`, because the question is now conditional: what removal
-  // does depends on how many OTHER secure albums hold the photo, and one of the
-  // three answers is "we don't know, so don't ask".
-  const [pendingRemoval, setPendingRemoval] = useState<{
-    item: GalleryItem;
-    owningGalleryId: string;
-    /** How many other secure albums hold it; `undefined` = unknown. */
-    otherAlbums: number | undefined;
-    verdict: SecureRemovalVerdict;
-  } | null>(null);
+  // Pending removal — one tile or a whole selection (Z1d, S2/S3). Held as state
+  // rather than run inline behind `confirm()`, because the question is
+  // conditional: what removal does depends on how many OTHER secure albums hold
+  // each photo, and one of the three answers is "we don't know, so don't ask".
+  // The plan comes from `gallery/secureRemoval`, shared with the viewer (F4).
+  const [pendingRemoval, setPendingRemoval] = useState<SecureRemovalPlan<GalleryItem> | null>(null);
   const [removing, setRemoving] = useState(false);
 
   // Pending album deletion — the other prompt on this page that used to be a
   // `window.confirm`.
   const [pendingDelete, setPendingDelete] = useState<Gallery | null>(null);
   const [deletingAlbum, setDeletingAlbum] = useState(false);
+  // Album ⋮ menu (Q4): Rename + Set cover on a custom secure album.
+  const [showRename, setShowRename] = useState(false);
+  const [renameInput, setRenameInput] = useState("");
+  const [pickingCover, setPickingCover] = useState(false);
+
+  // A removal confirmed in the secure viewer closes it and lands here (F4,
+  // Android parity); its toast arrives as route state. Consume it with a
+  // `replace` so a reload or Back/Forward does not replay a stale toast — the
+  // second run sees `state: null` and returns, so this cannot loop.
+  const location = useLocation();
+  useEffect(() => {
+    const flash = readSecureFlash(location.state);
+    if (!flash) return;
+    setSuccess(flash.success);
+    setError(flash.error);
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  }, [location.state, location.pathname, location.search, navigate]);
 
   // A ref so the URL-sync effect can read the current gallery without being
   // in its dependency array (avoids infinite-loop risk).
@@ -195,6 +245,26 @@ export default function SecureGallery() {
     setItems([]);
     setAuthError(message ?? "");
   }, []);
+
+  // O7: stay unlocked while the page is in use — renew the token while it is
+  // open and the tab visible; ~1 h unused still locks.
+  useGalleryTokenRenewal(authenticated);
+
+  // O7: the token can be dropped from outside this page — any request (a
+  // thumbnail, the viewer) that gets the server's gallery-locked 401 clears it.
+  // Follow it to the gate. `lock()` itself also lands here; its own
+  // `setAuthError` runs after and wins.
+  useEffect(
+    () =>
+      onGalleryTokenCleared(() => {
+        setGalleryToken("");
+        setAuthenticated(false);
+        setSelectedGallery(null);
+        setItems([]);
+        setAuthError(SESSION_EXPIRED);
+      }),
+    [],
+  );
 
   // When the browser Back button removes the ?album param, return to the
   // album list without navigating away from the page entirely.
@@ -231,10 +301,12 @@ export default function SecureGallery() {
     try {
       const res = await api.secureGalleries.list();
       setGalleries(res.galleries);
-    } catch {
+    } catch (err: unknown) {
+      console.error("[SecureGallery] Failed to load albums", err);
       setError("Failed to load albums.");
     } finally {
       setGalleriesLoading(false);
+      setGalleriesLoaded(true);
     }
   }, []);
 
@@ -248,11 +320,13 @@ export default function SecureGallery() {
     if (!galleryToken) return;
     setAllItemsLoading(true);
     try {
-      const res = await api.secureGalleries.listAllItems(galleryToken);
+      const res = libraryId
+        ? await api.secureGalleries.listItems(libraryId, currentToken(galleryToken))
+        : await api.secureGalleries.listAllItems(currentToken(galleryToken));
       setAllItems(res.items);
     } catch (err: unknown) {
       if (isGalleryTokenRejection(err)) {
-        lock("Your secure session expired. Enter your password to continue.");
+        lock(SESSION_EXPIRED);
       } else {
         console.error("[SecureGallery] Failed to load aggregate items", err);
         setError("Failed to load secure albums.");
@@ -260,25 +334,25 @@ export default function SecureGallery() {
     } finally {
       setAllItemsLoading(false);
     }
-  }, [galleryToken, lock]);
+  }, [galleryToken, lock, libraryId]);
 
   useEffect(() => {
-    if (authenticated) loadAllItems();
-  }, [authenticated, loadAllItems]);
+    if (authenticated && galleriesLoaded) loadAllItems();
+  }, [authenticated, galleriesLoaded, loadAllItems]);
 
   // Load items for selected gallery
   const loadItems = useCallback(
     async (galleryId: string) => {
       setItemsLoading(true);
       try {
-        const res = await api.secureGalleries.listItems(galleryId, galleryToken);
+        const res = await api.secureGalleries.listItems(galleryId, currentToken(galleryToken));
         setItems(res.items);
       } catch (err: unknown) {
         // A rejected token means the session lapsed — send the user back to the
         // gate to re-unlock instead of stranding them on a permanently empty
         // album with a generic error.
         if (isGalleryTokenRejection(err)) {
-          lock("Your secure session expired. Enter your password to continue.");
+          lock(SESSION_EXPIRED);
         } else {
           setError("Failed to load album items.");
         }
@@ -351,23 +425,20 @@ export default function SecureGallery() {
     }
   }
 
-  // Delete album. Genuinely destructive — unlike removing one item, this can
-  // drop the last reference to a clone and take its bytes with it — so it is the
-  // one prompt on this page that earns `tone="danger"`.
-  async function handleDelete(gallery: Gallery) {
-    setPendingDelete(gallery);
-  }
-
+  // Delete album — offered inside the album (no per-tile trash icon, owner
+  // 2026-12-01). Its photos stay in the Secure Gallery (L1); still `danger`
+  // because the album itself is gone.
   async function confirmDeleteAlbum() {
     const gallery = pendingDelete;
     if (!gallery || deletingAlbum) return;
     setDeletingAlbum(true);
     try {
       await api.secureGalleries.delete(gallery.id);
-      setSuccess(`Album "${gallery.name}" deleted.`);
+      setSuccess(`Album "${gallery.name}" deleted. Its photos are still in your Secure Gallery.`);
       if (selectedGallery?.id === gallery.id) {
         setSelectedGallery(null);
         setItems([]);
+        navigate("/secure-gallery", { replace: true });
       }
       await loadGalleries();
       await loadAllItems();
@@ -379,78 +450,89 @@ export default function SecureGallery() {
     }
   }
 
-  // Ask about removing a single item from the current secure album.
+  // Rename the open custom album (Q4). The server sanitises and returns the
+  // stored name, which is what the header shows.
+  async function renameSecureAlbum() {
+    const gallery = selectedGallery;
+    const name = renameInput.trim();
+    setShowRename(false);
+    if (!gallery || !name || name === gallery.name) return;
+    try {
+      const res = await api.secureGalleries.update(gallery.id, { name });
+      const stored = res.name ?? name;
+      setSelectedGallery({ ...gallery, name: stored });
+      setSuccess(`Album renamed to "${stored}".`);
+      await loadGalleries();
+    } catch (err: unknown) {
+      console.error("[SecureGallery] rename album failed", err);
+      setError(getErrorMessage(err));
+    }
+  }
+
+  // Make the tapped tile the open album's cover (Q4). `item.id` is this
+  // album's membership row — the only kind of id the server accepts.
+  async function setSecureCover(item: GalleryItem) {
+    const gallery = selectedGallery;
+    setPickingCover(false);
+    if (!gallery) return;
+    try {
+      await api.secureGalleries.update(gallery.id, { cover_item_id: item.id });
+      setSuccess("Album cover updated.");
+      await loadGalleries();
+    } catch (err: unknown) {
+      console.error("[SecureGallery] set cover failed", err);
+      setError(getErrorMessage(err));
+    }
+  }
+
+  // Ask about removing tiles from the current secure album — one tile from its
+  // trash button, or a whole selection from the selection bar.
   //
   // Since Z1 a photo may live in several secure albums, so removal has two
   // genuinely different outcomes — the photo returns to the regular gallery, or
   // it stays hidden because another secure album still holds it — and the user
-  // is entitled to know which one they are agreeing to BEFORE agreeing. The
-  // verdict is resolved here, from the `galleries` array the feed publishes, and
-  // rendered by the dialog below.
-  function requestRemoveItem(item: GalleryItem) {
+  // is entitled to know which one they are agreeing to BEFORE agreeing.
+  //
+  // A burst tile stands in for every frame, so the tiles are expanded FIRST and
+  // the prompt describes that expanded set (S2): removing only the tapped cover
+  // stranded the other frames in the album while the cover alone came back.
+  // The whole plan lives in `gallery/secureRemoval`, shared with the viewer.
+  function requestRemoval(tiles: GalleryItem[]) {
     if (!selectedGallery) return;
-    // In a smart view the selected "gallery" is synthetic — route removal to
-    // the item's REAL owning album. `gallery_id` is always present on both the
-    // per-album and aggregate feeds.
-    const smartView = isSecureSmartAlbum(selectedGallery.id);
-    const owningGalleryId = smartView ? item.gallery_id : selectedGallery.id;
-    if (!owningGalleryId) {
-      setError("Could not determine which album this photo belongs to.");
-      return;
-    }
-    // The album NAME must come from the owning album, not from the open view: in
-    // a smart view `selectedGallery.name` is "Videos", and naming that as the
-    // thing being removed from is wrong in the one dialog whose job is accuracy.
-    const owningName = smartView
-      ? (item.gallery_name ?? galleries.find((g) => g.id === owningGalleryId)?.name)
-      : selectedGallery.name;
-    const otherAlbums = otherSecureAlbumCount(item.galleries, owningGalleryId);
-    setPendingRemoval({
-      item,
-      owningGalleryId,
-      otherAlbums,
-      verdict: secureRemovalPrompt(1, owningName, otherAlbums),
+    const plan = planSecureRemoval(items, tiles, {
+      id: selectedGallery.id,
+      // A smart view's name ("Videos") is never the owning album's; the planner
+      // ignores it there and names the owning album instead.
+      name: selectedGallery.name,
+      // With a Secure Gallery: album = un-file, library/smart = move out (L1).
+      libraryId,
     });
+    if (plan) setPendingRemoval(plan);
   }
 
   // Perform the removal the dialog just described.
-  // The cloned blob is deleted server-side. Whether the original photo becomes
+  // The server drops each membership row. Whether the original photo becomes
   // visible again in the regular gallery depends on whether this was its LAST
-  // secure membership — the server drops only the membership row, and
-  // `/galleries/secure/blob-ids` stops reporting the id only once none remain.
-  async function confirmRemoveItem() {
-    if (!pendingRemoval || removing) return;
-    const { item, owningGalleryId, otherAlbums } = pendingRemoval;
-    if (!selectedGallery) return;
-    const smartView = isSecureSmartAlbum(selectedGallery.id);
+  // secure membership — `/galleries/secure/blob-ids` stops reporting the id only
+  // once none remain.
+  async function confirmRemoval() {
+    if (!pendingRemoval || removing || !selectedGallery) return;
     setRemoving(true);
-    try {
-      await api.secureGalleries.removeItem(owningGalleryId, item.id);
-      // Drop the local IDB clone entry that `handleAddSelectedPhotos`
-      // created at add time, so the secure album view stays consistent
-      // even before the next reload.
-      try { await db.photos.delete(item.blob_id); } catch { /* non-fatal */ }
-      // The toast reports what actually happened, for the same reason the
-      // prompt does. "Photo returned to your gallery" was unconditional and was
-      // false whenever another secure album still held it — a user told that
-      // believes they have un-secured something they have not.
-      setSuccess(
-        otherAlbums && otherAlbums > 0
-          ? "Removed. The photo stays secured in your other secure albums."
-          : "Photo returned to your gallery.",
-      );
-      setPendingRemoval(null);
-      // Refresh the aggregate feed (smart items re-derive from it via effect)
-      // and the album list; real albums also re-fetch their own items.
-      await loadAllItems();
-      await loadGalleries();
-      if (!smartView) await loadItems(selectedGallery.id);
-    } catch (err: unknown) {
-      setError(getErrorMessage(err));
-      setPendingRemoval(null);
-    } finally {
-      setRemoving(false);
-    }
+    const result = await executeSecureRemoval(pendingRemoval, {
+      removeItem: (galleryId, itemId) => api.secureGalleries.removeItem(galleryId, itemId),
+      dropCacheRow: (blobId) => db.photos.delete(blobId),
+    });
+    // The toast reports what actually happened, from the prompt's own counts —
+    // an unconditional "returned to your gallery" was false whenever another
+    // secure album still held the photo (Z1d).
+    const outcome = secureRemovalOutcome(result);
+    setSuccess(outcome.success);
+    setError(outcome.error);
+    setPendingRemoval(null);
+    pushSelect.clear();
+    setRemoving(false);
+    // Smart items re-derive from the refreshed feed; real views re-fetch.
+    await refreshAll();
   }
 
   // Recovery path for the `blocked` verdict: re-fetch the feeds, which is the
@@ -460,23 +542,36 @@ export default function SecureGallery() {
   async function refreshForRemoval() {
     if (!selectedGallery) return;
     setPendingRemoval(null);
-    await loadAllItems();
-    await loadGalleries();
-    if (!isSecureSmartAlbum(selectedGallery.id)) await loadItems(selectedGallery.id);
+    await refreshAll();
   }
 
-  // Items in the user's OTHER secure albums — the source pool for the
-  // cross-secure-album move picker. Excludes the open album's own items.
-  const otherSecureItems = selectedGallery
-    ? otherSecureAlbumItems(allItems, selectedGallery.id)
-    : [];
+  const viewKind = selectedGallery ? secureViewKind(selectedGallery.id, libraryId) : undefined;
 
-  // Real secure albums the current selection can be pushed INTO (#43). Excludes
-  // the open album; for a smart view its synthetic id matches nothing, so every
-  // real album is offered.
-  const moveTargets = selectedGallery
-    ? secureMoveTargets(galleries, selectedGallery.id)
-    : [];
+  // The album picker's pool (L1): Secure Gallery photos this album lacks. Drawn
+  // one tile per burst stack, badged with its frame count, like every other
+  // secure grid (S5); the add expands a picked tile back to its whole stack.
+  const addableItems = viewKind === "album" ? addableToAlbum(allItems, items) : [];
+  const addableTiles = collapseBurstStacks(addableItems);
+
+  // The "Add from your Secure Gallery" picker scrolls in its own box and
+  // reopens where it was left (O8). It used to scroll the page above the
+  // album, so closing it dropped the page at an arbitrary spot.
+  const movePickerRef = useRef<HTMLDivElement>(null);
+  useElementScrollMemory(
+    movePickerRef,
+    `secure-move-picker:${selectedGallery?.id ?? ""}`,
+    showMovePicker && addableTiles.length > 0,
+  );
+  const addableStackSizes = new Map<string, number>();
+  for (const it of addableItems) {
+    if (it.burst_id) {
+      addableStackSizes.set(it.burst_id, (addableStackSizes.get(it.burst_id) ?? 0) + 1);
+    }
+  }
+
+  // Albums the current selection can be added INTO: every custom album but the
+  // open one. The Secure Gallery is never a target — everything is already in it.
+  const moveTargets = selectedGallery ? secureMoveTargets(albums, selectedGallery.id) : [];
 
   function toggleMoveSelect(itemId: string) {
     setMoveSelected((prev) => {
@@ -487,89 +582,48 @@ export default function SecureGallery() {
     });
   }
 
-  // Move the picked items from their current secure albums into the open album.
-  async function handleMoveSelected() {
+  async function refreshAll() {
+    await loadAllItems();
+    await loadGalleries();
+    if (selectedGallery && viewKind !== "smart") await loadItems(selectedGallery.id);
+  }
+
+  // The album picker's "Add here": Secure Gallery photos into the open album.
+  async function handleAddFromLibrary() {
     if (!selectedGallery || moveSelected.size === 0 || moving) return;
     setMoving(true);
-    let moved = 0;
-    let failed = 0;
-    // Resolve each selected item to its owning gallery, then reassign it. Each
-    // is isolated so one failure never aborts the rest (mirrors secure-add).
-    const moves = resolveSecureMoves(otherSecureItems, moveSelected);
-    failed += moveSelected.size - moves.length; // selections we couldn't route
-    for (const mv of moves) {
-      try {
-        await api.secureGalleries.moveItem(mv.sourceGalleryId, mv.itemId, selectedGallery.id);
-        moved++;
-      } catch (err) {
-        console.error("[SecureGallery] move item failed", err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
-        failed++;
-      }
-    }
-    if (moved > 0) setSuccess(`Moved ${moved} item${moved !== 1 ? "s" : ""} into "${selectedGallery.name}".`);
-    if (failed > 0) setError(`${failed} item${failed !== 1 ? "s" : ""} couldn't be moved.`);
+    setError("");
+    setSuccess("");
+    const summary = secureAddSummary(
+      await addSecureItemsTo(selectedGallery.id, addableItems, moveSelected),
+      selectedGallery.name,
+    );
+    if (summary.success) setSuccess(summary.success);
+    if (summary.error) setError(summary.error);
     setMoveSelected(new Set());
     setShowMovePicker(false);
     setMoving(false);
-    // Refresh: aggregate feed re-derives, the open album re-fetches, counts update.
-    await loadAllItems();
-    await loadGalleries();
-    await loadItems(selectedGallery.id);
+    await refreshAll();
   }
 
-  // Push (#43, now an ADD under Z1): file the items selected in the OPEN album
-  // into `targetGalleryId` **without removing them from here**.
-  //
-  // This used to call `moveItem`, which is why filing a secure photo into a
-  // second album silently emptied it out of the first. The affordance was always
-  // a "+", so the operation is what was wrong, not the button.
+  // Add the selection to another album (#43, an ADD since Z1): works from the
+  // Secure Gallery, a smart view, or an album — the photos stay where they are.
   async function addSelectedTo(targetGalleryId: string) {
     if (!selectedGallery || pushSelect.selectedIds.size === 0 || movingPush) return;
     setMovingPush(true);
     setError("");
     setSuccess("");
-    // A burst tile stands in for every frame, so the add must carry them all
-    // (mirrors secure-add) or a burst is split across two albums.
-    const expanded = expandSecureSelection(items, pushSelect.selectedIds);
-    const adds = planSecureAddsToTarget(items, expanded);
     const targetName = galleries.find((g) => g.id === targetGalleryId)?.name ?? "the album";
-    let added = 0;
-    let already = 0;
-    let failed = 0;
-    // Each add is isolated so one failure never aborts the rest (mirrors the
-    // pull picker and secure-add).
-    for (const ad of adds) {
-      try {
-        await api.secureGalleries.addItem(targetGalleryId, ad.blobId);
-        added++;
-      } catch (err) {
-        // 409 = already in the target album. That is the server answering the
-        // membership question authoritatively rather than the client guessing
-        // it from a feed that cannot see the target — it is a no-op, not a
-        // failure, and must not be reported as one.
-        if (isConflict(err)) {
-          already++;
-        } else {
-          console.error("[SecureGallery] push add failed", err); // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
-          failed++;
-        }
-      }
-    }
-    if (added > 0)
-      setSuccess(
-        `Added ${added} item${added !== 1 ? "s" : ""} to "${targetName}". ` +
-          `${added !== 1 ? "They stay" : "It stays"} in "${selectedGallery.name}" too.`,
-      );
-    else if (already > 0 && failed === 0)
-      setSuccess(`Those photos are already in "${targetName}".`);
-    if (failed > 0) setError(`${failed} item${failed !== 1 ? "s" : ""} couldn't be added.`);
+    const summary = secureAddSummary(
+      await addSecureItemsTo(targetGalleryId, items, pushSelect.selectedIds),
+      targetName,
+    );
+    if (summary.success) setSuccess(summary.success);
+    if (summary.error) setError(summary.error);
     pushSelect.clear();
     setShowMoveTarget(false);
     setMovingPush(false);
-    // Refresh: aggregate feed re-derives smart views; a real album re-fetches.
-    await loadAllItems();
-    await loadGalleries();
-    if (!isSecureSmartAlbum(selectedGallery.id)) await loadItems(selectedGallery.id);
+    await refreshAll();
   }
 
   // Collapse burst stacks → one tile / viewer page per burst (the album still
@@ -578,12 +632,76 @@ export default function SecureGallery() {
   for (const it of items) {
     if (it.burst_id) secureBurstCounts.set(it.burst_id, (secureBurstCounts.get(it.burst_id) ?? 0) + 1);
   }
-  const seenBursts = new Set<string>();
-  const displayItems = items.filter((it) => {
-    if (!it.burst_id) return true;
-    if (seenBursts.has(it.burst_id)) return false;
-    seenBursts.add(it.burst_id);
-    return true;
+  // Sorted AFTER the collapse, so a burst sorts by its representative frame
+  // (#52's rule). The grid, the viewer's page order and the slideshow all read
+  // this; memoised because the Secure Gallery can hold tens of thousands.
+  const displayItems = useMemo(() => {
+    const seenBursts = new Set<string>();
+    const collapsedItems = items.filter((it) => {
+      if (!it.burst_id) return true;
+      if (seenBursts.has(it.burst_id)) return false;
+      seenBursts.add(it.burst_id);
+      return true;
+    });
+    return sortSecureItems(collapsedItems, sort);
+  }, [items, sort]);
+  // Slideshow over the album's tiles in grid order (Q4). Videos / audio are
+  // skipped by the slideshow itself; nothing decrypted is cached (persist off).
+  const slideshowPhotos = useMemo(
+    () => displayItems.map((i) => ({ blobId: i.blob_id, mediaType: i.media_type ?? "photo" })),
+    [displayItems],
+  );
+  const slideshow = usePhotoSlideshow(slideshowPhotos);
+  const menuKind: AlbumMenuKind =
+    viewKind === "album" ? "secure-album" : viewKind === "library" ? "secure-library" : "secure-smart";
+
+  // Open the viewer on displayItems[idx]. The grid's tap and the V1 deep link
+  // (`?open=`) both come through here, so they hand the viewer the same state.
+  function openViewer(idx: number, replace = false) {
+    const item = displayItems[idx];
+    if (!item) return;
+    navigate(`/photo/${item.blob_id}`, {
+      replace,
+      state: {
+        photoIds: displayItems.map((i) => i.blob_id),
+        currentIndex: idx,
+        secureGallery: true,
+        secureAlbumId: selectedGallery?.id,
+        // Lets the viewer's remove say "move out" vs "un-file" (L1).
+        secureLibraryId: libraryId,
+        // Full (un-collapsed) item list, including every frame of every burst —
+        // the Viewer's BurstStrip needs this to show burst frames, since secured
+        // photos never sync into the local IDB photo cache it normally reads
+        // subtype/burst info from (they're intentionally excluded from main
+        // gallery sync).
+        secureItems: items,
+      },
+    });
+  }
+
+  // V1: `?album=…&open=<blob>` — a secure photo opened in a new window. Runs
+  // only once unlocked and the album's items are in (the ?album effect above
+  // selects the album). Replaces the history entry so Back from the viewer
+  // doesn't bounce into it again.
+  const openBlob = searchParams.get("open");
+  const openViewLoading = viewKind === "smart" ? allItemsLoading : itemsLoading;
+  // One-shot: the effect below has no dependency list (it reads this render's
+  // displayItems/openViewer), so the ref stops a second render re-navigating.
+  const openHandledRef = useRef(false);
+  useEffect(() => {
+    if (openHandledRef.current) return;
+    if (!openBlob || !authenticated || !selectedGallery) return;
+    if (selectedGallery.id !== searchParams.get("album")) return;
+    if (openViewLoading || items.length === 0) return;
+    const idx = secureOpenIndex(displayItems, items, openBlob);
+    if (idx === null) {
+      console.warn(`[SecureGallery] linked item ${openBlob} is not in "${selectedGallery.name}" — not opening`);
+      openHandledRef.current = true;
+      navigate(`/secure-gallery?album=${selectedGallery.id}`, { replace: true });
+      return;
+    }
+    openHandledRef.current = true;
+    openViewer(idx, true);
   });
 
   // ── Password Gate ───────────────────────────────────────────────────────────
@@ -677,58 +795,83 @@ export default function SecureGallery() {
                 <span>🔒</span> {selectedGallery.name}
               </h2>
               <span className="text-fg-muted text-sm">{displayItems.length} items</span>
+              {displayItems.length > 1 && (
+                <AlbumSortControl sort={displaySort} onSelectField={selectField} />
+              )}
             </div>
+            <div className="flex gap-2">
             {!isBackupServer && !pushSelect.selectionMode && (
-              <div className="flex gap-2">
-                {/* Select items to push OUT to another secure album (#43). Works
-                    in real AND smart albums, whenever there's a target to move
-                    into. */}
-                {items.length > 0 && moveTargets.length > 0 && (
+              <>
+                {items.length > 0 && (
                   <button
                     onClick={() => pushSelect.enterEmpty()}
                     className="btn btn-secondary btn-md inline-flex items-center"
-                    title="Select photos to move to another secure album"
+                    title="Select photos to add to an album or remove"
                   >
                     Select
                   </button>
                 )}
-                {!isSecureSmartAlbum(selectedGallery.id) && (
+                {/* The Secure Gallery is where photos come IN from the regular
+                    gallery (L1): browse your albums and pick, as before. */}
+                {viewKind === "library" && (
+                  <button
+                    onClick={() => {
+                      startSecureAdd(selectedGallery.id, selectedGallery.name);
+                      navigate("/albums");
+                    }}
+                    className="btn btn-primary btn-md inline-flex items-center gap-1"
+                    title="Bring photos from your regular gallery into Secure"
+                  >
+                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                    </svg>
+                    Import
+                  </button>
+                )}
+                {/* A custom album is filled FROM the Secure Gallery. */}
+                {viewKind === "album" && (
                   <>
-                    {/* Move media in from the user's OTHER secure albums (#31).
-                        Only offered when there's somewhere to pull from. */}
-                    {otherSecureItems.length > 0 && (
-                      <button
-                        onClick={() => { setShowMovePicker((v) => !v); setMoveSelected(new Set()); }}
-                        className={`btn btn-md inline-flex items-center ${showMovePicker ? "btn-primary" : "btn-secondary"}`}
-                        title="Move photos in from your other secure albums"
-                      >
-                        <span className="mr-1">🔒</span>
-                        {showMovePicker ? "Done" : "From secure albums"}
-                      </button>
-                    )}
                     <button
-                      onClick={() => {
-                        // Browse your regular/smart albums to pick photos, instead
-                        // of scrolling one giant flat master list. The secure-add
-                        // session lets every album grid offer an "Add to 🔒" action.
-                        startSecureAdd(selectedGallery.id, selectedGallery.name);
-                        navigate("/albums");
-                      }}
-                      className="btn btn-primary btn-md inline-flex items-center"
+                      onClick={() => { setShowMovePicker((v) => !v); setMoveSelected(new Set()); }}
+                      className={`btn btn-md inline-flex items-center gap-1 ${showMovePicker ? "btn-secondary" : "btn-primary"}`}
+                      title="Add photos from your Secure Gallery"
                     >
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                      </svg>
-                      Add Photos
+                      {showMovePicker ? "Done" : "+ Add photos"}
                     </button>
                   </>
                 )}
-              </div>
+              </>
             )}
+            {!pushSelect.selectionMode && (
+              <AlbumMenu
+                items={albumMenuItems(menuKind, {
+                  slides: slideshow.totalSlides,
+                  items: displayItems.length,
+                  readOnly: isBackupServer,
+                })}
+                on={{
+                  slideshow: () => slideshow.start(0),
+                  rename: () => { setRenameInput(selectedGallery.name); setShowRename(true); },
+                  setCover: () => { setShowMovePicker(false); setPickingCover(true); },
+                  // Its photos stay in the Secure Gallery — the dialog says so.
+                  delete: () => setPendingDelete(selectedGallery),
+                }}
+              />
+            )}
+            </div>
           </div>
 
-          {/* Push selection bar (#43): move the selected items OUT to another
-              secure album. Mirrors the main gallery's selection bar. */}
+          {pickingCover && (
+            <div className="flex items-center justify-between gap-3 mb-4 p-3 bg-accent-50 dark:bg-accent-900/30 rounded-lg">
+              <span className="text-sm font-medium">Tap a photo to make it the album cover</span>
+              <button onClick={() => setPickingCover(false)} className="btn btn-ghost btn-md">
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {/* Selection bar: add to an album, or remove. Mirrors the main
+              gallery's selection bar. */}
           {pushSelect.selectionMode && (
             <div className="flex items-center justify-between gap-3 mb-4 p-3 bg-accent-50 dark:bg-accent-900/30 rounded-lg">
               <div className="flex items-center gap-3">
@@ -757,44 +900,80 @@ export default function SecureGallery() {
                     : "Select All"}
                 </button>
               </div>
-              <button
-                onClick={() => setShowMoveTarget(true)}
-                disabled={pushSelect.selectedIds.size === 0 || movingPush}
-                className="btn btn-primary btn-md inline-flex items-center gap-1.5"
-                title="Add selected photos to another secure album — they stay in this one too"
-              >
-                <span>🔒</span>
-                {`Add to album (${pushSelect.selectedIds.size})`}
-              </button>
+              <div className="flex items-center gap-2">
+                {moveTargets.length > 0 && (
+                  <button
+                    onClick={() => setShowMoveTarget(true)}
+                    disabled={pushSelect.selectedIds.size === 0 || movingPush}
+                    className="btn btn-primary btn-md inline-flex items-center gap-1.5"
+                    title="Add the selected photos to an album — they stay here too"
+                  >
+                    {`Add to album (${pushSelect.selectedIds.size})`}
+                  </button>
+                )}
+                {/* Album: un-file (photos stay secure). Secure Gallery / smart
+                    view: move out of Secure. The dialog states which (L1). */}
+                <button
+                  onClick={() =>
+                    requestRemoval(displayItems.filter((i) => pushSelect.selectedIds.has(i.id)))
+                  }
+                  disabled={pushSelect.selectedIds.size === 0 || removing}
+                  className="btn btn-secondary btn-md inline-flex items-center gap-1.5"
+                  title={
+                    viewKind === "album"
+                      ? "Remove from this album — they stay in your Secure Gallery"
+                      : "Move out of Secure — back to your regular gallery"
+                  }
+                >
+                  {viewKind === "album"
+                    ? `Remove from album (${pushSelect.selectedIds.size})`
+                    : `Move out of Secure (${pushSelect.selectedIds.size})`}
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Cross-secure-album move picker (#31) */}
-          {showMovePicker && !isBackupServer && !isSecureSmartAlbum(selectedGallery.id) && (
+          {/* The album's "Add photos" picker: from the Secure Gallery (L1). */}
+          {showMovePicker && !isBackupServer && viewKind === "album" && (
             <div className="card p-4 mb-6">
               <div className="flex items-center justify-between mb-3 gap-3">
                 <h3 className="text-sm font-semibold text-fg-muted min-w-0 truncate">
-                  Move from your other secure albums
+                  Add from your Secure Gallery
                   <span className="tabular-nums"> ({moveSelected.size} selected)</span>
                 </h3>
                 <button
-                  onClick={handleMoveSelected}
+                  onClick={handleAddFromLibrary}
                   disabled={moveSelected.size === 0 || moving}
                   className="btn btn-primary btn-md shrink-0 whitespace-nowrap"
                 >
-                  {moving ? "Moving…" : `Move here (${moveSelected.size})`}
+                  {moving ? "Adding…" : `Add here (${moveSelected.size})`}
                 </button>
               </div>
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2">
-                {otherSecureItems.map((it) => {
+              {addableTiles.length === 0 && (
+                <p className="text-sm text-fg-muted">
+                  Everything in your Secure Gallery is already in this album. Import more
+                  photos into the Secure Gallery first.
+                </p>
+              )}
+              <div
+                ref={movePickerRef}
+                className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-2 max-h-[60vh] overflow-y-auto"
+              >
+                {addableTiles.map((it) => {
                   const selected = moveSelected.has(it.id);
                   return (
+                    // ONE toggle, on the tile. The wrapper used to toggle too,
+                    // and the tile's click bubbles into it — select, then
+                    // deselect, every click: nothing could ever be picked here.
                     <div
                       key={it.id}
                       className={`relative aspect-square rounded overflow-hidden cursor-pointer ${selected ? "ring-2 ring-accent-500" : ""}`}
-                      onClick={() => toggleMoveSelect(it.id)}
                     >
-                      <SecureGalleryItem item={it} onClick={() => toggleMoveSelect(it.id)} />
+                      <SecureGalleryItem
+                        item={it}
+                        burstCount={it.burst_id ? addableStackSizes.get(it.burst_id) : undefined}
+                        onClick={() => toggleMoveSelect(it.id)}
+                      />
                       {selected && (
                         <div className="absolute top-1 right-1 w-5 h-5 rounded-full bg-green-500 flex items-center justify-center z-10 pointer-events-none">
                           <svg className="w-3 h-3 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
@@ -820,22 +999,34 @@ export default function SecureGallery() {
             </p>
           )}
 
-          {(isSecureSmartAlbum(selectedGallery.id) ? allItemsLoading : itemsLoading) ? (
+          {(viewKind === "smart" ? allItemsLoading : itemsLoading) ? (
             <GallerySkeleton />
           ) : items.length === 0 ? (
             <div className="text-center py-16 border-2 border-dashed border-edge rounded-lg">
               <span className="text-4xl mb-3 block">🖼️</span>
-              <p className="text-fg-muted text-sm mb-3">This album is empty.</p>
-              {!isBackupServer && !isSecureSmartAlbum(selectedGallery.id) && (
-              <button
-                onClick={() => {
-                  startSecureAdd(selectedGallery.id, selectedGallery.name);
-                  navigate("/albums");
-                }}
-                className="btn btn-primary btn-md"
-              >
-                Add Photos from Gallery
-              </button>
+              <p className="text-fg-muted text-sm mb-3">
+                {viewKind === "library"
+                  ? "Nothing in your Secure Gallery yet. Import photos from your regular gallery to hide them here."
+                  : "This album is empty."}
+              </p>
+              {!isBackupServer && viewKind === "library" && (
+                <button
+                  onClick={() => {
+                    startSecureAdd(selectedGallery.id, selectedGallery.name);
+                    navigate("/albums");
+                  }}
+                  className="btn btn-primary btn-md"
+                >
+                  Import photos
+                </button>
+              )}
+              {!isBackupServer && viewKind === "album" && !showMovePicker && (
+                <button
+                  onClick={() => { setShowMovePicker(true); setMoveSelected(new Set()); }}
+                  className="btn btn-primary btn-md"
+                >
+                  Add from Secure Gallery
+                </button>
               )}
             </div>
           ) : (
@@ -857,23 +1048,11 @@ export default function SecureGallery() {
                     item={item}
                     burstCount={item.burst_id ? secureBurstCounts.get(item.burst_id) : undefined}
                     onClick={() =>
-                      pushSelect.selectionMode
-                        ? pushSelect.toggle(item.id)
-                        : navigate(`/photo/${item.blob_id}`, {
-                        state: {
-                          photoIds: displayItems.map((i) => i.blob_id),
-                          currentIndex: idx,
-                          secureGallery: true,
-                          secureAlbumId: selectedGallery?.id,
-                          // Full (un-collapsed) item list, including every frame of
-                          // every burst — the Viewer's BurstStrip needs this to show
-                          // burst frames, since secured photos never sync into the
-                          // local IDB photo cache it normally reads subtype/burst
-                          // info from (they're intentionally excluded from main
-                          // gallery sync).
-                          secureItems: items,
-                        },
-                      })
+                      pickingCover
+                        ? void setSecureCover(item)
+                        : pushSelect.selectionMode
+                          ? pushSelect.toggle(item.id)
+                          : openViewer(idx)
                     }
                   />
                   {pushSelect.selectionMode && pushSelected && (
@@ -882,22 +1061,6 @@ export default function SecureGallery() {
                         <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
                       </svg>
                     </div>
-                  )}
-                  {!isBackupServer && !pushSelect.selectionMode && (
-                    <button
-                      onClick={(e) => { e.stopPropagation(); requestRemoveItem(item); }}
-                      className="absolute top-1 right-1 hidden group-hover:flex items-center justify-center w-7 h-7 bg-black/60 hover:bg-red-600 text-white rounded-full transition-colors z-10"
-                      // No outcome claim here (Z1d). This tooltip used to
-                      // promise the photo went back to the main gallery, which
-                      // is false whenever another secure album still holds it —
-                      // and a tooltip cannot be conditional on a per-item
-                      // membership lookup the way the dialog is. The dialog
-                      // states the outcome; the tooltip names the action.
-                      title="Remove from secure album"
-                      aria-label="Remove from secure album"
-                    >
-                      <AppIcon name="trashcan" size="w-4 h-4" />
-                    </button>
                   )}
                 </div>
                 );
@@ -913,11 +1076,11 @@ export default function SecureGallery() {
             <ConfirmDialog
               title={pendingRemoval.verdict.title}
               body={pendingRemoval.verdict.body}
-              confirmLabel="Remove"
+              confirmLabel={pendingRemoval.mode === "library" ? "Move out of Secure" : "Remove"}
               cancelLabel="Cancel"
               busy={removing}
-              busyLabel="Removing…"
-              onConfirm={confirmRemoveItem}
+              busyLabel={pendingRemoval.mode === "library" ? "Moving…" : "Removing…"}
+              onConfirm={confirmRemoval}
               onCancel={() => setPendingRemoval(null)}
             />
           )}
@@ -932,53 +1095,56 @@ export default function SecureGallery() {
             />
           )}
 
-          {/* Target-album picker (#43): pick which secure album to move the
-              selection into. */}
+          {/* Target-album picker (#43): which album to ADD the selection to. */}
           {showMoveTarget && (
-            <div
-              className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-              onClick={() => { if (!movingPush) setShowMoveTarget(false); }}
-            >
-              <div className="card p-5 w-full max-w-sm" onClick={(e) => e.stopPropagation()}>
-                <h3 className="text-base font-semibold text-fg mb-3 flex items-center gap-2">
-                  <span>🔒</span>
-                  Add {pushSelect.selectedIds.size} item{pushSelect.selectedIds.size !== 1 ? "s" : ""} to
-                </h3>
-                {/* Z1: this ADDS. Said plainly, because the same control used to
-                    move, and a user who learned the old behaviour will otherwise
-                    assume this empties the current album. */}
-                <p className="text-xs text-fg-muted mb-3">
-                  {pushSelect.selectedIds.size !== 1 ? "They stay" : "It stays"} in “
-                  {selectedGallery?.name ?? "this album"}” as well.
-                </p>
-                {moveTargets.length === 0 ? (
-                  <p className="text-sm text-fg-muted">No other secure albums to add to.</p>
-                ) : (
-                  <div className="space-y-1 max-h-72 overflow-y-auto">
-                    {moveTargets.map((t) => (
-                      <button
-                        key={t.id}
-                        onClick={() => addSelectedTo(t.id)}
-                        disabled={movingPush}
-                        className="w-full text-left px-3 py-2 rounded-md hover:bg-surface-raised flex items-center gap-2 disabled:opacity-50"
-                      >
-                        <span className="shrink-0">🔒</span>
-                        <span className="truncate">{t.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <div className="flex justify-end mt-4">
-                  <button
-                    onClick={() => setShowMoveTarget(false)}
-                    disabled={movingPush}
-                    className="btn btn-secondary btn-md"
-                  >
-                    {movingPush ? "Moving…" : "Cancel"}
+            <SecureAddToAlbumDialog
+              count={pushSelect.selectedIds.size}
+              sourceName={selectedGallery?.name ?? "this album"}
+              targets={moveTargets}
+              busy={movingPush}
+              onPick={(id) => addSelectedTo(id)}
+              onClose={() => setShowMoveTarget(false)}
+            />
+          )}
+          {showRename && (
+            <Modal open onClose={() => setShowRename(false)} title="Rename album" size="sm">
+              <form
+                onSubmit={(e) => { e.preventDefault(); void renameSecureAlbum(); }}
+                className="p-4 flex flex-col gap-4"
+              >
+                <input
+                  type="text"
+                  value={renameInput}
+                  onChange={(e) => setRenameInput(e.target.value)}
+                  className="input w-full"
+                  placeholder="Album name"
+                  autoFocus
+                  maxLength={100}
+                />
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowRename(false)} className="btn btn-ghost btn-md">
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={!renameInput.trim()} className="btn btn-primary btn-md">
+                    Save
                   </button>
                 </div>
-              </div>
-            </div>
+              </form>
+            </Modal>
+          )}
+          <SlideshowHost slideshow={slideshow} persist={false} />
+          {pendingDelete && (
+            <ConfirmDialog
+              title={secureAlbumDeletePrompt(pendingDelete.name, pendingDelete.item_count).title}
+              body={secureAlbumDeletePrompt(pendingDelete.name, pendingDelete.item_count).body}
+              confirmLabel="Delete album"
+              cancelLabel="Cancel"
+              tone="danger"
+              busy={deletingAlbum}
+              busyLabel="Deleting…"
+              onConfirm={confirmDeleteAlbum}
+              onCancel={() => setPendingDelete(null)}
+            />
           )}
         </main>
       </div>
@@ -995,10 +1161,10 @@ export default function SecureGallery() {
         <div className="flex items-center justify-between mb-6">
           <div>
             <h2 className="text-xl font-semibold dark:text-white flex items-center gap-2">
-              <span>🔒</span> Secure Albums
+              <span>🔒</span> Secure
             </h2>
             <p className="text-fg-muted text-sm mt-1">
-              End-to-end encrypted albums for your most private photos.
+              Import private photos into your Secure Gallery, then organize them into albums.
             </p>
           </div>
           {!showCreate && !isBackupServer && (
@@ -1073,8 +1239,46 @@ export default function SecureGallery() {
           </form>
         )}
 
-        {/* Smart albums — built-in, media-type derived; only non-empty types.
-            Read-only: no delete affordance, no create. */}
+        {/* The Secure Gallery: always first, always present (L1). Every secured
+            photo is here; imports land here. */}
+        {library && (
+          <div
+            className="card card-interactive p-3 mb-6 cursor-pointer flex items-center gap-4"
+            onClick={() => {
+              setSelectedGallery(library);
+              navigate(`/secure-gallery?album=${library.id}`);
+            }}
+          >
+            <div className="w-24 h-24 shrink-0 bg-surface-raised rounded flex items-center justify-center overflow-hidden">
+              <SecureAlbumCover
+                coverBlobId={library.cover_blob_id}
+                coverThumbBlobId={library.cover_thumb_blob_id}
+              />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold flex items-center gap-1">
+                <span>🔒</span> {library.name}
+              </p>
+              <p className="text-sm text-fg-muted">
+                {library.item_count} item{library.item_count !== 1 ? "s" : ""}
+              </p>
+            </div>
+            {!isBackupServer && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  startSecureAdd(library.id, library.name);
+                  navigate("/albums");
+                }}
+                className="btn btn-primary btn-md shrink-0"
+              >
+                Import
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Smart albums — filters over the Secure Gallery; only non-empty types. */}
         {smartAlbums.length > 0 && (
           <div className="mb-8">
             <h3 className="text-sm font-semibold text-fg-muted mb-3">Smart albums</h3>
@@ -1104,35 +1308,29 @@ export default function SecureGallery() {
           </div>
         )}
 
-        {/* Album list */}
-        {galleriesLoading ? (
+        {/* Custom albums — subsets of the Secure Gallery. No trash icon on the
+            tiles (owner 2026-12-01): open an album to delete it. */}
+        <h3 className="text-sm font-semibold text-fg-muted mb-3">Albums</h3>
+        {galleriesLoading && galleries.length === 0 ? (
           <AlbumGridSkeleton />
-        ) : galleries.length === 0 ? (
-          <div className="card text-center py-16">
-            <span className="text-4xl mb-3 block">🔒</span>
-            <p className="text-fg-muted font-medium">
-              No secure albums yet
-            </p>
+        ) : albums.length === 0 ? (
+          <div className="card text-center py-10">
+            <p className="text-fg-muted font-medium">No albums yet</p>
             <p className="text-sm text-fg-muted mt-1">
-              Create an album to store your most private photos securely.
+              Create an album, then add photos to it from your Secure Gallery.
             </p>
             {!showCreate && !isBackupServer && (
-              <button
-                onClick={() => setShowCreate(true)}
-                className="btn btn-primary btn-md mt-4"
-              >
-                + Create your first album
+              <button onClick={() => setShowCreate(true)} className="btn btn-primary btn-md mt-4">
+                + New Album
               </button>
             )}
           </div>
         ) : (
-          // Card grid mirroring the regular Albums page, with the delete button
-          // tucked inside each card (hover-revealed) the way shared albums do.
           <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3">
-            {galleries.map((g) => (
+            {albums.map((g) => (
               <div
                 key={g.id}
-                className="card card-interactive p-2 cursor-pointer relative group"
+                className="card card-interactive p-2 cursor-pointer relative"
                 onClick={() => {
                   setSelectedGallery(g);
                   // Push a history entry so the browser Back button returns
@@ -1143,9 +1341,8 @@ export default function SecureGallery() {
               >
                 <div className="aspect-square bg-surface-raised rounded mb-1.5 flex items-center justify-center overflow-hidden">
                   <SecureAlbumCover
-                    galleryId={g.id}
-                    galleryToken={galleryToken}
-                    itemCount={g.item_count}
+                    coverBlobId={g.cover_blob_id}
+                    coverThumbBlobId={g.cover_thumb_blob_id}
                   />
                 </div>
                 <p className="font-medium text-sm truncate flex items-center gap-1">
@@ -1155,37 +1352,17 @@ export default function SecureGallery() {
                 <p className="text-xs text-fg-muted">
                   {g.item_count} item{g.item_count !== 1 ? "s" : ""}
                 </p>
-
-                {!isBackupServer && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDelete(g);
-                    }}
-                    className="absolute top-2 right-2 hidden group-hover:flex items-center justify-center p-1 bg-white dark:bg-gray-700 rounded shadow text-red-500 hover:text-red-700"
-                    title="Delete album"
-                    aria-label="Delete secure album"
-                  >
-                    <AppIcon name="trashcan" />
-                  </button>
-                )}
               </div>
             ))}
           </div>
         )}
       </main>
 
-      {/* Album deletion. Rendered at the page root rather than inside the album
-          list, so it survives the list re-rendering underneath it. `danger`
-          because this one really can destroy bytes — see `handleDelete`. */}
+      {/* Album deletion from the list (kept for the ?album restore race). */}
       {pendingDelete && (
         <ConfirmDialog
-          title={`Delete secure album “${pendingDelete.name}”?`}
-          body={
-            `Every photo in this album will be removed from it. Photos that are ` +
-            `also in another secure album stay secured there; the rest return to ` +
-            `your regular gallery. The album itself is deleted.`
-          }
+          title={secureAlbumDeletePrompt(pendingDelete.name, pendingDelete.item_count).title}
+          body={secureAlbumDeletePrompt(pendingDelete.name, pendingDelete.item_count).body}
           confirmLabel="Delete album"
           cancelLabel="Cancel"
           tone="danger"

@@ -12,6 +12,7 @@ pub mod ladder;
 pub mod orphan_sweep;
 pub mod probe;
 pub mod renditions;
+pub mod rung_blob_repair;
 pub mod rung_generate;
 pub mod rung_queue;
 

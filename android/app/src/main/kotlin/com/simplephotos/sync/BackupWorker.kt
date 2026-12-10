@@ -27,15 +27,24 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.simplephotos.crypto.ChunkedBlob
 import com.simplephotos.data.local.AppDatabase
+import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.local.entities.SyncStatus
 import com.simplephotos.data.remote.ApiService
+import com.simplephotos.data.remote.dto.LookupHashesRequest
 import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.data.repository.SyncRepository
+import com.simplephotos.data.sync.BackupTriage
+import com.simplephotos.data.sync.HashLookup
+import com.simplephotos.data.sync.ServerHashLookup
+import com.simplephotos.data.sync.canonicalBlobIds
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_DIAGNOSTIC_LOGGING
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_WIFI_ONLY_BACKUP
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import androidx.work.WorkInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -61,7 +70,8 @@ class BackupWorker @AssistedInject constructor(
     private val syncRepository: SyncRepository,
     private val db: AppDatabase,
     private val api: ApiService,
-    private val dataStore: DataStore<Preferences>
+    private val dataStore: DataStore<Preferences>,
+    private val dateRepair: com.simplephotos.data.repository.DateRepairRepository,
 ) : CoroutineWorker(context, params) {
 
     companion object {
@@ -74,6 +84,9 @@ class BackupWorker @AssistedInject constructor(
         // upload alive past Doze/background limits.
         private const val NOTIF_CHANNEL_ID = "photo_backup_progress"
         private const val NOTIF_ID = 4711
+
+        /** Process-wide: every BackupWorker instance in this process shares it. */
+        private val backupGate = SingleFlight()
     }
 
     /**
@@ -132,11 +145,48 @@ class BackupWorker @AssistedInject constructor(
         try {
             setForeground(buildForegroundInfo(text))
         } catch (e: Exception) {
-            diag.warn(TAG, "Could not run backup as foreground service: ${e.message}", emptyMap())
+            diag.warn(TAG, "Could not run backup as foreground service: ${e.message}", backgroundState())
         }
     }
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    /**
+     * Why a background pass may be refused its foreground service (N11b):
+     * Android lets a background app start one only when the user has turned
+     * battery optimisation off for it. The standby bucket says how often the
+     * system lets the app run at all (10 active … 45 rare, 50 restricted).
+     */
+    private fun backgroundState(): Map<String, String> {
+        val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val ignoring = pm?.isIgnoringBatteryOptimizations(applicationContext.packageName)
+        val bucket = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            (applicationContext.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager)
+                ?.appStandbyBucket?.toString()
+        } else null
+        return mapOf(
+            "ignoringBatteryOptimizations" to (ignoring?.toString() ?: "unknown"),
+            "standbyBucket" to (bucket ?: "unknown"),
+        )
+    }
+
+    /**
+     * Single-flight entry point (TODO.md D1): periodic, reactive and "back up
+     * now" are separately-named unique works and WorkManager runs them side by
+     * side, so the gate is what keeps two passes off the same pending rows.
+     */
+    override suspend fun doWork(): Result {
+        val result = backupGate.runExclusive { runBackupPass() }
+        if (result != null) return result
+        Log.i(TAG, "Another backup pass is already running in this process — skipping this trigger")
+        // A skipped run must still re-arm the reactive content-URI trigger: it is
+        // a one-shot that only a finishing pass re-registers, and if THIS run was
+        // the reactive one, nothing else would — new photos would then wait for
+        // the 15-minute periodic instead of backing up within seconds.
+        val wifiOnly = dataStore.data.first()[KEY_WIFI_ONLY_BACKUP] ?: true
+        SyncScheduler.rescheduleReactive(applicationContext, wifiOnly)
+        return Result.success()
+    }
+
+    private suspend fun runBackupPass(): Result = withContext(Dispatchers.IO) {
         val prefs = dataStore.data.first()
         // The server is the authority for client diagnostics (admins toggle it
         // centrally and SettingsViewModel mirrors it locally). Query it at backup
@@ -151,6 +201,14 @@ class BackupWorker @AssistedInject constructor(
             localPref
         }
         val diag = DiagnosticLogger(api, loggingEnabled)
+        // Out here so a system stop (N11b) can say how far the pass got.
+        var uploaded = 0
+        var adopted = 0
+        var skipped = 0
+        var failed = 0
+        var purged = 0
+        var reached = 0
+        var total = 0
         try {
             diag.info(TAG, "Backup worker started", mapOf(
                 "runAttemptCount" to runAttemptCount.toString()
@@ -205,29 +263,82 @@ class BackupWorker @AssistedInject constructor(
                 "failedCount" to db.photoDao().getByStatus(SyncStatus.FAILED).size.toString()
             ))
 
+            // Asked before any bytes move: the server may already hold this content
+            // from an earlier install (TODO.md F2). One per pass, so a server that
+            // lacks the route is detected once and then left alone.
+            val hashLookup = ServerHashLookup(
+                lookup = { hashes -> api.lookupHashes(LookupHashesRequest(hashes)) },
+                onFailure = { e, disabledForPass ->
+                    diag.warn(TAG, "Hash lookup failed — uploading instead: ${e.message}", mapOf(
+                        "error" to e.javaClass.simpleName,
+                        "disabledForPass" to disabledForPass.toString()
+                    ))
+                }
+            )
+
+            // N4 (TODO §4g): verify BEFORE announcing. After a re-login nearly every
+            // PENDING row is already on the server; hash them, ask in batches, adopt
+            // what is held — chunk by chunk, so a stopped pass keeps its progress —
+            // and only then say how much will really be encrypted.
+            val triageRows = genuinelyPending.filter { it.localPath != null }
+            if (triageRows.isNotEmpty()) {
+                promoteToForeground("Checking ${triageRows.size} item(s) against the server…", diag)
+            }
+            val byLocalId = triageRows.associateBy { it.localId }
+            val triage = BackupTriage(
+                hashOf = { row -> byLocalId[row.localId]?.let { triageHash(it) } },
+                syncedHashes = db.photoDao().getSyncedHashes().toSet(),
+                lookup = hashLookup,
+                adopt = { row, hash, held ->
+                    val photo = byLocalId.getValue(row.localId)
+                    adoptServerCopy(photo.localId, photo.filename, hash, held, diag)
+                },
+                remember = { row, hash -> db.photoDao().setPendingPhotoHash(row.localId, hash) },
+            ).run(triageRows.map { BackupTriage.Row(it.localId, askServer = it.serverPhotoId == null) })
+            adopted += triage.adopted
+            diag.info(TAG, "Backup triage", mapOf(
+                "candidates" to triageRows.size.toString(),
+                "adoptedFromServer" to triage.adopted.toString(),
+                "localTwins" to triage.localTwins.toString(),
+                "toUpload" to triage.toUpload.toString(),
+                "unreadable" to triage.unreadable.toString(),
+                "lookupRequests" to triage.lookupRequests.toString(),
+                "hashLookupDisabled" to hashLookup.disabled.toString()
+            ))
+
             // Publish this device's queued-upload count so the server's unified
-            // encryption banner total includes local backup work (TODO #2). The
-            // foreground banner keeps this fresh on its own poll; this covers the
-            // background-worker case where no banner is on screen.
+            // encryption banner total includes local backup work (TODO #2) — now
+            // only what the triage found genuinely new. The foreground banner keeps
+            // this fresh on its own poll; this covers the background-worker case.
             EncryptionContribution.report(api, applicationContext, db.photoDao().countPendingUploads())
 
             // Promote to a foreground service for the actual upload so a long
             // batch (large videos) isn't killed under Doze / background limits
             // (TODO #9). Only when there's real work — empty checks stay silent.
-            if (genuinelyPending.isNotEmpty()) {
-                promoteToForeground("${genuinelyPending.size} item(s) to back up", diag)
+            if (triage.toUpload > 0) {
+                promoteToForeground("${triage.toUpload} item(s) to back up", diag)
             }
 
             // Track content hashes uploaded in this session to prevent
             // re-uploading the same content under different filenames.
             val uploadedHashes = mutableSetOf<String>()
 
-            var uploaded = 0
-            var skipped = 0
-            var failed = 0
-            var purged = 0
-
-            for (photo in genuinelyPending) {
+            total = genuinelyPending.size
+            for (snapshot in genuinelyPending) {
+                reached++
+                // Re-read: this list was taken at pass start, and a long batch
+                // outlives it (manual import uploads its own rows; an earlier
+                // hash-dedup or twin collapse may already have settled this one).
+                val current = db.photoDao().getById(snapshot.localId)
+                if (current == null || !stillNeedsUpload(current)) {
+                    diag.debug(TAG, "Skipping ${snapshot.filename} — settled since this pass began", mapOf(
+                        "localId" to snapshot.localId,
+                        "status" to (current?.syncStatus?.name ?: "gone")
+                    ))
+                    skipped++
+                    continue
+                }
+                val photo: PhotoEntity = current
                 val localPath = photo.localPath
                 if (localPath == null) {
                     diag.warn(TAG, "Photo has no localPath, skipping", mapOf(
@@ -281,12 +392,16 @@ class BackupWorker @AssistedInject constructor(
                         ))
                     }
 
-                    // Small media is read once here (needed for thumbnail, EXIF,
-                    // subtype, and the v1 upload). Large media is never buffered —
-                    // photoData stays null and every step streams from the URI.
-                    val photoData: ByteArray? = if (useChunked) null else {
-                        val input = applicationContext.contentResolver.openInputStream(uri)
-                        if (input == null) {
+                    // The triage hashed this file earlier in THIS pass (N4): a row it
+                    // proved held or twinned needs no bytes, so they are read only for
+                    // an upload (or a twin's subtype sniff, below). Small media is read
+                    // whole (thumbnail, EXIF, subtype, v1 upload); large media is never
+                    // buffered — photoData stays null and every step streams the URI.
+                    val triaged = triage.hashes[photo.localId]
+                    var photoData: ByteArray? = null
+                    if (!useChunked && triaged == null) {
+                        photoData = readAllBytes(uri)
+                        if (photoData == null) {
                             diag.warn(TAG, "Cannot open content URI — inaccessible", mapOf(
                                 "localId" to photo.localId,
                                 "filename" to photo.filename,
@@ -295,28 +410,28 @@ class BackupWorker @AssistedInject constructor(
                             failed++
                             continue
                         }
-                        input.use { it.readBytes() }
                     }
 
                     // ── Content hash dedup ─────────────────────────────
                     // Short content hash (sha256(original)[..6]) keys cross-session
                     // dedup. Small media hashes the buffered bytes; large media
                     // streams a hash pass so it still never holds the whole file.
-                    val digestBytes = if (photoData != null) {
-                        java.security.MessageDigest.getInstance("SHA-256").digest(photoData)
+                    var contentHash: String
+                    if (triaged != null) {
+                        contentHash = triaged
                     } else {
-                        streamDigest(uri)
+                        val digestBytes = photoData?.let(::sha256) ?: streamDigest(uri)
+                        if (digestBytes == null) {
+                            diag.warn(TAG, "Cannot read content URI for hashing — inaccessible", mapOf(
+                                "localId" to photo.localId,
+                                "filename" to photo.filename,
+                                "uri" to localPath
+                            ))
+                            failed++
+                            continue
+                        }
+                        contentHash = contentHashHex(digestBytes)
                     }
-                    if (digestBytes == null) {
-                        diag.warn(TAG, "Cannot read content URI for hashing — inaccessible", mapOf(
-                            "localId" to photo.localId,
-                            "filename" to photo.filename,
-                            "uri" to localPath
-                        ))
-                        failed++
-                        continue
-                    }
-                    val contentHash = digestBytes.take(6).joinToString("") { "%02x".format(it) }
 
                     val isDupSession = contentHash in uploadedHashes
                     val existingSynced = if (!isDupSession) db.photoDao().getSyncedByHash(contentHash) else null
@@ -331,9 +446,12 @@ class BackupWorker @AssistedInject constructor(
                                 // Identical content ⇒ same subtype. Detect from the
                                 // plaintext bytes so dedup copies still classify
                                 // (mirrors the main upload path in PhotoRepository).
-                                val dedupSubtype = if (photoData != null && (photo.mediaType ?: "photo") == "photo") {
+                                val isPhoto = (photo.mediaType ?: "photo") == "photo"
+                                if (isPhoto && !useChunked && photoData == null) photoData = readAllBytes(uri)
+                                val sniffBytes = photoData
+                                val dedupSubtype = if (sniffBytes != null && isPhoto) {
                                     com.simplephotos.data.media.MediaSubtypeDetector.detect(
-                                        photoData, photo.width, photo.height
+                                        sniffBytes, photo.width, photo.height
                                     )
                                 } else com.simplephotos.data.media.MediaSubtype()
                                 val regReq = com.simplephotos.data.remote.dto.RegisterEncryptedPhotoRequest(
@@ -352,23 +470,35 @@ class BackupWorker @AssistedInject constructor(
                                     cameraModel = donor.cameraModel
                                 )
                                 val regRes = api.registerEncryptedPhoto(regReq)
-                                db.photoDao().markSynced(
-                                    photo.localId, regRes.photoId,
-                                    donor.serverBlobId!!, donor.thumbnailBlobId, contentHash
+                                val (blob, thumb) = canonicalBlobIds(
+                                    regRes, donor.serverBlobId!!, donor.thumbnailBlobId
                                 )
+                                db.photoDao().markSynced(photo.localId, regRes.photoId, blob, thumb, contentHash)
+                                // Identical content resolves to the donor's server
+                                // photo, so this row and the donor now draw one photo
+                                // twice — collapse them (TODO.md D2). This may delete
+                                // THIS row; everything after uses column writes that
+                                // no-op on a missing row.
+                                val removed = photoRepository.collapseTwinsOf(regRes.photoId)
                                 diag.debug(TAG, "Registered copy via hash-dedup: ${photo.filename} → ${regRes.photoId}", mapOf(
                                     "localId" to photo.localId,
                                     "donorId" to donor.localId,
-                                    "contentHash" to contentHash
+                                    "contentHash" to contentHash,
+                                    "twinRowsCollapsed" to removed.toString()
                                 ))
                                 uploaded++
+                            } catch (e: CancellationException) {
+                                throw e // the system stopped the pass — not this row's failure (N11b)
                             } catch (e: Exception) {
-                                diag.warn(TAG, "Failed to register hash-dedup copy: ${e.message}", mapOf(
+                                // FAILED, not SYNCED: a row marked synced with no
+                                // server identity is never retried and never
+                                // matches its twin, so it stays a separate tile.
+                                diag.warn(TAG, "Failed to register hash-dedup copy — will retry: ${e.message}", mapOf(
                                     "localId" to photo.localId,
                                     "contentHash" to contentHash
                                 ))
-                                db.photoDao().updateSyncStatus(photo.localId, SyncStatus.SYNCED)
-                                skipped++
+                                db.photoDao().updateSyncStatus(photo.localId, SyncStatus.FAILED)
+                                failed++
                             }
                         } else {
                             diag.debug(TAG, "Skipping ${photo.filename} — duplicate content hash", mapOf(
@@ -378,16 +508,55 @@ class BackupWorker @AssistedInject constructor(
                             db.photoDao().updateSyncStatus(photo.localId, SyncStatus.SYNCED)
                             skipped++
                         }
-                        if (photo.photoHash == null) {
-                            db.photoDao().update(photo.copy(photoHash = contentHash))
-                        }
+                        // Column write, never a whole-row `update(photo.copy(…))`:
+                        // `photo` predates the markSynced above, and writing it
+                        // back reverted the row to PENDING (TODO.md D4).
+                        db.photoDao().setPhotoHashIfMissing(photo.localId, contentHash)
                         continue
                     }
 
-                    // Store hash in entity for future dedup
-                    if (photo.photoHash == null) {
-                        db.photoDao().update(photo.copy(photoHash = contentHash))
+                    // ── Server already holds this content? ──────────────
+                    // Adopt its photo instead of uploading media + thumbnail
+                    // only for the server to discard one and orphan the other.
+                    if (photo.serverPhotoId == null) {
+                        val held = hashLookup.find(contentHash)
+                        if (held is HashLookup.Held) {
+                            // May delete THIS row; nothing below touches it.
+                            adoptServerCopy(photo.localId, photo.filename, contentHash, held, diag)
+                            adopted++
+                            continue
+                        }
                     }
+
+                    // An upload needs the bytes. A triaged file was hashed earlier in
+                    // this pass; if it was edited in place since, upload the bytes as
+                    // they are now, under THEIR hash.
+                    if (!useChunked && photoData == null) {
+                        val bytes = readAllBytes(uri)
+                        if (bytes == null) {
+                            diag.warn(TAG, "Cannot open content URI — inaccessible", mapOf(
+                                "localId" to photo.localId,
+                                "filename" to photo.filename,
+                                "uri" to localPath
+                            ))
+                            failed++
+                            continue
+                        }
+                        photoData = bytes
+                        val fresh = contentHashHex(sha256(bytes))
+                        if (fresh != contentHash) {
+                            diag.warn(TAG, "File changed since this pass hashed it — uploading its current bytes", mapOf(
+                                "localId" to photo.localId,
+                                "hashAtTriage" to contentHash,
+                                "hashNow" to fresh
+                            ))
+                            contentHash = fresh
+                            db.photoDao().setPendingPhotoHash(photo.localId, fresh)
+                        }
+                    }
+
+                    // Store hash in entity for future dedup
+                    db.photoDao().setPhotoHashIfMissing(photo.localId, contentHash)
 
                     diag.debug(TAG, "Prepared ${photo.filename} for upload", mapOf(
                         "localId" to photo.localId,
@@ -450,8 +619,10 @@ class BackupWorker @AssistedInject constructor(
                                     || orient == androidx.exifinterface.media.ExifInterface.ORIENTATION_TRANSPOSE
                                     || orient == androidx.exifinterface.media.ExifInterface.ORIENTATION_TRANSVERSE
                             if (needsSwap && photo.width > 0 && photo.height > 0 && photo.width > photo.height) {
+                                // Column write: a whole-row update here wiped the
+                                // thumbnailPath saved just above (and the hash).
                                 photo.copy(width = photo.height, height = photo.width).also {
-                                    db.photoDao().update(it)
+                                    db.photoDao().updateDimensions(it.localId, it.width, it.height)
                                 }
                             } else photo
                         } catch (_: Exception) { photo }
@@ -496,6 +667,10 @@ class BackupWorker @AssistedInject constructor(
                         ))
                         failed++
                     }
+                } catch (e: CancellationException) {
+                    // The system stopped the pass (N11b): leave this row as it was
+                    // for the next pass instead of failing it and every row after it.
+                    throw e
                 } catch (e: Exception) {
                     diag.error(TAG, "Upload failed: ${e.message}", mapOf(
                         "localId" to photo.localId,
@@ -508,8 +683,22 @@ class BackupWorker @AssistedInject constructor(
                 }
             }
 
+            // Belt and braces for D2: a sync running beside this pass can insert a
+            // server-only row for a photo this pass registered after its targeted
+            // collapse ran. One GROUP BY over the mirror, and only after real work.
+            if (uploaded + adopted > 0) {
+                try {
+                    val healed = photoRepository.collapseAllTwins()
+                    if (healed > 0) diag.info(TAG, "Collapsed $healed twin row(s) after the batch")
+                } catch (e: Exception) {
+                    diag.warn(TAG, "Twin sweep after batch failed: ${e.message}", emptyMap())
+                }
+            }
+
             diag.info(TAG, "Backup worker finished", mapOf(
                 "uploaded" to uploaded.toString(),
+                "adoptedFromServer" to adopted.toString(),
+                "hashLookupDisabled" to hashLookup.disabled.toString(),
                 "skipped" to skipped.toString(),
                 "failed" to failed.toString(),
                 "purged" to purged.toString(),
@@ -535,6 +724,19 @@ class BackupWorker @AssistedInject constructor(
                 }
             }
 
+            // Automatic photo-date repair (TODO §4c P2): photos the old scanner
+            // stored at 1970 — secure ones included — move to the day they
+            // landed. Self-throttled; best-effort, never fails the backup.
+            try {
+                dateRepair.autoRepairIfDue()?.let { r ->
+                    diag.info(TAG, "Automatic date repair", r.toLogMap())
+                }
+            } catch (e: Exception) {
+                diag.warn(TAG, "Automatic date repair failed: ${e.message}", mapOf(
+                    "exception" to (e::class.simpleName ?: "Unknown"),
+                ))
+            }
+
             // Re-register the reactive content-URI observer so the next
             // new photo/video also triggers a backup automatically.
             val wifiOnly = prefs[KEY_WIFI_ONLY_BACKUP] ?: true
@@ -542,6 +744,19 @@ class BackupWorker @AssistedInject constructor(
 
             diag.flush()
             Result.success()
+        } catch (e: CancellationException) {
+            // The system stopped this pass (N11b) — in the background that is
+            // usually the ~10 min cap on a worker refused its foreground service.
+            // Not a crash and not a retry: say how far it got, then let the
+            // cancellation propagate. NonCancellable, or the line never leaves.
+            val reason = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) stopReason else WorkInfo.STOP_REASON_UNKNOWN
+            withContext(NonCancellable) {
+                diag.warn(TAG, "Backup pass stopped by the system",
+                    backupStopContext(reason, reached, total, uploaded, adopted))
+                diag.flush()
+            }
+            Log.w(TAG, "Backup pass stopped by the system after $reached of $total (${stopReasonName(reason)})")
+            throw e
         } catch (e: Exception) {
             diag.error(TAG, "Backup worker crashed: ${e.message}", mapOf(
                 "exception" to (e::class.simpleName ?: "Unknown"),
@@ -754,6 +969,50 @@ class BackupWorker @AssistedInject constructor(
         }
     }
 
+    /** The dedup content hash: sha256(original)[..6] as lowercase hex. */
+    private fun contentHashHex(digest: ByteArray): String =
+        com.simplephotos.data.media.ContentHash.shortHex(digest)
+
+    private fun sha256(bytes: ByteArray): ByteArray =
+        java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+
+    /** The whole file at [uri], or null when it cannot be opened. */
+    private fun readAllBytes(uri: android.net.Uri): ByteArray? =
+        applicationContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+
+    /**
+     * The backup triage's hash for [photo] (N4): streamed, never buffered, so a
+     * large video costs no heap. Null when the file is gone or unreadable — the
+     * upload loop then purges or fails the row exactly as before.
+     */
+    private fun triageHash(photo: PhotoEntity): String? {
+        val uri = android.net.Uri.parse(photo.localPath ?: return null)
+        if (!localMediaExists(uri)) return null
+        return streamDigest(uri)?.let(::contentHashHex)
+    }
+
+    /**
+     * The server already holds this content (F2): take its photo instead of
+     * uploading — mark the row synced with the server's ids and collapse any row
+     * that already draws the same server photo (D2). May delete the row itself.
+     */
+    private suspend fun adoptServerCopy(
+        localId: String,
+        filename: String,
+        contentHash: String,
+        held: HashLookup.Held,
+        diag: DiagnosticLogger,
+    ) {
+        db.photoDao().markSynced(localId, held.photoId, held.blobId, held.thumbBlobId, contentHash)
+        val removed = photoRepository.collapseTwinsOf(held.photoId)
+        diag.debug(TAG, "Adopted server copy — nothing uploaded: $filename → ${held.photoId}", mapOf(
+            "localId" to localId,
+            "contentHash" to contentHash,
+            "serverBlobId" to held.blobId,
+            "twinRowsCollapsed" to removed.toString()
+        ))
+    }
+
     /**
      * Stream the full SHA-256 digest of a media item from [uri] without buffering
      * it — used to compute the dedup content hash for large media. Returns null if
@@ -761,16 +1020,9 @@ class BackupWorker @AssistedInject constructor(
      */
     private fun streamDigest(uri: android.net.Uri): ByteArray? {
         return try {
-            applicationContext.contentResolver.openInputStream(uri)?.use { input ->
-                val md = java.security.MessageDigest.getInstance("SHA-256")
-                val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    md.update(buf, 0, n)
-                }
-                md.digest()
-            }
+            applicationContext.contentResolver.openInputStream(uri)?.use(
+                com.simplephotos.data.media.ContentHash::sha256
+            )
         } catch (e: Exception) {
             Log.w(TAG, "streamDigest failed for $uri: ${e.message}")
             null

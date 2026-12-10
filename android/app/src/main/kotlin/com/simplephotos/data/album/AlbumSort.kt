@@ -58,6 +58,12 @@ fun <T> sortAlbumItems(
         var c =
             if (sort.field == AlbumSortField.NAME) naturalCompare(name(a), name(b))
             else takenAt(a).compareTo(takenAt(b))
+        // A date tie breaks on the base name, then the name (O9): a Save Copy
+        // shares its original's date and must sort right beside it.
+        if (c == 0 && sort.field == AlbumSortField.DATE) {
+            c = copyBaseName(name(a)).compareTo(copyBaseName(name(b)))
+            if (c == 0) c = name(a).compareTo(name(b))
+        }
         if (c == 0) c = id(a).compareTo(id(b))
         if (sort.dir == AlbumSortDir.ASC) c else -c
     }

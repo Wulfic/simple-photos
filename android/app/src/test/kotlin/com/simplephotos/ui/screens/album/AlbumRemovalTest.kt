@@ -158,4 +158,35 @@ class AlbumRemovalTest {
         val v = AlbumRemoval.secureRemovalPrompt(listOf(0), null)
         assertEquals("Remove 1 photo from this secure album?", v.prompt.title)
     }
+
+    @Test
+    fun `deleting a secure album says exactly what web says (L1)`() {
+        // Verbatim on purpose: web's albumRemoval.test.ts asserts the same
+        // strings, so the clients cannot drift without a red test on one side.
+        val p = AlbumRemoval.secureAlbumDeletePrompt("Private", 3)
+        assertEquals("Delete secure album “Private”?", p.title)
+        assertEquals(
+            "The album is deleted. Its 3 photos stay in your Secure Gallery — nothing returns to " +
+                "your regular gallery and nothing is deleted.",
+            p.body,
+        )
+        assertEquals("The album is deleted. It has no photos.", AlbumRemoval.secureAlbumDeletePrompt("Private", 0).body)
+    }
+
+    @Test
+    fun `L1 removal prompts match web`() {
+        val album = AlbumRemoval.secureAlbumRemovalPrompt(2, "Trip").prompt
+        assertEquals("Remove 2 photos from “Trip”?", album.title)
+        assertEquals(
+            "They stay in your Secure Gallery and any other secure albums. Nothing is deleted or unsecured.",
+            album.body,
+        )
+        val out = AlbumRemoval.moveOutOfSecurePrompt(1).prompt
+        assertEquals("Move 1 photo out of Secure?", out.title)
+        assertEquals(
+            "It leaves your Secure Gallery and every secure album, and returns to your regular gallery. " +
+                "Nothing is deleted.",
+            out.body,
+        )
+    }
 }

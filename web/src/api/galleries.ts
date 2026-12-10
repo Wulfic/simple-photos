@@ -20,6 +20,10 @@ export type SecureGalleryItem = {
   id: string;
   blob_id: string;
   added_at: string;
+  /** The photo's date — what both secure feeds are ordered by, newest first (P2). */
+  taken_at?: string | null;
+  /** The photo's name, for the Name sort (N9). Absent on an older server. */
+  filename?: string | null;
   gallery_id: string;
   gallery_name?: string | null;
   /**
@@ -78,6 +82,11 @@ export const secureGalleriesApi = {
         name: string;
         created_at: string;
         item_count: number;
+        /** The album's first feed item (N3a); null for an empty album. */
+        cover_blob_id?: string | null;
+        cover_thumb_blob_id?: string | null;
+        cover_media_type?: string | null;
+        cover_crop_metadata?: string | null;
       }>;
     }>("/galleries/secure"),
 
@@ -92,6 +101,17 @@ export const secureGalleriesApi = {
       method: "DELETE",
     }),
 
+  /**
+   * Rename a secure album and/or choose its cover (Q4). `cover_item_id` is a
+   * membership id of THIS album; `null` goes back to the first item. Absent
+   * fields are left unchanged. The Secure Gallery itself is refused (409).
+   */
+  update: (galleryId: string, body: { name?: string; cover_item_id?: string | null }) =>
+    request<{ gallery_id: string; name?: string; cover_item_id?: string | null }>(
+      `/galleries/secure/${galleryId}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+    ),
+
   /** Unlock all secure galleries using the user's account password */
   unlock: (password: string) =>
     request<{ gallery_token: string; expires_in: number }>(
@@ -99,6 +119,19 @@ export const secureGalleriesApi = {
       {
         method: "POST",
         body: JSON.stringify({ password }),
+      }
+    ),
+
+  /**
+   * Trade a still-valid unlock token for a fresh one (O7) — no password. An
+   * expired token is refused with the marked 401 (`request()` then clears it).
+   */
+  renew: (galleryToken: string) =>
+    request<{ gallery_token: string; expires_in: number }>(
+      `/galleries/secure/renew`,
+      {
+        method: "POST",
+        headers: { "X-Gallery-Token": galleryToken },
       }
     ),
 
@@ -121,7 +154,10 @@ export const secureGalleriesApi = {
     }),
 
   addItem: (galleryId: string, blobId: string) =>
-    request<{ item_id: string; new_blob_id: string }>(
+    // `moved`: the album holds the photo itself (server migration 044 / TODO
+    // §4d S2) — `new_blob_id` is the id the secure feeds publish for it.
+    // `adopted`: it was already secured elsewhere; same id contract.
+    request<{ item_id: string; new_blob_id: string; moved?: boolean; adopted?: boolean }>(
       `/galleries/secure/${galleryId}/items`,
       {
         method: "POST",
@@ -141,21 +177,6 @@ export const secureGalleriesApi = {
     ),
 
   /**
-   * Move an item from one secure album to another (#31, cross-secure-album
-   * picker). A photo may live in at most one secure album, so pulling media in
-   * "from other secure albums" is a MOVE, not a copy — the server just reassigns
-   * the membership. See server/src/gallery/secure.rs::move_gallery_item.
-   */
-  moveItem: (sourceGalleryId: string, itemId: string, targetGalleryId: string) =>
-    request<void>(
-      `/galleries/secure/${sourceGalleryId}/items/${itemId}/move`,
-      {
-        method: "POST",
-        body: JSON.stringify({ target_gallery_id: targetGalleryId }),
-      }
-    ),
-
-  /**
    * Persist (or clear, with `null`) non-destructive crop/edit metadata for a
    * secure item (#31). See server/src/gallery/secure.rs::set_gallery_item_crop.
    */
@@ -164,6 +185,26 @@ export const secureGalleriesApi = {
       `/galleries/secure/${galleryId}/items/${itemId}/crop`,
       {
         method: "PUT",
+        body: JSON.stringify({ crop_metadata: cropMetadata }),
+      }
+    ),
+
+  /**
+   * Save Copy of a secure item (V5): the server renders the edits in and files
+   * the copy in the Secure Gallery + every secure album holding the original —
+   * never the main library. See server/src/editing/save_copy.rs.
+   */
+  duplicateItem: (galleryId: string, itemId: string, cropMetadata: string | null) =>
+    request<{
+      photo_id: string;
+      item_id: string;
+      blob_id: string;
+      filename: string;
+      galleries: { gallery_id: string; item_id: string }[];
+    }>(
+      `/galleries/secure/${galleryId}/items/${itemId}/duplicate`,
+      {
+        method: "POST",
         body: JSON.stringify({ crop_metadata: cropMetadata }),
       }
     ),

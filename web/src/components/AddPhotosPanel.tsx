@@ -1,15 +1,19 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { CachedPhoto } from "../db";
 import { ThumbnailImg } from "./AlbumTile";
 import { filterPickerPhotos } from "../utils/pickerFilter";
+import { useElementScrollMemory } from "../hooks/useScrollMemory";
 
 export interface AddPhotosPanelProps {
   photos: CachedPhoto[];
   onAdd: (ids: string[]) => void;
   onCancel: () => void;
+  /** What the picker lists (e.g. the album id): reopening it returns to the
+   *  same place in the library (O8). */
+  scrollKey: string;
 }
 
-export default function AddPhotosPanel({ photos, onAdd, onCancel }: AddPhotosPanelProps) {
+export default function AddPhotosPanel({ photos, onAdd, onCancel, scrollKey }: AddPhotosPanelProps) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
 
@@ -18,6 +22,9 @@ export default function AddPhotosPanel({ photos, onAdd, onCancel }: AddPhotosPan
   // grid itself is now lazy (ThumbnailImg only builds a blob URL once a tile
   // nears the viewport), so rendering the whole complement no longer freezes.
   const filtered = useMemo(() => filterPickerPhotos(photos, query), [photos, query]);
+  // Remember the place only in the full list; a search result is another list.
+  const gridRef = useRef<HTMLDivElement>(null);
+  useElementScrollMemory(gridRef, scrollKey, query.trim() === "" && filtered.length > 0);
   const allFilteredSelected =
     filtered.length > 0 && filtered.every((p) => selected.has(p.blobId));
 
@@ -95,7 +102,7 @@ export default function AddPhotosPanel({ photos, onAdd, onCancel }: AddPhotosPan
               No photos match “{query.trim()}”.
             </p>
           ) : (
-            <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-1 max-h-[60vh] overflow-y-auto">
+            <div ref={gridRef} className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-1 max-h-[60vh] overflow-y-auto">
               {filtered.map((photo) => {
                 const isSelected = selected.has(photo.blobId);
                 return (

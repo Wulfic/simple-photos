@@ -5,8 +5,8 @@
  * trash) should size its rows the same way as the primary Photos gallery and
  * honour the Settings → Thumbnail Size preference. Previously each screen
  * hard-coded its own value (180/130/120/110…), so albums/secure/search looked
- * smaller than the main gallery. This centralises it: "large" → 240dp, else
- * 180dp — identical to the primary gallery's rule.
+ * smaller than the main gallery. This centralises it; the heights themselves
+ * live in [ThumbnailSize] (O6: Small / Normal / Large / Huge).
  *
  * It reads the same `settings` DataStore the gallery uses, via a Hilt entry
  * point, so it works inside any composable without threading the setting
@@ -20,7 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -49,7 +48,7 @@ fun rememberGalleryRowHeight(): Dp {
         ).dataStore()
     }
     val size by remember(dataStore) {
-        dataStore.data.map { it[KEY_THUMBNAIL_SIZE] ?: "normal" }
-    }.collectAsState(initial = "normal")
-    return if (size == "large") 240.dp else 180.dp
+        dataStore.data.map { ThumbnailSize.fromStored(it[KEY_THUMBNAIL_SIZE]) }
+    }.collectAsState(initial = ThumbnailSize.DEFAULT)
+    return size.rowHeight
 }

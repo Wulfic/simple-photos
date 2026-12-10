@@ -51,6 +51,7 @@ mod health;
 mod http_utils;
 mod import;
 mod ingest;
+mod maintenance;
 mod media;
 mod photos;
 mod process;
@@ -261,6 +262,11 @@ async fn main() -> anyhow::Result<()> {
 
     let mut app = Router::new()
         .route("/health", get(health::handlers::health))
+        // Legacy alias: compose files written by install.sh / install.ps1 health-check
+        // `/api/health`. It only ever "worked" through the SPA fallback (200 html);
+        // once unknown `/api/*` became a JSON 404 those instances would turn
+        // unhealthy, so the alias is the real handler now (TODO §2).
+        .route("/api/health", get(health::handlers::health))
         .route("/api/discover/info", get(health::handlers::discover_info))
         .nest("/api", routes::api_routes(state.clone()))
         // Security headers on all responses
@@ -312,9 +318,7 @@ async fn main() -> anyhow::Result<()> {
         let static_path = std::path::PathBuf::from(&config.web.static_root);
         if static_path.exists() {
             tracing::info!("Serving web frontend from {:?}", static_path);
-            app = app.fallback_service(tower_http::services::ServeDir::new(&static_path).fallback(
-                tower_http::services::ServeFile::new(static_path.join("index.html")),
-            ));
+            app = app.fallback_service(http_utils::spa_service(&static_path));
         } else {
             tracing::warn!(
                 "Web static root {:?} does not exist, skipping static file serving",
@@ -323,7 +327,25 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // N2: track every open request (including the static fallback above) so
+    // the watchdog can say what was in flight when HTTP stopped answering.
+    let inflight = diagnostics::inflight::Registry::global();
+    app = app.layer(axum::middleware::from_fn_with_state(
+        inflight.clone(),
+        diagnostics::inflight::track,
+    ));
+
     let addr: SocketAddr = format!("{}:{}", config.server.host, config.server.port).parse()?;
+
+    let probe = diagnostics::watchdog::probe_addr(
+        &config.server.host,
+        config.server.port,
+        config.tls.enabled,
+    );
+    if let Err(e) = diagnostics::watchdog::spawn(tokio::runtime::Handle::current(), probe, inflight)
+    {
+        tracing::error!("N2 watchdog thread failed to start (server continues without it): {e}");
+    }
 
     if config.tls.enabled {
         let cert_path = config

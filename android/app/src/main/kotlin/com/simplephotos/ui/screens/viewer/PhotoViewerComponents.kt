@@ -8,9 +8,6 @@ package com.simplephotos.ui.screens.viewer
 import android.net.Uri
 import android.util.Log
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -18,17 +15,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Density
@@ -64,6 +56,29 @@ internal data class CropInfo(
     val brightness: Float,
     val rotate: Int = 0
 )
+
+/**
+ * Parse a stored `crop_metadata` JSON (same shape on photos and secure items).
+ * Null for no metadata; a malformed value is logged and treated as none, so a
+ * bad row shows the unedited photo instead of breaking the page.
+ */
+internal fun parseCropInfo(cropMetadata: String?): CropInfo? {
+    if (cropMetadata.isNullOrEmpty()) return null
+    return try {
+        val json = JSONObject(cropMetadata)
+        CropInfo(
+            x = json.optDouble("x", 0.0).toFloat(),
+            y = json.optDouble("y", 0.0).toFloat(),
+            width = json.optDouble("width", 1.0).toFloat(),
+            height = json.optDouble("height", 1.0).toFloat(),
+            brightness = json.optDouble("brightness", 0.0).toFloat(),
+            rotate = json.optInt("rotate", 0)
+        )
+    } catch (e: org.json.JSONException) {
+        android.util.Log.w("PhotoViewer", "ignoring malformed crop_metadata: ${e.message}")
+        null
+    }
+}
 
 /** Result of [cropFit]: the graphicsLayer transform + the crop-rect clip insets
  *  (left/top/right/bottom, in container px) that confine the visible content to
@@ -291,150 +306,23 @@ internal fun PhotoPageContent(
     }
 
     // Parse crop metadata for zoom/brightness/rotation display
-    val cropInfo = remember(photo.cropMetadata) {
-        photo.cropMetadata?.let {
-            try {
-                val json = JSONObject(it)
-                CropInfo(
-                    x = json.optDouble("x", 0.0).toFloat(),
-                    y = json.optDouble("y", 0.0).toFloat(),
-                    width = json.optDouble("width", 1.0).toFloat(),
-                    height = json.optDouble("height", 1.0).toFloat(),
-                    brightness = json.optDouble("brightness", 0.0).toFloat(),
-                    rotate = json.optInt("rotate", 0)
-                )
-            } catch (_: Exception) { null }
-        }
-    }
+    val cropInfo = remember(photo.cropMetadata) { parseCropInfo(photo.cropMetadata) }
 
-    // Brightness color filter — use live edit value during edit mode, stored value otherwise
+    // Brightness — live edit value during edit mode, stored value otherwise
+    // (shared with the secure viewer, V5 — see ViewerEditDisplay.kt).
     val brightnessFilter = remember(cropInfo?.brightness, editMode, editBrightness) {
-        val bValue = if (editMode) editBrightness else (cropInfo?.brightness ?: 0f)
-        if (bValue != 0f) {
-            val b = 1f + bValue / 100f
-            ColorFilter.colorMatrix(ColorMatrix().apply {
-                setToScale(b, b, b, 1f)
-            })
-        } else null
+        editBrightnessFilter(cropInfo, editMode, editBrightness)
     }
 
-    // Rotation — use live edit value during edit mode, stored value otherwise
-    val rotationDegrees = if (editMode) editRotation.toFloat() else (cropInfo?.rotate ?: 0).toFloat()
-
-    // ── Zoom state (double-tap / pinch-to-zoom) ──────────────────────
-    var zoomScale by remember { mutableStateOf(1f) }
-    var zoomOffsetX by remember { mutableStateOf(0f) }
-    var zoomOffsetY by remember { mutableStateOf(0f) }
-
-    // Report zoom state up to the screen (which gates swipe-to-dismiss) and
-    // reset zoom when this page scrolls off-screen so a page never comes back
-    // still zoomed in. Keyed on the boolean so it only re-fires on toggle, not
-    // on every pinch increment. (#9)
-    val isZoomed = zoomScale > 1f
-    LaunchedEffect(isActivePage, isZoomed) {
-        if (!isActivePage && isZoomed) {
-            zoomScale = 1f
-            zoomOffsetX = 0f
-            zoomOffsetY = 0f
-        }
-        onZoomChange(isActivePage && isZoomed)
-    }
+    // ── Zoom (double-tap / pinch) — the shared viewer gesture layer (V4) ──
+    val zoom = rememberViewerZoomState(isActivePage, onZoomChange)
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
             .clipToBounds()
-            .pointerInput(Unit) {
-                // Custom gesture handler: only consume horizontal pans when
-                // zoomed in, so that HorizontalPager can still swipe pages
-                // at zoom 1×. Pinch-to-zoom (multi-touch) always works.
-                // NOTE: key must be Unit (not zoomScale) — using zoomScale
-                // as key restarts the coroutine on every scale change,
-                // killing the pinch gesture mid-flight.
-                awaitEachGesture {
-                    val firstDown = awaitFirstDown(requireUnconsumed = false)
-                    // Track whether a second pointer arrives (pinch gesture)
-                    var isMultiTouch = false
-                    var prevCentroid = firstDown.position
-                    var initialDist = 0f
-                    // Single-finger pan (while zoomed) must NOT consume events
-                    // until movement exceeds touch slop — otherwise a stationary
-                    // double-tap is swallowed (the sibling detectTapGestures sees
-                    // the consumed move as a cancel) and you can't zoom back out.
-                    // (#2)
-                    var panTriggered = false
-                    var panAccum = Offset.Zero
-                    val touchSlop = viewConfiguration.touchSlop
-
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val pressed = event.changes.filter { it.pressed }
-                        if (pressed.isEmpty()) break
-
-                        if (pressed.size >= 2) {
-                            isMultiTouch = true
-                            val c1 = pressed[0].position
-                            val c2 = pressed[1].position
-                            val dist = (c1 - c2).getDistance()
-                            if (initialDist == 0f) {
-                                initialDist = dist
-                                prevCentroid = Offset((c1.x + c2.x) / 2f, (c1.y + c2.y) / 2f)
-                            }
-                            val centroid = Offset((c1.x + c2.x) / 2f, (c1.y + c2.y) / 2f)
-                            val zoomFactor = if (initialDist > 0f) dist / initialDist else 1f
-                            val pan = centroid - prevCentroid
-
-                            val newScale = (zoomScale * zoomFactor).coerceIn(1f, 5f)
-                            if (newScale > 1f) {
-                                zoomOffsetX += pan.x
-                                zoomOffsetY += pan.y
-                            } else {
-                                zoomOffsetX = 0f
-                                zoomOffsetY = 0f
-                            }
-                            zoomScale = newScale
-                            initialDist = dist
-                            prevCentroid = centroid
-                            event.changes.forEach { it.consume() }
-                        } else if (zoomScale > 1f) {
-                            // Single finger pan while zoomed in. Defer consuming
-                            // until past touch slop so a tap/double-tap (which
-                            // barely moves) flows to the tap detector. (#2)
-                            val current = pressed[0].position
-                            val pan = current - prevCentroid
-                            prevCentroid = current
-                            if (!panTriggered) {
-                                panAccum += pan
-                                if (panAccum.getDistance() > touchSlop) panTriggered = true
-                            }
-                            if (panTriggered) {
-                                zoomOffsetX += pan.x
-                                zoomOffsetY += pan.y
-                                event.changes.forEach { it.consume() }
-                            }
-                        } else {
-                            // Single finger at zoom 1× — DON'T consume, let
-                            // HorizontalPager handle horizontal swiping
-                            prevCentroid = pressed[0].position
-                        }
-                    }
-                }
-            }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onToggleControls() },
-                    onDoubleTap = {
-                        if (zoomScale > 1f) {
-                            zoomScale = 1f
-                            zoomOffsetX = 0f
-                            zoomOffsetY = 0f
-                        } else {
-                            zoomScale = 2f
-                        }
-                    }
-                )
-            },
+            .viewerZoomGestures(zoom, onTap = onToggleControls),
         contentAlignment = Alignment.Center
     ) {
         // Compute crop zoom modifier — disabled in edit mode so overlay aligns correctly
@@ -445,102 +333,18 @@ internal fun PhotoPageContent(
         val baseW = if (intrinsicWidth > 0f) intrinsicWidth else (photo.width ?: 0).toFloat()
         val baseH = if (intrinsicHeight > 0f) intrinsicHeight else (photo.height ?: 0).toFloat()
 
-        val cropModifier = if (
-            !editMode && cropInfo != null && baseW > 0 && baseH > 0 &&
-            containerW > 0 && containerH > 0
-        ) {
-            // Contain-fit size of the FULL (un-rotated) image inside the
-            // container — the element the crop fractions are measured against
-            // (= what ContentScale.Fit renders; web: elW/elH).
-            val imgAspect = baseW / baseH
-            val containerAspect = containerW / containerH
-            val rendW: Float
-            val rendH: Float
-            if (imgAspect > containerAspect) {
-                rendW = containerW; rendH = containerW / imgAspect
-            } else {
-                rendH = containerH; rendW = containerH * imgAspect
-            }
-            // Fit the crop rect to the viewport, centre it, and CLIP to it (the
-            // old code skipped the clip — full-width/height crops then showed the
-            // whole image). Handles 0/90/180/270. See [cropFit].
-            val cf = cropFit(
-                cropInfo.x, cropInfo.y, cropInfo.width, cropInfo.height, cropInfo.rotate,
-                rendW, rendH, containerW, containerH
-            )
-            Modifier.graphicsLayer {
-                scaleX = cf.scale
-                scaleY = cf.scale
-                translationX = cf.tx
-                translationY = cf.ty
-                rotationZ = cf.rot
-                transformOrigin = TransformOrigin(0.5f, 0.5f)
-                // Clip is applied in the layer's pre-transform (local) space, so
-                // it confines the image to the crop rect before the fit transform
-                // runs — off-crop pixels are removed, not just shifted.
-                clip = true
-                shape = CropInsetShape(cf.insL, cf.insT, cf.insR, cf.insB)
-            }
-        } else if (!editMode && rotationDegrees != 0f) {
-            // No crop but has saved rotation — scale so rotated image fits container
-            val rot = rotationDegrees.toInt() % 360
-            val isSwapped = rot == 90 || rot == 270 || rot == -90 || rot == -270
-            if (isSwapped && baseW > 0 && baseH > 0 && containerW > 0 && containerH > 0) {
-                val origAspect = baseW / baseH
-                val containerAspect = containerW / containerH
-                val origRendW: Float; val origRendH: Float
-                if (origAspect > containerAspect) {
-                    origRendW = containerW; origRendH = containerW / origAspect
-                } else {
-                    origRendH = containerH; origRendW = containerH * origAspect
-                }
-                val rotScale = minOf(containerW / origRendH, containerH / origRendW)
-                Modifier.graphicsLayer {
-                    scaleX = rotScale; scaleY = rotScale
-                    rotationZ = rotationDegrees
-                }
-            } else {
-                Modifier.graphicsLayer { rotationZ = rotationDegrees }
-            }
-        } else Modifier
+        // Zoom bounds = what is visible at 1× (Q7).
+        val zoomContent = zoomContentSize(cropInfo, editMode, editRotation, baseW, baseH)
+        SideEffect {
+            zoom.updateBounds(zoomContent?.first ?: 0f, zoomContent?.second ?: 0f, containerW, containerH)
+        }
 
-        // Live rotation modifier for edit mode preview — includes scale so
-        // a 90°/270° rotated image fits within the container bounds
-        val editRotationModifier = if (editMode && rotationDegrees != 0f) {
-            val rot = rotationDegrees.toInt() % 360
-            val isSwapped = rot == 90 || rot == 270 || rot == -90 || rot == -270
-            if (isSwapped && baseW > 0 && baseH > 0 && containerW > 0 && containerH > 0) {
-                val origAspect = baseW / baseH
-                val containerAspect = containerW / containerH
-                val origRendW: Float; val origRendH: Float
-                if (origAspect > containerAspect) {
-                    origRendW = containerW; origRendH = containerW / origAspect
-                } else {
-                    origRendH = containerH; origRendW = containerH * origAspect
-                }
-                // Scale so the rotated bounding box (swapped W↔H) fits the container
-                val rotScale = minOf(containerW / origRendH, containerH / origRendW)
-                Modifier.graphicsLayer {
-                    scaleX = rotScale; scaleY = rotScale
-                    rotationZ = rotationDegrees
-                }
-            } else {
-                Modifier.graphicsLayer { rotationZ = rotationDegrees }
-            }
-        } else Modifier
-
-        // Zoom modifier — applied on top of crop transform
-        val zoomModifier = if (zoomScale > 1f) {
-            Modifier.graphicsLayer {
-                scaleX = zoomScale
-                scaleY = zoomScale
-                translationX = zoomOffsetX
-                translationY = zoomOffsetY
-            }
-        } else Modifier
-
-        // Combined: crop first, then edit rotation, then zoom
-        val combinedModifier = cropModifier.then(editRotationModifier).then(zoomModifier)
+        // Stored crop / rotation while viewing, live rotation while editing
+        // (shared with the secure viewer, V5); the zoom is the OUTER layer, so it
+        // works in screen px on the already crop-fitted photo (Q7).
+        val combinedModifier = Modifier
+            .viewerZoomTransform(zoom)
+            .editDisplay(cropInfo, editMode, editRotation, baseW, baseH, containerW, containerH)
 
         when {
             // Loading encrypted content

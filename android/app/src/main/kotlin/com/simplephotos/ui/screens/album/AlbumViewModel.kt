@@ -10,8 +10,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.simplephotos.data.SecureBlobIds
+import com.simplephotos.data.album.AlbumMemberIndex
+import com.simplephotos.data.album.albumCover
 import com.simplephotos.data.collapseBursts
 import com.simplephotos.data.excludeSecure
+import com.simplephotos.data.loadWithRetry
 import com.simplephotos.data.local.entities.AlbumEntity
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.remote.dto.FaceCluster
@@ -22,13 +25,18 @@ import com.simplephotos.data.remote.dto.SharedAlbumInfo
 import com.simplephotos.data.repository.AiRepository
 import com.simplephotos.data.repository.AlbumRepository
 import com.simplephotos.data.repository.AuthRepository
+import com.simplephotos.data.repository.DiagnosticRepository
 import com.simplephotos.data.repository.GeoRepository
 import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.data.repository.SecureGalleryRepository
 import com.simplephotos.data.repository.SharingRepository
 import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_USERNAME
+import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_DIAGNOSTIC_LOGGING
+import com.simplephotos.sync.DiagnosticLogger
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,6 +55,8 @@ class AlbumViewModel @Inject constructor(
     private val aiRepository: AiRepository,
     private val geoRepository: GeoRepository,
     private val secureGalleryRepository: SecureGalleryRepository,
+    private val diagnosticRepository: DiagnosticRepository,
+    private val discoverCache: com.simplephotos.data.repository.DiscoverCache,
     val dataStore: DataStore<Preferences>
 ) : ViewModel() {
     val albums = albumRepository.getAllAlbums()
@@ -130,6 +140,8 @@ class AlbumViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            // D2: paint the last Discover lists at once; refresh() replaces them.
+            showCachedDiscover()
             try {
                 val prefs = dataStore.data.first()
                 username = prefs[KEY_USERNAME] ?: ""
@@ -236,14 +248,83 @@ class AlbumViewModel @Inject constructor(
         }
     }
 
+    // N7: these used to load once inside empty catches, so a server busy
+    // processing (the lists 500'd) dropped the section with no trace. Each now
+    // retries, keeps what is shown, and reports every failure to client_logs.
+    // The four load concurrently so one section's retries don't hold the rest.
     private fun loadDiscoverSections() {
         viewModelScope.launch {
-            try { peopleClusters = withContext(Dispatchers.IO) { aiRepository.listFaceClusters() } } catch (_: Exception) {}
-            try { petClusters = withContext(Dispatchers.IO) { aiRepository.listPetClusters() } } catch (_: Exception) {}
-            try { memories = withContext(Dispatchers.IO) { geoRepository.listMemories() } } catch (_: Exception) {}
-            try { trips = withContext(Dispatchers.IO) { geoRepository.listTrips() } } catch (_: Exception) {}
+            val loggingEnabled = dataStore.data.first()[KEY_DIAGNOSTIC_LOGGING] ?: false
+            val diag = diagnosticRepository.createLogger(loggingEnabled)
+            try {
+                coroutineScope {
+                    // Each success is shown AND cached for the next open (D2); a
+                    // failure keeps what is shown — cached or previous (N7).
+                    launch {
+                        loadSection(diag, "people") { aiRepository.listFaceClusters() }?.let { v ->
+                            peopleClusters = v; cacheDiscover { it.copy(people = v) }
+                        }
+                    }
+                    launch {
+                        loadSection(diag, "pets") { aiRepository.listPetClusters() }?.let { v ->
+                            petClusters = v; cacheDiscover { it.copy(pets = v) }
+                        }
+                    }
+                    launch {
+                        loadSection(diag, "memories") { geoRepository.listMemories() }?.let { v ->
+                            memories = v; cacheDiscover { it.copy(memories = v) }
+                        }
+                    }
+                    launch {
+                        loadSection(diag, "trips") { geoRepository.listTrips() }?.let { v ->
+                            trips = v; cacheDiscover { it.copy(trips = v) }
+                        }
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) { diag.flush() }
+            }
         }
     }
+
+    /**
+     * Show the cached Discover lists (D2). Only fills sections still empty, so a
+     * network result that landed first is never overwritten by older data.
+     */
+    private suspend fun showCachedDiscover() {
+        val snap = withContext(Dispatchers.IO) { discoverCache.file.read() } ?: return
+        snap.people?.let { if (peopleClusters.isEmpty()) peopleClusters = it }
+        snap.pets?.let { if (petClusters.isEmpty()) petClusters = it }
+        snap.memories?.let { if (memories.isEmpty()) memories = it }
+        snap.trips?.let { if (trips.isEmpty()) trips = it }
+        android.util.Log.d(
+            "AlbumViewModel",
+            "Discover cache shown: people=${snap.people?.size} pets=${snap.pets?.size} " +
+                "memories=${snap.memories?.size} trips=${snap.trips?.size}"
+        )
+    }
+
+    private suspend fun cacheDiscover(change: (com.simplephotos.data.repository.DiscoverSnapshot) -> com.simplephotos.data.repository.DiscoverSnapshot) {
+        withContext(Dispatchers.IO) { discoverCache.file.update(change) }
+    }
+
+    private suspend fun <T> loadSection(
+        diag: DiagnosticLogger,
+        section: String,
+        load: suspend () -> T,
+    ): T? = loadWithRetry(
+        onError = { e, attempt, willRetry ->
+            diag.warn(
+                "AlbumViewModel",
+                "$section list failed",
+                mapOf(
+                    "attempt" to attempt.toString(),
+                    "willRetry" to willRetry.toString(),
+                    "error" to (e.message ?: e.javaClass.simpleName),
+                )
+            )
+        }
+    ) { withContext(Dispatchers.IO) { load() } }
 
     // Suspending, not self-launching: `refresh()` sequences this between the
     // server sync and the per-album count pass, which only works if awaiting it
@@ -253,7 +334,7 @@ class AlbumViewModel @Inject constructor(
         //
         // This used to prefer the local mirror whenever Room held anything, and
         // treat the summary as a cold-start fallback. That is why Android and web
-        // disagreed: `getAllPhotos()` is the whole Room table, so it counted
+        // disagreed: `getAllPhotos()` (since renamed) was the whole Room table, so it counted
         // device-captured rows the server has never seen, while web counted only
         // rows carrying an encrypted blob. Neither equalled the library.
         //
@@ -263,7 +344,7 @@ class AlbumViewModel @Inject constructor(
         // total written, then overwritten by the local count) cannot recur.
         val allPhotos = try {
             withContext(Dispatchers.IO) {
-                photoRepository.getAllPhotos().first()
+                photoRepository.getLibraryPhotos().first()
             }.excludeSecure(secureBlobIds) // secured photos are hidden from the
             // main gallery + smart grids, so they must not be counted here (#16).
         } catch (e: Exception) {
@@ -345,7 +426,7 @@ class AlbumViewModel @Inject constructor(
     suspend fun loadCoverPhotos(albums: List<AlbumEntity>) {
         // One mirror read, reused for every album — no per-album queries.
         val mirror = try {
-            withContext(Dispatchers.IO) { photoRepository.getAllPhotos().first() }
+            withContext(Dispatchers.IO) { photoRepository.getLibraryPhotos().first() }
         } catch (e: Exception) {
             android.util.Log.w("AlbumViewModel", "album counts: mirror read failed: ${e.message}")
             return
@@ -357,21 +438,24 @@ class AlbumViewModel @Inject constructor(
         // `cachedCount` until the mirror arrives.
         if (mirror.isEmpty()) return
 
-        val photoByBlobId = HashMap<String, PhotoEntity>(mirror.size)
-        for (p in mirror) p.serverBlobId?.let { photoByBlobId[it] = p }
-        val mirrorBlobIds = photoByBlobId.keys
+        // Indexed by blob id AND photo id: a manifest written on web names its
+        // members by photo id (O9).
+        val index = AlbumMemberIndex(mirror)
 
         val covers = mutableMapOf<String, PhotoEntity>()
         val counts = mutableMapOf<String, Int>()
         for (album in albums) {
             counts[album.localId] = AlbumRepository.visibleMemberCount(
                 album.photoBlobIds,
-                mirrorBlobIds,
+                index,
                 secureBlobIds,
             )
-            album.photoBlobIds
-                .firstOrNull { it !in secureBlobIds && it in mirrorBlobIds }
-                ?.let { blobId -> photoByBlobId[blobId]?.let { covers[album.localId] = it } }
+            // The chosen cover while it is still a visible member, else the
+            // first (Q4).
+            albumCover(
+                index.members(album.photoBlobIds).excludeSecure(secureBlobIds),
+                album.coverPhotoLocalId,
+            )?.let { covers[album.localId] = it }
         }
         // `mutableStateOf` compares structurally, so re-publishing an identical
         // map is already a no-op for Compose — no recomposition, no flicker.

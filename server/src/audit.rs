@@ -126,6 +126,12 @@ pub enum AuditEvent {
     PhotoFavorite,
     /// Photo crop metadata updated
     PhotoCropSet,
+    /// Batch photo-date repair applied or undone (TODO §4b P1b)
+    PhotoDateRepair,
+    /// People repair (face re-cluster) applied or undone (TODO §4g N8c)
+    FaceRecluster,
+    /// Pets rebuilt on the new detector, or the rebuild undone (TODO §1 O3)
+    PetRebuild,
 
     // ── Tags ─────────────────────────────────────────────────────────
     /// Tag added to a photo
@@ -252,6 +258,9 @@ impl AuditEvent {
             AuditEvent::PhotoRegister => "photo_register",
             AuditEvent::PhotoFavorite => "photo_favorite",
             AuditEvent::PhotoCropSet => "photo_crop_set",
+            AuditEvent::PhotoDateRepair => "photo_date_repair",
+            AuditEvent::FaceRecluster => "face_recluster",
+            AuditEvent::PetRebuild => "pet_rebuild",
             // Tags
             AuditEvent::TagAdd => "tag_add",
             AuditEvent::TagRemove => "tag_remove",

@@ -2,13 +2,27 @@
  * Hook that encapsulates media loading logic for the Viewer page.
  *
  * Handles encrypted-mode (download + decrypt) media loading, with IndexedDB
- * caching for instant display on return visits and cross-session persistence.
+ * caching for instant display on return visits and cross-session persistence —
+ * main-library photos only: a secure photo is never read from or written to
+ * disk (Q13, `gallery/cache/fullPhotoStore.ts`).
+ * Video and audio the caller can name in advance are STREAMED instead
+ * (`/api/blobs/{id}/stream`, O11): the first frame no longer waits for the
+ * whole file — see `api/mediaStream.ts`.
  */
 import { useState, useCallback, useRef } from "react";
 import { api } from "../api/client";
 import { decryptPhotoBlobToBlob } from "../crypto/blobEnvelope";
 import { db, type MediaType } from "../db";
+import { persistFullPhoto, readFullPhoto } from "../gallery/cache/fullPhotoStore";
 import { diagnosticLogger } from "../utils/diagnosticLogger";
+import {
+  currentStreamTokens,
+  planViewerLoad,
+  refreshedStreamUrl,
+  shouldRetryStream,
+  streamBlobIdOf,
+  type MediaHint,
+} from "../api/mediaStream";
 import type { MediaPayload, PreloadEntry, CropMetadata, PhotoInfoData } from "../types/media";
 export type { MediaPayload, PreloadEntry, CropMetadata, PhotoInfoData };
 
@@ -29,12 +43,26 @@ interface UseViewerMediaResult {
   setError: React.Dispatch<React.SetStateAction<string>>;
   videoError: boolean;
   setVideoError: React.Dispatch<React.SetStateAction<boolean>>;
-  loadEncryptedMedia: (blobId: string) => Promise<void>;
+  /**
+   * Open a blob. `hint` is what the caller already knows (the `db.photos` row,
+   * or the secure item); a video/audio hint streams instead of downloading.
+   */
+  loadEncryptedMedia: (blobId: string, hint?: MediaHint) => Promise<void>;
+  /**
+   * A media element playing a stream URL failed. Refreshes the token once and
+   * returns the replacement URL (already applied to `mediaUrl` when `src` is
+   * the viewer's own), or null when the error should be shown.
+   */
+  retryStream: (src: string, errorCode: number | null | undefined) => Promise<string | null>;
+  /** The player has metadata: logs time-to-ready and re-arms the retry. */
+  noteMediaReady: (src: string) => void;
   preloadCacheRef: React.MutableRefObject<Map<string, PreloadEntry>>;
 }
 
 export default function useViewerMedia(
   preloadCache: React.MutableRefObject<Map<string, PreloadEntry>>,
+  /** Opened from the Secure Gallery: decrypted bytes stay in memory (Q13). */
+  secure: boolean,
 ): UseViewerMediaResult {
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -45,9 +73,14 @@ export default function useViewerMedia(
   const [error, setError] = useState("");
   const [videoError, setVideoError] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  // When the current stream was opened, for the time-to-ready log (O11(5):
+  // no client logged a video load at all, so there was nothing to measure).
+  const streamOpenedRef = useRef<{ blobId: string; at: number } | null>(null);
+  // Blob id already retried since its last successful load — one retry each.
+  const retriedRef = useRef<string | null>(null);
 
   /** Load media — check IndexedDB cache first, then download + decrypt. */
-  const loadEncryptedMedia = useCallback(async (blobId: string) => {
+  const loadEncryptedMedia = useCallback(async (blobId: string, hint?: MediaHint) => {
     // Abort any in-flight download before starting a new one
     if (abortRef.current) {
       abortRef.current.abort();
@@ -68,8 +101,8 @@ export default function useViewerMedia(
     setLoading(true);
     setError("");
     try {
-      // Check IndexedDB full-photo cache for instant display
-      const idbCached = await db.fullPhotos?.get(blobId);
+      // Check IndexedDB full-photo cache for instant display (never for secure)
+      const idbCached = await readFullPhoto(blobId, { secure });
       if (idbCached?.data) {
         const blob = new Blob([idbCached.data], { type: idbCached.mimeType });
         const url = URL.createObjectURL(blob);
@@ -95,6 +128,35 @@ export default function useViewerMedia(
         setPreviewUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
         setLoading(false);
         return;
+      }
+
+      // Video/audio: let the element stream it. Only the bytes it plays are
+      // fetched, and the server decrypts just those frames.
+      const plan = planViewerLoad(blobId, hint, currentStreamTokens());
+      if (plan.kind === "stream") {
+        if (controller.signal.aborted) return;
+        streamOpenedRef.current = { blobId, at: performance.now() };
+        retriedRef.current = null;
+        setFilename(plan.filename);
+        setMimeType(plan.mimeType);
+        setMediaType(plan.mediaType);
+        setMediaUrl(plan.url);
+        const cachedEntry = await db.photos.get(blobId);
+        let streamCrop = null;
+        if (cachedEntry?.cropData) {
+          try { streamCrop = JSON.parse(cachedEntry.cropData); } catch { /* ignore */ }
+        }
+        preloadCache.current.set(blobId, {
+          url: plan.url, filename: plan.filename, mimeType: plan.mimeType,
+          mediaType: plan.mediaType, cropData: streamCrop,
+          isFavorite: cachedEntry?.isFavorite ?? false,
+        });
+        diagnosticLogger.info("VIEWER", `Streaming ${plan.mediaType} ${blobId}`);
+        setPreviewUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
+        return;
+      }
+      if (hint?.mediaType === "video" || hint?.mediaType === "audio") {
+        diagnosticLogger.warn("VIEWER", `Cannot stream ${blobId} (${plan.reason}) — downloading whole`);
       }
 
       // Cache miss — download, decrypt, display
@@ -153,19 +215,17 @@ export default function useViewerMedia(
         isFavorite: photoIsFavorite,
       });
 
-      // Cache decrypted data in IndexedDB for cross-session persistence.
-      // Only materialize the bytes for reasonably small media — large videos
-      // skip the cache, so the giant payload never lands on the JS heap.
-      if (blob.size < 50 * 1024 * 1024) {
-        try {
-          const data = await blob.arrayBuffer();
-          await db.fullPhotos?.put({
-            photoId: blobId, filename: payload.filename, mimeType: payload.mime_type,
-            mediaType: resolvedType, cropData: cachedEntry?.cropData ?? undefined,
-            isFavorite: photoIsFavorite, data, cachedAt: Date.now(),
-          });
-        } catch { /* non-fatal */ }
-      }
+      // Cache decrypted data in IndexedDB for cross-session persistence — a
+      // main-library photo only (a secure item has no `db.photos` row), and
+      // only under the size cap, so a giant video never lands on the JS heap.
+      await persistFullPhoto(
+        {
+          photoId: blobId, filename: payload.filename, mimeType: payload.mime_type,
+          mediaType: resolvedType, cropData: cachedEntry?.cropData ?? undefined,
+          isFavorite: photoIsFavorite, data: blob,
+        },
+        { secure, libraryRow: cachedEntry !== undefined },
+      );
 
       // Revoke the preview now that full media is ready
       setPreviewUrl((prev) => { if (prev) URL.revokeObjectURL(prev); return null; });
@@ -189,7 +249,43 @@ export default function useViewerMedia(
         setLoading(false);
       }
     }
-  }, [preloadCache]);
+  }, [preloadCache, secure]);
+
+  const retryStream = useCallback(
+    async (src: string, errorCode: number | null | undefined): Promise<string | null> => {
+      const blobId = streamBlobIdOf(src);
+      if (!shouldRetryStream(src, errorCode, retriedRef.current)) {
+        diagnosticLogger.error("VIEWER", `Player failed on ${blobId ?? "non-stream source"}`, {
+          media_error: errorCode ?? null,
+          retried: retriedRef.current === blobId,
+        });
+        return null;
+      }
+      retriedRef.current = blobId;
+      diagnosticLogger.info("VIEWER", `Stream ${blobId} failed (media error ${errorCode}) — refreshing token`);
+      const fresh = await refreshedStreamUrl(src);
+      if (!fresh || !blobId) return null;
+      // Swap the viewer's own URL; a rung's URL is its caller's to apply.
+      setMediaUrl((prev) => (streamBlobIdOf(prev) === blobId ? fresh : prev));
+      const entry = preloadCache.current.get(blobId);
+      if (entry && streamBlobIdOf(entry.url) === blobId) preloadCache.current.set(blobId, { ...entry, url: fresh });
+      return fresh;
+    },
+    [preloadCache],
+  );
+
+  const noteMediaReady = useCallback((src: string) => {
+    const blobId = streamBlobIdOf(src);
+    if (!blobId) return;
+    retriedRef.current = null;
+    const opened = streamOpenedRef.current;
+    if (opened?.blobId === blobId) {
+      streamOpenedRef.current = null;
+      diagnosticLogger.info("VIEWER", `Video ready ${blobId}`, {
+        ms_to_metadata: Math.round(performance.now() - opened.at),
+      });
+    }
+  }, []);
 
   return {
     mediaUrl, setMediaUrl,
@@ -201,6 +297,8 @@ export default function useViewerMedia(
     error, setError,
     videoError, setVideoError,
     loadEncryptedMedia,
+    retryStream,
+    noteMediaReady,
     preloadCacheRef: preloadCache,
   };
 }

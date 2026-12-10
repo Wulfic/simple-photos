@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as lazyItems
@@ -37,6 +38,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -49,12 +53,14 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
+import com.simplephotos.data.album.PHOTO_FEED_ORDER
 import com.simplephotos.ui.components.CloudBackupBadge
 import com.simplephotos.ui.components.TileSelectionCircle
 import com.simplephotos.ui.components.rememberGalleryRowHeight
 import com.simplephotos.ui.components.rememberThumbnailRequest
 import com.simplephotos.ui.components.canCompare
 import com.simplephotos.ui.components.compareTargets
+import com.simplephotos.ui.components.fastScrollLabel
 import com.simplephotos.data.collapseBursts
 import com.simplephotos.data.excludeSecure
 import com.simplephotos.data.local.AppDatabase
@@ -66,7 +72,6 @@ import com.simplephotos.data.repository.AlbumRepository
 import com.simplephotos.data.repository.AuthRepository
 import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.sync.DiagnosticLogger
-import com.simplephotos.sync.SyncScheduler
 import com.simplephotos.ui.components.ActiveTab
 import com.simplephotos.ui.components.AlbumPickerDialog
 import com.simplephotos.ui.components.AppHeader
@@ -149,8 +154,7 @@ fun GalleryScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> -> viewModel.importFromUris(uris, context) }
 
-    LaunchedEffect(Unit) { try { SyncScheduler.schedule(context) } catch (_: Exception) {} }
-    LaunchedEffect(Unit) { viewModel.syncFromServer(); try { SyncScheduler.triggerNow(context) } catch (_: Exception) {} }
+    LaunchedEffect(Unit) { viewModel.syncFromServer(); viewModel.startBackups(context) }
     LaunchedEffect(Unit) { viewModel.sendDiagnosticReport(context) }
 
     Scaffold(
@@ -358,7 +362,7 @@ fun GalleryScreen(
                     // tile with a "BURST N" badge instead of N separate tiles.
                     val photoItems = remember(collapsedPhotos) {
                         collapsedPhotos
-                            .sortedWith(compareByDescending<PhotoEntity> { it.takenAt }.thenBy { it.filename })
+                            .sortedWith(PHOTO_FEED_ORDER)
                     }
 
                     // Compute which photo indices start a new day group
@@ -377,9 +381,13 @@ fun GalleryScreen(
                         // The grid clamps to [0.3, 4] internally.
                         getAspectRatio = { p -> effectiveAspectRatio(p) },
                         getKey = { it.localId },
+                        anchor = viewModel.gridAnchor,
                         targetRowHeight = targetRowHeight,
                         gap = 2.dp,
                         breakBefore = dayBreakIndices,
+                        scrollLabel = { p -> fastScrollLabel(null, p.takenAt, p.filename) },
+                        // Stop the thumb above the + FAB (56dp + its 16dp margin).
+                        scrollbarBottomInset = if (viewModel.isSelectionMode) 0.dp else 80.dp,
                         headerBefore = { itemIndex ->
                             val photo = photoItems[itemIndex]
                             val header = headerMap[photo.localId]
@@ -387,7 +395,6 @@ fun GalleryScreen(
                                 DayHeader(
                                     dateLabel = header.dateLabel,
                                     shortLabel = header.shortLabel,
-                                    isSelectionMode = viewModel.isSelectionMode,
                                     allSelected = header.photoIds.all { it in viewModel.selectedIds },
                                     onSelectDay = { viewModel.selectDay(header.photoIds) }
                                 )
@@ -437,6 +444,7 @@ fun GalleryScreen(
 
     // ── Album Picker Dialog ─────────────────────────────────────────────────
     if (showAlbumPicker) {
+        LaunchedEffect(Unit) { viewModel.sharedAdd.loadTargets() }
         AlbumPickerDialog(
             albums = albums,
             onDismiss = { showAlbumPicker = false },
@@ -447,25 +455,36 @@ fun GalleryScreen(
             onCreateAlbum = { name ->
                 viewModel.createAlbumAndAddSelected(name)
                 showAlbumPicker = false
-            }
+            },
+            sharedAlbums = viewModel.sharedAdd.targets,
+            onSharedAlbumSelected = { album ->
+                viewModel.sharedAdd.add(album, viewModel.selectedIds.toSet()) { viewModel.clearSelection() }
+                showAlbumPicker = false
+            },
         )
     }
+    com.simplephotos.ui.components.SharedAddNotice(viewModel.sharedAdd)
 }
 
 // ── Day Header ──────────────────────────────────────────────────────────────
 
+/**
+ * Day header with a select-all-for-day circle (Q2, port of the web Gallery's
+ * day circle). The circle is always shown — one tap selects every item of the
+ * day and enters selection mode; tapping a fully-selected day deselects it
+ * (both via [onSelectDay] → `SelectionState.toggleGroup`).
+ */
 @Composable
-private fun DayHeader(
+internal fun DayHeader(
     dateLabel: String,
     shortLabel: String,
-    isSelectionMode: Boolean,
     allSelected: Boolean,
     onSelectDay: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -476,31 +495,49 @@ private fun DayHeader(
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f)
         )
-        // Day select bubble
-        if (isSelectionMode) {
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(onClick = onSelectDay),
-                color = if (allSelected)
-                    Color(0xFF22C55E).copy(alpha = 0.15f)
-                else
-                    MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text(
-                    // Name the day in the chip so it's clear which day is being
-                    // selected mid-scroll (todo1 #2).
-                    if (allSelected) "Selected" else "Select $shortLabel",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (allSelected) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        // Name the day so a screen reader (and the test) knows which day the
+        // circle selects mid-scroll — same labels as the web aria-label.
+        val description = if (allSelected) "Deselect all on $shortLabel" else "Select all on $shortLabel"
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .toggleable(
+                    value = allSelected,
+                    role = Role.Checkbox,
+                    onValueChange = { onSelectDay() }
                 )
+                .semantics { contentDescription = description },
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (allSelected) DaySelectGreen else Color.Transparent)
+                    .border(
+                        width = 2.dp,
+                        color = if (allSelected) DaySelectGreen
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (allSelected) {
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
     }
 }
+
+/** Same green as the tile selection circle / web accent. */
+private val DaySelectGreen = Color(0xFF22C55E)
 
 /**
  * Visual (width/height) aspect ratio of a photo, accounting for a saved crop and
@@ -550,17 +587,20 @@ private fun MediaTile(
             )
     ) {
         val isGif = photo.mediaType == "gif"
-        val imageModel: Any? = when {
-            // GIFs: prefer local file so Coil's GifDecoder can animate them.
-            // Parse content:// URIs so Coil resolves them via ContentResolver.
-            isGif && photo.localPath != null -> Uri.parse(photo.localPath)
-            // Server-synced GIFs: the thumbnail IS an animated GIF (saved with
-            // .gif extension) — use it so Coil's GifDecoder can animate it.
-            isGif && photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.thumbnailPath != null -> File(photo.thumbnailPath)
-            photo.localPath != null -> Uri.parse(photo.localPath)
-            else -> null
-        }
+        // GIFs animate from whatever source can (G): the local original, an
+        // animated thumbnail, or — for a phone upload whose thumbnail is a still
+        // JPEG — the full GIF, cached once on disk. See GifTileSource.
+        val imageModel: Any? = com.simplephotos.ui.components.rememberGridImageModel(
+            mediaType = photo.mediaType,
+            localPath = photo.localPath,
+            thumbnailPath = photo.thumbnailPath,
+            serverBlobId = photo.serverBlobId,
+            fallback = when {
+                photo.thumbnailPath != null -> File(photo.thumbnailPath)
+                photo.localPath != null -> Uri.parse(photo.localPath)
+                else -> null
+            },
+        )
 
         if (imageModel != null) {
             val density = LocalDensity.current

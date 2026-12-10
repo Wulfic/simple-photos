@@ -17,10 +17,10 @@ use tokio::time;
 use tracing;
 
 use crate::ai::animal;
-use crate::ai::clustering;
 use crate::ai::engine::AiEngine;
 use crate::ai::face;
 use crate::ai::object;
+use crate::ai::pet_pipeline;
 use crate::ai::tagging;
 use crate::config::AiConfig;
 use crate::state::AiHealth;
@@ -51,6 +51,9 @@ const MAX_DECODE_ALLOC_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 /// flight. Clustering is O(n²) over a user's *entire* face set; without this it
 /// re-ran after every batch and pegged the CPU during large imports (item #16).
 const CLUSTER_COOLDOWN: Duration = Duration::from_secs(120);
+/// After a pet backfill batch found nothing to scan, wait this long before
+/// asking again (the query walks every processed photo).
+const BACKFILL_IDLE_RECHECK: Duration = Duration::from_secs(60);
 
 /// Spawn the background AI processor task.
 ///
@@ -118,6 +121,11 @@ pub fn spawn_ai_processor(
         //                      by the cooldown; flush once the queue drains.
         let mut last_cluster: Option<Instant> = None;
         let mut clustering_dirty = false;
+        // Pet backfill (O3) state: its own clustering throttle, and when to
+        // look for unscanned photos again once there were none.
+        let mut last_pet_cluster: Option<Instant> = None;
+        let mut pets_dirty = false;
+        let mut next_backfill_check: Option<Instant> = None;
 
         loop {
             // Defer AI work while the import → encrypt → convert pipeline is
@@ -162,6 +170,44 @@ pub fn spawn_ai_processor(
                         run_clustering_pass(&pool, &config).await;
                         last_cluster = Some(Instant::now());
                         clustering_dirty = false;
+                    } else if next_backfill_check.is_none_or(|t| Instant::now() >= t) {
+                        // Main queue empty: run the pet detector over photos
+                        // processed before O3, one batch per tick.
+                        active.store(true, Ordering::Relaxed);
+                        let r = pet_pipeline::backfill_batch(
+                            &pool,
+                            &storage_root,
+                            &jwt_secret,
+                            batch_size,
+                            config.enabled,
+                            || engine.ensure_models_loaded(),
+                        )
+                        .await;
+                        active.store(false, Ordering::Relaxed);
+                        match r {
+                            Ok(n) if n > 0 => {
+                                pets_dirty = true;
+                                if last_pet_cluster.is_none_or(|t| t.elapsed() >= CLUSTER_COOLDOWN)
+                                {
+                                    run_pet_clustering_pass(&pool).await;
+                                    last_pet_cluster = Some(Instant::now());
+                                    pets_dirty = false;
+                                }
+                            }
+                            Ok(_) => {
+                                if pets_dirty {
+                                    run_pet_clustering_pass(&pool).await;
+                                    last_pet_cluster = Some(Instant::now());
+                                    pets_dirty = false;
+                                }
+                                // Nothing left: look again in a minute, not every tick.
+                                next_backfill_check = Some(Instant::now() + BACKFILL_IDLE_RECHECK);
+                            }
+                            Err(e) => {
+                                tracing::warn!("AI processor: pet backfill batch failed: {e}");
+                                next_backfill_check = Some(Instant::now() + BACKFILL_IDLE_RECHECK);
+                            }
+                        }
                     }
                 }
                 Err(e) => {
@@ -355,23 +401,34 @@ async fn run_clustering_pass(pool: &SqlitePool, config: &AiConfig) {
         Err(e) => tracing::warn!("AI processor: could not list users for clustering: {}", e),
     }
 
-    // Pets.
+    run_pet_clustering_pass(pool).await;
+}
+
+/// Place new-model pet detections for every user that has some unplaced
+/// (O3). Per-user failures are logged and skipped.
+async fn run_pet_clustering_pass(pool: &SqlitePool) {
+    // Pets (O3): only new-model rows; a library still showing its old pets
+    // waits for `/ai/pets/rebuild` (the pass reports it and does nothing).
     match sqlx::query_as::<_, (String,)>(
-        "SELECT DISTINCT user_id FROM pet_detections WHERE cluster_id IS NULL",
+        "SELECT DISTINCT user_id FROM pet_detections WHERE cluster_id IS NULL AND model = ?1",
     )
+    .bind(animal::MODEL)
     .fetch_all(pool)
     .await
     {
         Ok(users) => {
             for (user_id,) in &users {
-                if let Err(e) =
-                    run_pet_clustering(pool, user_id, config.pet_similarity_threshold).await
-                {
-                    tracing::warn!(
+                match pet_pipeline::assign_new_pets(pool, user_id).await {
+                    Ok(r) if r.waiting_for_rebuild => tracing::debug!(
+                        user_id = %user_id,
+                        "AI pet clustering: library not switched to the new pets yet — waiting for rebuild"
+                    ),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(
                         "AI processor: pet clustering failed for user {}: {}",
                         user_id,
                         e
-                    );
+                    ),
                 }
             }
         }
@@ -395,43 +452,12 @@ async fn process_single_photo(
     filename: &str,
 ) -> anyhow::Result<(usize, usize)> {
     // Load the photo file (plain or encrypted)
-    let row: Option<(
-        String,
-        Option<String>,
-        String,
-        i64,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
-        "SELECT file_path, encrypted_blob_id, media_type, size_bytes, thumb_path, \
-             encrypted_thumb_blob_id FROM photos WHERE id = ?1 AND user_id = ?2",
-    )
-    .bind(photo_id)
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await?;
-
-    let (file_path, encrypted_blob_id, media_type, size_bytes, thumb_path, encrypted_thumb_blob_id) =
-        match row {
-            Some(r) => r,
-            None => {
-                tracing::debug!(photo_id = %photo_id, "AI: photo not found in DB, skipping");
-                mark_processed(pool, photo_id, user_id).await?;
-                return Ok((0, 0));
-            }
-        };
-
-    // ── Choose the decode source ──────────────────────────────────────────
-    // Videos must NEVER be read in full here: a single video blob can be
-    // several GB, and decrypting it whole into RAM just to hand it to
-    // `image::load_from_memory` (which can't decode video anyway) OOM-kills the
-    // server on large libraries — the root cause of issues #5 and #13. Run
-    // detection on the already-generated poster thumbnail instead. Oversized
-    // still images take the same path as a safety net against pathological
-    // multi-hundred-MP files.
-    const MAX_FULL_DECODE_BYTES: i64 = 128 * 1024 * 1024; // 128 MiB
-    let is_video = media_type.eq_ignore_ascii_case("video");
-    let oversized = size_bytes > MAX_FULL_DECODE_BYTES;
+    let Some(row) = load_media_row(pool, photo_id, user_id).await? else {
+        tracing::debug!(photo_id = %photo_id, "AI: photo not found in DB, skipping");
+        mark_processed(pool, photo_id, user_id).await?;
+        return Ok((0, 0));
+    };
+    let is_video = row.media_type.eq_ignore_ascii_case("video");
 
     // item #8: for videos, first try the frame ~5 s in (sliding ±2 s) that
     // actually contains a face — decoded directly, far better than the poster
@@ -443,8 +469,8 @@ async fn process_single_photo(
                 pool,
                 storage_root,
                 jwt_secret,
-                &file_path,
-                encrypted_blob_id.as_deref(),
+                &row.file_path,
+                row.encrypted_blob_id.as_deref(),
                 user_id,
                 config.face_confidence,
                 config.allow_heuristic_fallback,
@@ -466,138 +492,17 @@ async fn process_single_photo(
         );
         (frame_img, Some(faces))
     } else {
-        // `full_still` = a still image we intend to full-decode (not already
-        // routed to a thumbnail for being a video or byte-oversized). Only these
-        // need the pixel-count decode-bomb guard below.
-        let full_still = !(is_video || oversized);
-        // Read the image bytes: thumbnail for video/oversized, else full media.
-        let mut image_bytes = if is_video || oversized {
-            match load_thumbnail_bytes(
-                pool,
-                storage_root,
-                jwt_secret,
-                thumb_path.as_deref(),
-                encrypted_thumb_blob_id.as_deref(),
-                user_id,
-            )
-            .await
-            {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => {
-                    tracing::debug!(
-                        photo_id = %photo_id, is_video, oversized,
-                        "AI: no thumbnail for video/oversized media — skipping (refusing to read full blob)"
-                    );
-                    mark_processed(pool, photo_id, user_id).await?;
-                    return Ok((0, 0));
-                }
-                Err(e) => {
-                    tracing::debug!(photo_id = %photo_id, error = %e, "AI: thumbnail load failed, skipping");
-                    mark_processed(pool, photo_id, user_id).await?;
-                    return Ok((0, 0));
-                }
-            }
-        } else if !file_path.is_empty() {
-            let abs_path = storage_root.join(&file_path);
-            match tokio::fs::read(&abs_path).await {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    tracing::debug!(file_path = %file_path, abs_path = ?abs_path, error = %e, "AI: cannot read photo file, skipping");
-                    mark_processed(pool, photo_id, user_id).await?;
-                    return Ok((0, 0));
-                }
-            }
-        } else if let Some(enc_blob_id) = encrypted_blob_id.as_ref() {
-            match load_encrypted_photo_bytes(pool, storage_root, jwt_secret, enc_blob_id, user_id)
-                .await
-            {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    tracing::debug!(
-                        photo_id = %photo_id,
-                        encrypted_blob_id = %enc_blob_id,
-                        error = %e,
-                        "AI: cannot read encrypted photo, skipping"
-                    );
-                    mark_processed(pool, photo_id, user_id).await?;
-                    return Ok((0, 0));
-                }
-            }
-        } else {
-            tracing::debug!(photo_id = %photo_id, "AI: photo has neither file_path nor encrypted_blob_id, skipping");
-            mark_processed(pool, photo_id, user_id).await?;
-            return Ok((0, 0));
-        };
-
-        tracing::debug!(
-            photo_id = %photo_id,
-            filename = %filename,
-            size_bytes = image_bytes.len(),
-            "AI: starting recognition"
-        );
-
-        // Skip very small files (probably thumbnails)
-        if image_bytes.len() < 1000 {
-            tracing::debug!(photo_id = %photo_id, size_bytes = image_bytes.len(), "AI: file too small, skipping");
-            mark_processed(pool, photo_id, user_id).await?;
-            return Ok((0, 0));
-        }
-
-        // ── Decode-bomb guard (item #16) ──────────────────────────────────
-        // A still can be small on disk yet enormous in pixels (stitched
-        // panorama, upscaled export). Full-decoding it to RGBA can allocate
-        // >1 GB and OOM-kill the server. Read the header dimensions cheaply
-        // (no full decode) and, if over budget, fall back to the poster
-        // thumbnail; if there is none, skip rather than risk the decode.
-        if full_still {
-            if let Ok(sz) = imagesize::blob_size(&image_bytes) {
-                let pixels = sz.width as u64 * sz.height as u64;
-                if pixels > MAX_DECODE_PIXELS {
-                    match load_thumbnail_bytes(
-                        pool,
-                        storage_root,
-                        jwt_secret,
-                        thumb_path.as_deref(),
-                        encrypted_thumb_blob_id.as_deref(),
-                        user_id,
-                    )
-                    .await
-                    {
-                        Ok(Some(t)) => {
-                            tracing::debug!(
-                                photo_id = %photo_id, pixels,
-                                "AI: still exceeds pixel budget — using thumbnail (decode-bomb guard)"
-                            );
-                            image_bytes = t;
-                        }
-                        _ => {
-                            tracing::debug!(
-                                photo_id = %photo_id, pixels,
-                                "AI: still exceeds pixel budget and no thumbnail — skipping"
-                            );
-                            mark_processed(pool, photo_id, user_id).await?;
-                            return Ok((0, 0));
-                        }
-                    }
-                }
-            }
-        }
-
-        // Decode image once for both pipelines, with a hard allocation ceiling
-        // as a safety net for files whose header dimensions couldn't be read.
-        let img = match decode_image_bounded(&image_bytes) {
-            Ok(img) => img,
-            Err(e) => {
-                tracing::debug!(filename = %filename, error = %e, "AI: cannot decode image, skipping");
+        match load_detection_image(pool, storage_root, jwt_secret, photo_id, user_id, &row).await {
+            Ok(img) => (img, None),
+            Err(reason) => {
+                tracing::debug!(
+                    photo_id = %photo_id, filename = %filename, reason = %reason,
+                    "AI: no decodable image, skipping"
+                );
                 mark_processed(pool, photo_id, user_id).await?;
                 return Ok((0, 0));
             }
-        };
-        // Apply EXIF orientation so face/object detection sees the image upright.
-        // `image::load_from_memory` ignores EXIF; SCRFD only detects upright faces,
-        // so rotated selfies would otherwise be missed entirely.
-        let img = crate::photos::thumbnail::apply_exif_orientation_from_bytes(&image_bytes, img);
-        (img, None)
+        }
     };
     tracing::debug!(
         photo_id = %photo_id,
@@ -712,69 +617,193 @@ async fn process_single_photo(
         tagging::apply_object_tag(pool, user_id, photo_id, &det.class_name).await?;
     }
 
-    // ── Pet detection ────────────────────────────────────────────────────
-    // For each pet-class object detection, extract an embedding and store
-    // a pet_detections row for later clustering.  We deduplicate by species
-    // so a photo with two "dog" detections produces one pet row.
-    let mut seen_pet_species: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for det in &obj_detections {
-        if let Some(species) = animal::map_to_species(&det.class_name) {
-            if !seen_pet_species.insert(species.to_string()) {
-                continue; // already wrote a row for this species in this photo
-            }
-            let pet_start = Instant::now();
-            match animal::extract_pet_embedding(&img, Some(&det.bbox)) {
-                Some(embedding) => {
-                    let emb_bytes: Vec<u8> =
-                        embedding.iter().flat_map(|f| f.to_le_bytes()).collect();
-                    // The originating object detection's box is stored with the
-                    // pet row so Pet tiles can crop to the animal the way People
-                    // tiles crop to the face (#48). Migration 039 recovers it for
-                    // rows written before this line existed by joining back to
-                    // `object_detections`; that recovery only works while the pet
-                    // row keeps `det.confidence` verbatim, as it does here.
-                    sqlx::query(
-                        "INSERT INTO pet_detections \
-                         (photo_id, user_id, species, confidence, embedding, \
-                          bbox_x, bbox_y, bbox_w, bbox_h) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    )
-                    .bind(photo_id)
-                    .bind(user_id)
-                    .bind(species)
-                    .bind(det.confidence)
-                    .bind(&emb_bytes)
-                    .bind(det.bbox.x)
-                    .bind(det.bbox.y)
-                    .bind(det.bbox.w)
-                    .bind(det.bbox.h)
-                    .execute(pool)
-                    .await?;
-
-                    // Apply a generic pet species tag immediately
-                    tagging::apply_pet_tag(pool, user_id, photo_id, None, species).await?;
-
-                    tracing::debug!(
-                        photo_id = %photo_id,
-                        species = %species,
-                        elapsed_ms = pet_start.elapsed().as_millis(),
-                        "AI: pet embedding stored"
-                    );
-                }
-                None => {
-                    tracing::debug!(
-                        photo_id = %photo_id,
-                        species = %species,
-                        "AI: no pet embedding model available — skipping pet re-ID"
-                    );
-                }
-            }
+    // ── Pet detection (O3) ───────────────────────────────────────────────
+    // YOLOX-s boxes every dog and cat; DINOv2-small embeds each box. Models
+    // not loaded ⇒ no `pet_scans` row, so the pet backfill picks the photo up
+    // once they are.
+    let pet_start = Instant::now();
+    match animal::detect_pets(&img) {
+        Ok(Some(pets)) => {
+            let stored = pet_pipeline::store_pets(pool, user_id, photo_id, &pets).await?;
+            tracing::debug!(
+                photo_id = %photo_id,
+                pets = stored,
+                elapsed_ms = pet_start.elapsed().as_millis(),
+                "AI: pet detection complete"
+            );
+        }
+        Ok(None) => tracing::debug!(
+            photo_id = %photo_id,
+            "AI: pet models not loaded — photo left for the pet backfill"
+        ),
+        Err(e) => {
+            tracing::warn!(photo_id = %photo_id, error = %e, "AI: pet detection failed");
+            pet_pipeline::record_scan(pool, user_id, photo_id, pet_pipeline::SCAN_FAILED).await?;
         }
     }
 
     mark_processed(pool, photo_id, user_id).await?;
 
     Ok((face_detections.len(), obj_detections.len()))
+}
+
+/// The `photos` columns that decide where a photo's pixels come from.
+pub(crate) struct MediaRow {
+    pub file_path: String,
+    pub encrypted_blob_id: Option<String>,
+    pub media_type: String,
+    pub size_bytes: i64,
+    pub thumb_path: Option<String>,
+    pub encrypted_thumb_blob_id: Option<String>,
+}
+
+pub(crate) async fn load_media_row(
+    pool: &SqlitePool,
+    photo_id: &str,
+    user_id: &str,
+) -> sqlx::Result<Option<MediaRow>> {
+    let row: Option<(
+        String,
+        Option<String>,
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT file_path, encrypted_blob_id, media_type, size_bytes, thumb_path, \
+                 encrypted_thumb_blob_id FROM photos WHERE id = ?1 AND user_id = ?2",
+    )
+    .bind(photo_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(
+            file_path,
+            encrypted_blob_id,
+            media_type,
+            size_bytes,
+            thumb_path,
+            encrypted_thumb_blob_id,
+        )| {
+            MediaRow {
+                file_path,
+                encrypted_blob_id,
+                media_type,
+                size_bytes,
+                thumb_path,
+                encrypted_thumb_blob_id,
+            }
+        },
+    ))
+}
+
+/// Decode the still image detection runs on, EXIF-oriented. `Err` carries the
+/// reason the photo has none (the caller logs it and moves on — a skipped
+/// photo is never retried in a loop).
+///
+/// Videos must NEVER be read in full here: a single video blob can be several
+/// GB, and decrypting it whole into RAM just to hand it to the image decoder
+/// (which can't decode video anyway) OOM-kills the server on large libraries —
+/// the root cause of issues #5 and #13. Detection runs on the already-generated
+/// poster thumbnail instead. Oversized still images take the same path as a
+/// safety net against pathological multi-hundred-MP files.
+pub(crate) async fn load_detection_image(
+    pool: &SqlitePool,
+    storage_root: &PathBuf,
+    jwt_secret: &str,
+    photo_id: &str,
+    user_id: &str,
+    row: &MediaRow,
+) -> Result<image::DynamicImage, String> {
+    const MAX_FULL_DECODE_BYTES: i64 = 128 * 1024 * 1024; // 128 MiB
+    let is_video = row.media_type.eq_ignore_ascii_case("video");
+    let oversized = row.size_bytes > MAX_FULL_DECODE_BYTES;
+    let thumbnail = || {
+        load_thumbnail_bytes(
+            pool,
+            storage_root,
+            jwt_secret,
+            row.thumb_path.as_deref(),
+            row.encrypted_thumb_blob_id.as_deref(),
+            user_id,
+        )
+    };
+
+    // `full_still` = a still image we intend to full-decode (not already
+    // routed to a thumbnail for being a video or byte-oversized). Only these
+    // need the pixel-count decode-bomb guard below.
+    let full_still = !(is_video || oversized);
+    let mut image_bytes = if !full_still {
+        match thumbnail().await {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                return Err(format!(
+                "no thumbnail for video/oversized media (video={is_video}, oversized={oversized}) \
+                     — refusing to read the full blob"
+            ))
+            }
+            Err(e) => return Err(format!("thumbnail load failed: {e}")),
+        }
+    } else if !row.file_path.is_empty() {
+        let abs_path = storage_root.join(&row.file_path);
+        tokio::fs::read(&abs_path)
+            .await
+            .map_err(|e| format!("cannot read photo file {}: {e}", abs_path.display()))?
+    } else if let Some(enc_blob_id) = row.encrypted_blob_id.as_ref() {
+        load_encrypted_photo_bytes(pool, storage_root, jwt_secret, enc_blob_id, user_id)
+            .await
+            .map_err(|e| format!("cannot read encrypted photo {enc_blob_id}: {e}"))?
+    } else {
+        return Err("photo has neither file_path nor encrypted_blob_id".into());
+    };
+
+    tracing::debug!(photo_id = %photo_id, size_bytes = image_bytes.len(), "AI: image bytes loaded");
+
+    // Skip very small files (probably thumbnails)
+    if image_bytes.len() < 1000 {
+        return Err(format!("file too small ({} bytes)", image_bytes.len()));
+    }
+
+    // ── Decode-bomb guard (item #16) ──────────────────────────────────
+    // A still can be small on disk yet enormous in pixels (stitched
+    // panorama, upscaled export). Full-decoding it to RGBA can allocate
+    // >1 GB and OOM-kill the server. Read the header dimensions cheaply
+    // (no full decode) and, if over budget, fall back to the poster
+    // thumbnail; if there is none, skip rather than risk the decode.
+    if full_still {
+        if let Ok(sz) = imagesize::blob_size(&image_bytes) {
+            let pixels = sz.width as u64 * sz.height as u64;
+            if pixels > MAX_DECODE_PIXELS {
+                match thumbnail().await {
+                    Ok(Some(t)) => {
+                        tracing::debug!(
+                            photo_id = %photo_id, pixels,
+                            "AI: still exceeds pixel budget — using thumbnail (decode-bomb guard)"
+                        );
+                        image_bytes = t;
+                    }
+                    _ => {
+                        return Err(format!(
+                            "still exceeds pixel budget ({pixels} px) and no thumbnail"
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    // Decode with a hard allocation ceiling as a safety net for files whose
+    // header dimensions couldn't be read.
+    let img =
+        decode_image_bounded(&image_bytes).map_err(|e| format!("cannot decode image: {e}"))?;
+    // Apply EXIF orientation so detection sees the image upright.
+    // `image::load_from_memory` ignores EXIF; SCRFD only detects upright faces,
+    // so rotated selfies would otherwise be missed entirely.
+    Ok(crate::photos::thumbnail::apply_exif_orientation_from_bytes(
+        &image_bytes,
+        img,
+    ))
 }
 
 /// Mark a photo as AI-processed.
@@ -935,389 +964,19 @@ async fn select_video_face_frame(
     fallback.map(|img| (img, Vec::new()))
 }
 
-/// Run face clustering for a user.
-///
-/// Loads all unclustered face detections, runs agglomerative clustering,
-/// and assigns them to existing or new clusters.
+/// Run the incremental face → person pass for a user (N8c): place faces that
+/// have no person yet; never move an assigned face or merge two people. See
+/// [`crate::ai::people::assign_new_faces`].
 async fn run_clustering(
     pool: &SqlitePool,
     user_id: &str,
     similarity_threshold: f32,
 ) -> anyhow::Result<()> {
-    // Load all face detections with embeddings for this user
-    let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
-        "SELECT id, embedding FROM face_detections WHERE user_id = ?1 AND embedding IS NOT NULL",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-
-    if rows.is_empty() {
-        return Ok(());
-    }
-
-    tracing::info!(
-        user_id = %user_id,
-        embeddings = rows.len(),
-        threshold = similarity_threshold,
-        "AI clustering: running agglomerative clustering"
-    );
-
-    // Convert embeddings from bytes to f32 vectors
-    let faces: Vec<(i64, Vec<f32>)> = rows
-        .into_iter()
-        .filter_map(|(id, bytes)| {
-            if bytes.len() % 4 != 0 {
-                return None;
-            }
-            let embedding: Vec<f32> = bytes
-                .chunks_exact(4)
-                .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-                .collect();
-            Some((id, embedding))
-        })
-        .collect();
-
-    // Run clustering
-    let assignments = clustering::cluster_faces(&faces, similarity_threshold);
-
-    let cluster_start = Instant::now();
-    // Map cluster assignments to database cluster IDs.
-    // First, get existing clusters for this user.
-    let existing_clusters: Vec<(i64,)> =
-        sqlx::query_as("SELECT id FROM face_clusters WHERE user_id = ?1 ORDER BY id")
-            .bind(user_id)
-            .fetch_all(pool)
-            .await?;
-
-    // Find unique cluster IDs from the clustering output
-    let mut unique_clusters: Vec<i64> = assignments.iter().map(|(_, c)| *c).collect();
-    unique_clusters.sort();
-    unique_clusters.dedup();
-
-    // Create new clusters in the database for clusters that don't have a mapping
-    let existing_count = existing_clusters.len();
-    let mut cluster_id_map: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
-    let mut new_clusters_created = 0usize;
-    let mut clusters_updated = 0usize;
-
-    for cluster_idx in &unique_clusters {
-        // Count faces in this cluster
-        let count = assignments.iter().filter(|(_, c)| c == cluster_idx).count();
-
-        // Check if we can match this to an existing cluster by finding
-        // the face detection that's already assigned to a cluster
-        let mut matched_db_cluster = None;
-        for (face_id, c) in &assignments {
-            if c != cluster_idx {
-                continue;
-            }
-            let existing: Option<(Option<i64>,)> =
-                sqlx::query_as("SELECT cluster_id FROM face_detections WHERE id = ?1")
-                    .bind(face_id)
-                    .fetch_optional(pool)
-                    .await?;
-
-            if let Some((Some(cid),)) = existing {
-                matched_db_cluster = Some(cid);
-                break;
-            }
-        }
-
-        let db_cluster_id = match matched_db_cluster {
-            Some(cid) => {
-                // Update photo count
-                sqlx::query(
-                    "UPDATE face_clusters SET photo_count = ?1, updated_at = datetime('now') WHERE id = ?2"
-                )
-                .bind(count as i64)
-                .bind(cid)
-                .execute(pool)
-                .await?;
-                clusters_updated += 1;
-                cid
-            }
-            None => {
-                // Create new cluster
-                let result = sqlx::query(
-                    "INSERT INTO face_clusters (user_id, photo_count, created_at, updated_at) \
-                     VALUES (?1, ?2, datetime('now'), datetime('now'))",
-                )
-                .bind(user_id)
-                .bind(count as i64)
-                .execute(pool)
-                .await?;
-                new_clusters_created += 1;
-                result.last_insert_rowid()
-            }
-        };
-
-        cluster_id_map.insert(*cluster_idx, db_cluster_id);
-    }
-
-    // Update face detections with cluster assignments
-    for (face_id, cluster_idx) in &assignments {
-        if let Some(db_cluster_id) = cluster_id_map.get(cluster_idx) {
-            sqlx::query("UPDATE face_detections SET cluster_id = ?1 WHERE id = ?2")
-                .bind(db_cluster_id)
-                .bind(face_id)
-                .execute(pool)
-                .await?;
-        }
-    }
-
-    // Recompute photo_count authoritatively as the number of DISTINCT photos
-    // in each affected cluster. The provisional `count` written above counts
-    // face *detections*, which over-counts whenever a single photo (e.g. a
-    // collage / movie-poster montage) contains multiple faces of the same
-    // person — that is the "33 photos but only 6 in the album" bug. This must
-    // run AFTER the loop above so newly-created clusters have their detections
-    // assigned. Mirrors the COUNT(DISTINCT photo_id) rule used by the
-    // merge/split handlers.
-    let affected_clusters: std::collections::HashSet<i64> =
-        cluster_id_map.values().copied().collect();
-    for db_cluster_id in &affected_clusters {
-        sqlx::query(
-            "UPDATE face_clusters SET photo_count = (\
-                 SELECT COUNT(DISTINCT photo_id) FROM face_detections \
-                 WHERE cluster_id = ?1 AND user_id = ?2\
-             ), updated_at = datetime('now') \
-             WHERE id = ?1 AND user_id = ?2",
-        )
-        .bind(db_cluster_id)
-        .bind(user_id)
-        .execute(pool)
-        .await?;
-    }
-
-    // Apply face tags for all clustered faces
-    for (face_id, _) in &assignments {
-        let face_info: Option<(String, i64, String)> = sqlx::query_as(
-            "SELECT fd.photo_id, fd.cluster_id, COALESCE(fc.label, '') \
-             FROM face_detections fd \
-             LEFT JOIN face_clusters fc ON fc.id = fd.cluster_id \
-             WHERE fd.id = ?1",
-        )
-        .bind(face_id)
-        .fetch_optional(pool)
-        .await?;
-
-        if let Some((photo_id, cluster_id, label)) = face_info {
-            let label_opt = if label.is_empty() {
-                None
-            } else {
-                Some(label.as_str())
-            };
-            tagging::apply_face_tag(pool, user_id, &photo_id, cluster_id, label_opt).await?;
-        }
-    }
-
-    tracing::info!(
-        user_id = %user_id,
-        faces_assigned = assignments.len(),
-        total_clusters = unique_clusters.len(),
-        existing_clusters = existing_count,
-        new_clusters = new_clusters_created,
-        updated_clusters = clusters_updated,
-        elapsed_ms = cluster_start.elapsed().as_millis(),
-        "AI clustering: complete"
-    );
-
-    Ok(())
-}
-
-/// Run pet individual clustering for a user.
-///
-/// Mirrors `run_clustering` but operates on `pet_detections` /
-/// `pet_clusters`.  Pets of different species are never merged — we only
-/// compare embeddings within the same species bucket.
-async fn run_pet_clustering(
-    pool: &SqlitePool,
-    user_id: &str,
-    similarity_threshold: f32,
-) -> anyhow::Result<()> {
-    // Load all pet detections with embeddings for this user, grouped by species
-    let rows: Vec<(i64, String, Vec<u8>)> = sqlx::query_as(
-        "SELECT id, species, embedding FROM pet_detections \
-         WHERE user_id = ?1 AND embedding IS NOT NULL",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-
-    if rows.is_empty() {
-        return Ok(());
-    }
-
-    // Group by species so we only cluster within-species
-    let mut by_species: std::collections::HashMap<String, Vec<(i64, Vec<f32>)>> =
-        std::collections::HashMap::new();
-
-    for (id, species, bytes) in rows {
-        if bytes.len() % 4 != 0 {
-            continue;
-        }
-        let embedding: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-            .collect();
-        by_species.entry(species).or_default().push((id, embedding));
-    }
-
-    let cluster_start = Instant::now();
-    let mut total_assigned = 0usize;
-
-    for (species, pets) in &by_species {
-        tracing::info!(
-            user_id = %user_id,
-            species = %species,
-            detections = pets.len(),
-            threshold = similarity_threshold,
-            "AI pet clustering: running"
-        );
-
-        // Use the same agglomerative algorithm as face clustering
-        let assignments = clustering::cluster_faces(pets, similarity_threshold);
-
-        // Deduplicate cluster indices
-        let mut unique_clusters: Vec<i64> = assignments.iter().map(|(_, c)| *c).collect();
-        unique_clusters.sort();
-        unique_clusters.dedup();
-
-        // Fetch existing pet clusters for this user+species
-        let existing: Vec<(i64,)> = sqlx::query_as(
-            "SELECT id FROM pet_clusters WHERE user_id = ?1 AND species = ?2 ORDER BY id",
-        )
-        .bind(user_id)
-        .bind(species)
-        .fetch_all(pool)
-        .await?;
-
-        let mut cluster_id_map: std::collections::HashMap<i64, i64> =
-            std::collections::HashMap::new();
-
-        for cluster_idx in &unique_clusters {
-            let count = assignments.iter().filter(|(_, c)| c == cluster_idx).count() as i64;
-
-            // Check if any detection in this cluster is already assigned to a DB cluster
-            let mut matched_db_cluster: Option<i64> = None;
-            for (det_id, c) in &assignments {
-                if c != cluster_idx {
-                    continue;
-                }
-                let row: Option<(Option<i64>,)> =
-                    sqlx::query_as("SELECT cluster_id FROM pet_detections WHERE id = ?1")
-                        .bind(det_id)
-                        .fetch_optional(pool)
-                        .await?;
-                if let Some((Some(cid),)) = row {
-                    matched_db_cluster = Some(cid);
-                    break;
-                }
-            }
-
-            let db_cluster_id = if let Some(cid) = matched_db_cluster {
-                // Update photo count on existing cluster
-                sqlx::query(
-                    "UPDATE pet_clusters SET photo_count = ?1, updated_at = datetime('now') \
-                     WHERE id = ?2",
-                )
-                .bind(count)
-                .bind(cid)
-                .execute(pool)
-                .await?;
-                cid
-            } else {
-                // Create new cluster
-                let result = sqlx::query(
-                    "INSERT INTO pet_clusters (user_id, species, photo_count, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, datetime('now'), datetime('now'))"
-                )
-                .bind(user_id)
-                .bind(species)
-                .bind(count)
-                .execute(pool)
-                .await?;
-                result.last_insert_rowid()
-            };
-
-            cluster_id_map.insert(*cluster_idx, db_cluster_id);
-        }
-
-        // Assign detections to clusters and apply tags
-        for (det_id, cluster_idx) in &assignments {
-            if let Some(db_cluster_id) = cluster_id_map.get(cluster_idx) {
-                sqlx::query("UPDATE pet_detections SET cluster_id = ?1 WHERE id = ?2")
-                    .bind(db_cluster_id)
-                    .bind(det_id)
-                    .execute(pool)
-                    .await?;
-
-                // Re-apply cluster-aware pet tag
-                let info: Option<(String, Option<String>)> = sqlx::query_as(
-                    "SELECT pd.photo_id, pc.label \
-                     FROM pet_detections pd \
-                     LEFT JOIN pet_clusters pc ON pc.id = pd.cluster_id \
-                     WHERE pd.id = ?1",
-                )
-                .bind(det_id)
-                .fetch_optional(pool)
-                .await?;
-
-                if let Some((photo_id, label)) = info {
-                    tagging::apply_pet_tag(
-                        pool,
-                        user_id,
-                        &photo_id,
-                        Some(*db_cluster_id),
-                        label.as_deref().unwrap_or(species),
-                    )
-                    .await?;
-                }
-
-                // Set representative thumbnail (highest-confidence photo)
-                sqlx::query(
-                    "UPDATE pet_clusters SET representative = \
-                     COALESCE(representative, (SELECT photo_id FROM pet_detections \
-                      WHERE cluster_id = ?1 ORDER BY confidence DESC LIMIT 1)) \
-                     WHERE id = ?1",
-                )
-                .bind(db_cluster_id)
-                .execute(pool)
-                .await?;
-
-                total_assigned += 1;
-            }
-        }
-
-        // Recompute photo_count as DISTINCT photos, not pet detections — same
-        // over-count bug as faces when one photo holds several crops of the
-        // same animal. Runs after assignment so new clusters are populated.
-        let affected: std::collections::HashSet<i64> = cluster_id_map.values().copied().collect();
-        for db_cluster_id in &affected {
-            sqlx::query(
-                "UPDATE pet_clusters SET photo_count = (\
-                     SELECT COUNT(DISTINCT photo_id) FROM pet_detections \
-                     WHERE cluster_id = ?1 AND user_id = ?2\
-                 ), updated_at = datetime('now') \
-                 WHERE id = ?1 AND user_id = ?2",
-            )
-            .bind(db_cluster_id)
-            .bind(user_id)
-            .execute(pool)
-            .await?;
-        }
-
-        let _ = existing; // suppress unused warning
-    }
-
-    tracing::info!(
-        user_id = %user_id,
-        assigned = total_assigned,
-        elapsed_ms = cluster_start.elapsed().as_millis(),
-        "AI pet clustering: complete"
-    );
-
+    let params = crate::ai::face_clustering::FaceParams {
+        link: similarity_threshold,
+        ..Default::default()
+    };
+    crate::ai::people::assign_new_faces(pool, user_id, params).await?;
     Ok(())
 }
 

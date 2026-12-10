@@ -47,3 +47,26 @@ fun rememberThumbnailRequest(
             .build()
     }
 }
+
+/**
+ * [rememberThumbnailRequest] for in-memory image bytes (decrypted secure GIFs).
+ *
+ * Keyed on the ARRAY's identity, never on its content. The secure tile used to
+ * pass `ByteBuffer.wrap(bytes)` — a new buffer every recomposition — and
+ * `remember` compares keys with `equals`, which for a ByteBuffer walks every
+ * remaining byte. A full GIF is megabytes, so each selection tap (which
+ * recomposes every visible tile) compared megabytes per GIF tile on the main
+ * thread (Q, TODO §4f). Arrays use identity `equals`: O(1). The buffer is
+ * wrapped once; Coil's ByteBufferFetcher resets its position after reading, so
+ * the same request can be loaded again.
+ */
+@Composable
+fun rememberBytesRequest(bytes: ByteArray, crossfade: Boolean = false): ImageRequest {
+    val context = LocalContext.current
+    return remember(bytes, crossfade) {
+        ImageRequest.Builder(context)
+            .data(java.nio.ByteBuffer.wrap(bytes))
+            .crossfade(crossfade)
+            .build()
+    }
+}

@@ -8,7 +8,17 @@
 import Slideshow from "./Slideshow";
 import type { UseSlideshowResult } from "../../hooks/useSlideshow";
 
-export default function SlideshowHost({ slideshow }: { slideshow: UseSlideshowResult }) {
+export default function SlideshowHost({
+  slideshow,
+  persist,
+  remoteUrl,
+}: {
+  slideshow: UseSlideshowResult;
+  /** See Slideshow's `persist` — `false` for secure items. */
+  persist?: boolean;
+  /** See Slideshow's `remoteUrl` — a shared album's photos (Q12b). */
+  remoteUrl?: (id: string) => string;
+}) {
   if (!slideshow.isActive) return null;
   return (
     <Slideshow
@@ -27,6 +37,8 @@ export default function SlideshowHost({ slideshow }: { slideshow: UseSlideshowRe
       onSetSpeed={slideshow.setSpeed}
       onSetTransition={slideshow.setTransition}
       onExit={slideshow.stop}
+      persist={persist}
+      remoteUrl={remoteUrl}
     />
   );
 }

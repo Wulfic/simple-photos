@@ -6,6 +6,7 @@
  * and prev/next navigation via photoIds passed through location.state.
  */
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from "react";
+import type { TouchEvent as ReactTouchEvent } from "react";
 import { useParams, useLocation } from "react-router-dom";
 import { useAppNavigate } from "../hooks/useAppNavigate";
 import { db } from "../db";
@@ -24,9 +25,12 @@ import BurstStrip from "../components/viewer/BurstStrip";
 import MotionVideoOverlay from "../components/viewer/MotionVideoOverlay";
 import PanoramaViewer from "../components/viewer/PanoramaViewer";
 import useZoomPan from "../hooks/useZoomPan";
+import { visibleContentSize, zoomTransform } from "../utils/zoomPan";
 import usePhotoPreload from "../hooks/usePhotoPreload";
+import { resolveViewerHint, streamBlobIdOf } from "../api/mediaStream";
 import useViewerMedia from "../hooks/useViewerMedia";
 import useViewerActions from "../hooks/useViewerActions";
+import { editMediaType } from "../gallery/utils/gifDetection";
 import useViewerEdit, { EDIT_CROP_PADDING_SCALE, cropFitStyle } from "../hooks/useViewerEdit";
 import useSwipeNavigation from "../hooks/useSwipeNavigation";
 import { useIsBackupServer } from "../hooks/useIsBackupServer";
@@ -36,8 +40,29 @@ import { diagnosticLogger } from "../utils/diagnosticLogger";
 import { castMedia, getCastState, subscribeCastState } from "../utils/cast";
 import { useAuthStore } from "../store/auth";
 import { appendGalleryTokenParam } from "../utils/galleryToken";
+import { useGalleryTokenRenewal } from "../hooks/useGalleryTokenRenewal";
 import type { PhotoInfoData } from "../hooks/useViewerMedia";
 import type { Rendition } from "../gallery/renditionChoice";
+import { api } from "../api/client";
+import { ConfirmDialog } from "../components/ui";
+import AddToAlbumModal from "../components/AddToAlbumModal";
+import SecureAddToAlbumDialog, { type SecureAddTarget } from "../components/SecureAddToAlbumDialog";
+import { addSecureItemsTo, secureAddSummary, viewerAddPicker } from "../gallery/secureAddToAlbum";
+import { secureMoveTargets } from "../gallery/secureMovePicker";
+import { splitSecureGalleries } from "../gallery/secureLibrary";
+import { toast } from "../store/toast";
+import {
+  openSecureViewerInNewWindow,
+  openViewerInNewWindow,
+  takeViewerHandoff,
+} from "../utils/viewerWindow";
+import {
+  planSecureRemoval,
+  executeSecureRemoval,
+  secureRemovalOutcome,
+  type SecureRemovalPlan,
+} from "../gallery/secureRemoval";
+import { isAlbumMember } from "../gallery/albumMembership";
 
 // ── Navigation context passed via location.state ─────────────────────────────
 interface ViewerLocationState {
@@ -51,6 +76,8 @@ interface ViewerLocationState {
   secureGallery?: boolean;
   /** When opened from inside a secure gallery, the gallery id so back returns to it */
   secureAlbumId?: string;
+  /** The user's Secure Gallery id (L1): removal from it = move out of Secure. */
+  secureLibraryId?: string;
   /**
    * Burst group of the photo being opened, carried across burst-frame
    * navigation so the filmstrip survives a hop to a frame the IDB cache
@@ -72,10 +99,20 @@ interface SecureGalleryItemMeta {
   blob_id: string;
   /** Owning secure album — the target for the secure crop endpoint (#31). */
   gallery_id?: string | null;
+  /** Owning album's name; set only by the aggregate feed. */
+  gallery_name?: string | null;
+  /**
+   * Every secure album holding the photo (Z1). The removal prompt (F4) counts
+   * the OTHER ones to say whether the photo returns to the regular gallery.
+   * Absent/empty = UNKNOWN, which makes the prompt refuse rather than guess.
+   */
+  galleries?: Array<{ id: string; name: string }> | null;
   encrypted_thumb_blob_id?: string | null;
   width?: number | null;
   height?: number | null;
   media_type?: string | null;
+  /** Clone row's name, else the original's — the stream path's download name (O11). */
+  filename?: string | null;
   photo_subtype?: string | null;
   burst_id?: string | null;
   duration_secs?: number | null;
@@ -110,7 +147,10 @@ export default function Viewer() {
   const albumId = navState.albumId;
   const secureGallery = navState.secureGallery ?? false;
   const secureAlbumId = navState.secureAlbumId;
+  const secureLibraryId = navState.secureLibraryId;
   const secureItems = navState.secureItems;
+  // O7: a secure photo open in the viewer counts as using the Secure Gallery.
+  useGalleryTokenRenewal(secureGallery);
   // Burst context passed when hopping between frames via the filmstrip.
   const navBurstId = navState.burstId;
   const hasPrev = !!photoIds && currentIndex > 0;
@@ -130,6 +170,54 @@ export default function Viewer() {
     : albumId
       ? `/albums/${albumId}`
       : "/gallery";
+
+  // ── V1: a viewer opened by "Open in new window" ───────────────────────────
+  // The new tab has no router state; the opener left it in sessionStorage
+  // under the `?handoff=` nonce (utils/viewerWindow.ts). Adopt it into this
+  // history entry and drop the param. No handoff (storage failed, stale link)
+  // still strips the param and shows the one photo.
+  const handoffNonce = new URLSearchParams(location.search).get("handoff");
+  useEffect(() => {
+    if (!handoffNonce || location.state) return;
+    const adopted = takeViewerHandoff(handoffNonce);
+    navigate(`/photo/${id}`, { replace: true, state: adopted ?? undefined });
+  }, [handoffNonce, location.state, id, navigate]);
+
+  // ── V1 + V2: ⋮ "Open in new window" / "Add to album" ─────────────────────
+  // A secure photo goes through the Secure Gallery page (its own gate) and is
+  // only ever offered SECURE albums; a regular one gets the grids' album picker.
+  const secureWindowAlbumId = secureAlbumId ?? secureLibraryId;
+  const handleOpenInNewWindow = useCallback(() => {
+    if (!id) return;
+    const ok = secureGallery
+      ? !!secureWindowAlbumId && openSecureViewerInNewWindow(secureWindowAlbumId, id)
+      : openViewerInNewWindow(id, navState);
+    if (!ok) toast.error("Couldn't open a new window — allow pop-ups for this site");
+  }, [id, secureGallery, secureWindowAlbumId, navState]);
+  const canOpenInNewWindow = !secureGallery || !!secureWindowAlbumId;
+
+  const [showAddToAlbum, setShowAddToAlbum] = useState(false);
+  const [secureAddTargets, setSecureAddTargets] = useState<SecureAddTarget[] | null>(null);
+  const [secureAddBusy, setSecureAddBusy] = useState(false);
+  useEffect(() => {
+    if (!showAddToAlbum || !secureGallery) return;
+    let cancelled = false;
+    setSecureAddTargets(null);
+    api.secureGalleries.list()
+      .then((res) => {
+        if (cancelled) return;
+        const { albums } = splitSecureGalleries(res.galleries);
+        setSecureAddTargets(secureMoveTargets(albums, secureAlbumId ?? ""));
+      })
+      .catch((err: unknown) => {
+        console.error("[Viewer] could not list secure albums for Add to album", err);
+        if (!cancelled) {
+          setShowAddToAlbum(false);
+          toast.error("Couldn't load your secure albums");
+        }
+      });
+    return () => { cancelled = true; };
+  }, [showAddToAlbum, secureGallery, secureAlbumId]);
 
   // ── Favorite state ────────────────────────────────────────────────────────
   const [isFavorite, setIsFavorite] = useState(false);
@@ -182,6 +270,49 @@ export default function Viewer() {
     () => (secureGallery ? secureItems?.find((i) => i.blob_id === id) : undefined),
     [secureGallery, secureItems, id],
   );
+  // V2: which picker ⋮ "Add to album" opens — never a regular one for a secured photo.
+  const addPicker = viewerAddPicker({
+    secureGallery: !!secureGallery,
+    hasSecureItem: !!currentSecureItem && !!secureItems,
+    isBackupServer,
+  });
+
+  // ── Remove from secure album (F4, Android `SecurePhotoViewer` parity) ──────
+  // The same plan → ask → execute pipeline as the secure grid, so the viewer
+  // asks the same three-way question about the same burst-expanded set. Offered
+  // only when the open album and the open item are both known: without them
+  // there is nothing to route the removal to.
+  const [pendingSecureRemoval, setPendingSecureRemoval] =
+    useState<SecureRemovalPlan<SecureGalleryItemMeta> | null>(null);
+  const [removingSecure, setRemovingSecure] = useState(false);
+  const stopTouch = useCallback((e: ReactTouchEvent) => e.stopPropagation(), []);
+  const canRemoveFromSecureAlbum =
+    secureGallery && !isBackupServer && !!secureAlbumId && !!currentSecureItem && !!secureItems;
+
+  const requestSecureRemoval = useCallback(() => {
+    if (!secureAlbumId || !currentSecureItem || !secureItems) return;
+    // `secureItems` is the un-collapsed pool, so a burst — opened on ANY frame
+    // via the strip — expands to its whole stack, like the grid's tile does.
+    setPendingSecureRemoval(
+      planSecureRemoval(secureItems, [currentSecureItem], {
+        id: secureAlbumId,
+        libraryId: secureLibraryId,
+      }),
+    );
+  }, [secureAlbumId, secureLibraryId, currentSecureItem, secureItems]);
+
+  const confirmSecureRemoval = useCallback(async () => {
+    if (!pendingSecureRemoval || removingSecure) return;
+    setRemovingSecure(true);
+    const result = await executeSecureRemoval(pendingSecureRemoval, {
+      removeItem: (galleryId, itemId) => api.secureGalleries.removeItem(galleryId, itemId),
+      dropCacheRow: (blobId) => db.photos.delete(blobId),
+    });
+    // Close the viewer, like Android: the nav-state item list is now stale, and
+    // the grid re-fetches on mount. `replace` so Back cannot reopen a photo
+    // that is no longer in this album. The toast rides along as route state.
+    navigate(backTo, { replace: true, state: { secureFlash: secureRemovalOutcome(result) } });
+  }, [pendingSecureRemoval, removingSecure, navigate, backTo]);
 
   // In-session crop overrides for secure items, keyed by blob id. A secure save
   // records the fresh crop here so swiping to another frame and back re-applies
@@ -211,18 +342,30 @@ export default function Viewer() {
   } = useViewerEdit(viewerContainerRef);
 
   // ── Zoom state (from hook) ─────────────────────────────────────────────
+  // Zoom is bounded to what is visible at 1× — the saved crop, rotated (Q7).
+  const getZoomContentSize = useCallback(() => {
+    const img = viewImgRef.current;
+    if (!img) return null;
+    const crop = cropData ? { x: cropData.x, y: cropData.y, w: cropData.width, h: cropData.height } : null;
+    return visibleContentSize(img.naturalWidth, img.naturalHeight, crop, cropData?.rotate ?? 0);
+  }, [cropData, viewImgRef]);
   const {
-    zoomScale, setZoomScale,
-    zoomOrigin, setZoomOrigin,
-    panOffset, setPanOffset,
-    lastTapTime, pinchStartDist, pinchStartScale, panStart,
+    zoom, setZoom, zoomScale,
+    getBounds, focalFromClient,
+    lastTapTime, pinchStart, panStart,
     handleDoubleClickZoom,
     handleWheel,
-  } = useZoomPan(id, editMode, viewerContainerRef);
+  } = useZoomPan(id, editMode, viewerContainerRef, getZoomContentSize);
 
   // ── Preload cache for adjacent photos ──────────────────────────────────
+  // Secure items never enter `db.photos`, so the preloader can only learn that
+  // a neighbour is a video from the item list (O11).
+  const secureMediaTypeOf = useCallback(
+    (blobId: string) => secureItems?.find((i) => i.blob_id === blobId)?.media_type,
+    [secureItems],
+  );
   const { preloadCache, preloadAdjacentPhotos } = usePhotoPreload(
-    photoIds, currentIndex,
+    photoIds, currentIndex, secureMediaTypeOf, secureGallery,
   );
 
   // ── Slideshow ─────────────────────────────────────────────────────────
@@ -250,7 +393,9 @@ export default function Viewer() {
     error, setError,
     videoError, setVideoError,
     loadEncryptedMedia,
-  } = useViewerMedia(preloadCache);
+    retryStream,
+    noteMediaReady,
+  } = useViewerMedia(preloadCache, secureGallery);
 
   // ── Video resolution ladder (#49) ─────────────────────────────────────
   // Live-queried rather than read once: a rung finishing its encode while the
@@ -278,6 +423,40 @@ export default function Viewer() {
     videoRef,
     enabled: !editMode,
   });
+
+  // ── Player errors (O11) ────────────────────────────────────────────────
+  // A stream URL freezes the access token into the src; when it expires the
+  // next Range request 401s and the element errors. Refresh once and resume
+  // at the same playhead. A rung that still fails falls back to the original;
+  // only the original failing shows the "not supported" screen.
+  const handlePlayerError = useCallback(async (el: HTMLMediaElement) => {
+    const src = el.currentSrc || el.src;
+    const code = el.error?.code;
+    const onRung =
+      !!rendition.renditionUrl && streamBlobIdOf(src) === streamBlobIdOf(rendition.renditionUrl);
+    if (!onRung) rendition.holdPlayhead();
+    const fresh = await retryStream(src, code);
+    if (fresh) {
+      if (onRung) rendition.swapUrl(fresh);
+      return;
+    }
+    if (onRung) {
+      rendition.fail(`media error ${code ?? "unknown"}`);
+      return;
+    }
+    rendition.releasePlayhead();
+    setVideoError(true);
+  }, [rendition, retryStream, setVideoError]);
+
+  // Audio streams too; it has no rendition hook, so it carries its own
+  // playhead across a token refresh. A failure was silent before and is now
+  // logged by `retryStream`.
+  const audioResumeRef = useRef<number | null>(null);
+  const handleAudioError = useCallback(async (el: HTMLAudioElement) => {
+    const at = el.currentTime;
+    const fresh = await retryStream(el.currentSrc || el.src, el.error?.code);
+    audioResumeRef.current = fresh ? at : null;
+  }, [retryStream]);
 
   // Track cast connectivity so the effect below re-sends the current photo the
   // moment a session connects — previously it only ran on photo change, so
@@ -392,7 +571,9 @@ export default function Viewer() {
           setPanoImageDims({ width: cached.width, height: cached.height });
         }
         const allAlbums = await db.albums.toArray();
-        const albumNames = allAlbums.filter((a) => a.photoBlobIds.includes(id!)).map((a) => a.name);
+        const albumNames = allAlbums
+          .filter((a) => isAlbumMember(new Set(a.photoBlobIds), cached))
+          .map((a) => a.name);
         setPhotoInfo({
           filename: cached.filename, mimeType: cached.mimeType,
           width: cached.width, height: cached.height,
@@ -467,11 +648,9 @@ export default function Viewer() {
 
   // ── Swipe / pinch / double-tap (from hook) ─────────────────────────────
   const { swiped, handleTouchStart, handleTouchMove, handleTouchEnd } = useSwipeNavigation({
-    editMode, zoomScale,
-    setZoomScale: (fn) => setZoomScale(fn(zoomScale)),
-    setZoomOrigin, panOffset, setPanOffset,
-    pinchStartDist, pinchStartScale, panStart, lastTapTime,
-    viewerContainerRef, goPrev, goNext,
+    editMode, zoom, setZoom, getBounds, focalFromClient,
+    pinchStart, panStart, lastTapTime,
+    goPrev, goNext,
     showInfoPanel, setShowInfoPanel,
     navigateBack: () => navigate(-1),
   });
@@ -518,8 +697,15 @@ export default function Viewer() {
         // Use storageBlobId for copies that reference the original's server blob
         const fetchId = dbCached?.storageBlobId || id;
         diagnosticLogger.debug("VIEWER", `Resolved fetchId=${fetchId}`, { storageBlobId: dbCached?.storageBlobId });
-        loadEncryptedMedia(fetchId);
-      }).catch(() => loadEncryptedMedia(id));
+        // The row's type, else what a secure item says about itself —
+        // `db.photos` never holds one, and untyped media cannot stream (O11).
+        loadEncryptedMedia(fetchId, resolveViewerHint(dbCached, currentSecureItem));
+      }).catch((err: unknown) => {
+        diagnosticLogger.warn("VIEWER", `db.photos lookup failed for ${id}; loading without the row`, {
+          error: err instanceof Error ? err.message : String(err),
+        });
+        loadEncryptedMedia(id, resolveViewerHint(undefined, currentSecureItem));
+      });
     }
     const preloadTimer = setTimeout(() => preloadAdjacentPhotos(id), 50);
     return () => clearTimeout(preloadTimer);
@@ -528,6 +714,12 @@ export default function Viewer() {
   // ── Keyboard navigation ────────────────────────────────────────────────
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
+      // The removal dialog owns the keyboard. An arrow here would move the
+      // photo UNDER a dialog that still removes the one it was opened for.
+      // Escape is NOT protected by this guard alone — closing the dialog flushes
+      // before this listener runs — which is why Modal consumes the Escape it
+      // acts on (`modalEscapeHandler`).
+      if (pendingSecureRemoval) return;
       if (e.key === "Escape") {
         if (showLeavePrompt) setShowLeavePrompt(false);
         else if (editMode) setShowLeavePrompt(true);
@@ -540,7 +732,7 @@ export default function Viewer() {
     }
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [goPrev, goNext, navigate, backTo, editMode, showLeavePrompt]);
+  }, [goPrev, goNext, navigate, backTo, editMode, showLeavePrompt, pendingSecureRemoval]);
 
   // ── Measure the edit panel so the media area can sit above it (#13) ─────
   // The panel height changes with the active tab (crop is short, trim is
@@ -612,9 +804,52 @@ export default function Viewer() {
         onDownload={handleDownload}
         onDelete={handleDelete}
         onRemoveFromAlbum={handleRemoveFromAlbum}
+        onRemoveFromSecureAlbum={canRemoveFromSecureAlbum ? requestSecureRemoval : undefined}
         onStartSlideshow={() => slideshow.start(currentIndex)}
         hasSlideshow={hasSlideshow}
+        onOpenInNewWindow={canOpenInNewWindow ? handleOpenInNewWindow : undefined}
+        onAddToAlbum={addPicker ? () => setShowAddToAlbum(true) : undefined}
       />
+
+      {/* V2: ⋮ Add to album — regular albums for a regular photo, secure albums
+          ONLY for a secured one (a regular album would un-hide it). */}
+      {showAddToAlbum && addPicker === "regular" && id && (
+        <AddToAlbumModal
+          blobIds={[id]}
+          onClose={() => setShowAddToAlbum(false)}
+          onAdded={(album, count) => {
+            setShowAddToAlbum(false);
+            toast.success(count > 0 ? `Added to "${album.name}"` : `Already in "${album.name}"`);
+          }}
+        />
+      )}
+      {showAddToAlbum && addPicker === "secure" && currentSecureItem && secureItems && (
+        <SecureAddToAlbumDialog
+          count={1}
+          sourceName="this album"
+          targets={secureAddTargets}
+          busy={secureAddBusy}
+          onClose={() => setShowAddToAlbum(false)}
+          onPick={async (targetId) => {
+            setSecureAddBusy(true);
+            const name = secureAddTargets?.find((t) => t.id === targetId)?.name ?? "the album";
+            try {
+              const summary = secureAddSummary(
+                await addSecureItemsTo(targetId, secureItems, [currentSecureItem.id]),
+                name,
+              );
+              if (summary.success) toast.success(summary.success);
+              if (summary.error) toast.error(summary.error);
+            } catch (err) {
+              console.error("[Viewer] secure add to album failed", targetId, err);
+              toast.error("Couldn't add to the album");
+            } finally {
+              setSecureAddBusy(false);
+              setShowAddToAlbum(false);
+            }
+          }}
+        />
+      )}
 
       {/* Converting banner — shown while ffmpeg renders a video/audio file */}
       {isRenderingVideo && (
@@ -769,10 +1004,13 @@ export default function Viewer() {
                       ...(transformParts.length > 0 ? { transform: transformParts.join(" ") } : {}),
                     };
                   })() : {
-                    ...(cropData && zoomScale <= 1 ? cropZoomStyle : {}),
+                    // The saved crop stays on while zoomed (it used to drop, showing
+                    // the cropped-away area); the zoom is the OUTER transform, about
+                    // the centre, in screen px (Q7).
+                    ...(cropData ? cropZoomStyle : {}),
                     ...(zoomScale > 1 ? {
-                      transform: `scale(${zoomScale}) translate(${panOffset.x / zoomScale}px, ${panOffset.y / zoomScale}px)`,
-                      transformOrigin: `${zoomOrigin.x}% ${zoomOrigin.y}%`,
+                      transform: `${zoomTransform(zoom)}${cropData && cropZoomStyle.transform ? ` ${cropZoomStyle.transform}` : ""}`,
+                      transformOrigin: "50% 50%",
                       cursor: "grab",
                     } : {}),
                   }),
@@ -841,9 +1079,10 @@ export default function Viewer() {
                   if (cropData?.trimStart && cropData.trimStart > 0) v.currentTime = cropData.trimStart;
                   // Recompute crop zoom now that video dimensions are known
                   computeCropZoom();
-                  // Restore the playhead after a quality switch, so changing
-                  // resolution does not restart the video. No-op otherwise.
+                  // Restore the playhead after a quality switch or a token
+                  // refresh, so neither restarts the video. No-op otherwise.
                   rendition.handleLoadedMetadata();
+                  noteMediaReady(v.currentSrc || v.src);
                 }}
                 onTimeUpdate={(e) => {
                   // Loop back to the trim start (not natural end) when a trim is
@@ -853,7 +1092,7 @@ export default function Viewer() {
                     e.currentTarget.currentTime = cropData?.trimStart ?? 0;
                   }
                 }}
-                onError={() => setVideoError(true)}
+                onError={(e) => { void handlePlayerError(e.currentTarget); }}
               />
             </div>
             {/* Custom controls — NOT rotated */}
@@ -967,7 +1206,11 @@ export default function Viewer() {
                 const a = e.currentTarget;
                 const dur = a.duration;
                 if (dur && isFinite(dur) && dur > 0) setMediaDuration(dur);
-                if (cropData?.trimStart && cropData.trimStart > 0) a.currentTime = cropData.trimStart;
+                if (audioResumeRef.current !== null) {
+                  a.currentTime = audioResumeRef.current;
+                  audioResumeRef.current = null;
+                } else if (cropData?.trimStart && cropData.trimStart > 0) a.currentTime = cropData.trimStart;
+                noteMediaReady(a.currentSrc || a.src);
               }}
               onDurationChange={(e) => {
                 const dur = e.currentTarget.duration;
@@ -979,6 +1222,7 @@ export default function Viewer() {
                   e.currentTarget.currentTime = cropData.trimEnd;
                 }
               }}
+              onError={(e) => { void handleAudioError(e.currentTarget); }}
             />
           </div>
         )}
@@ -1049,7 +1293,7 @@ export default function Viewer() {
       {editMode && mediaUrl && (mediaType === "photo" || mediaType === "gif" || mediaType === "video" || mediaType === "audio") && (
         <ViewerEditPanel
           editTab={editTab} setEditTab={setEditTab}
-          mediaType={mediaType} brightness={brightness} setBrightness={setBrightness}
+          mediaType={editMediaType(mediaType, mimeType)} brightness={brightness} setBrightness={setBrightness}
           rotateValue={rotateValue} onRotate={rotateBy}
           cropData={cropData} trimStart={trimStart} trimEnd={trimEnd}
           setTrimStart={setTrimStart} setTrimEnd={setTrimEnd} duration={mediaDuration}
@@ -1091,6 +1335,44 @@ export default function Viewer() {
         />
       )}
 
+      {/* Remove from secure album (F4) — the grid's dialog, over the viewer, so
+          Cancel keeps you here. `blocked` = membership unknown; the only thing
+          that can resolve it is a fresh feed, which the grid fetches on mount.
+          The wrapper stops touches reaching the root's swipe handlers: Modal is
+          not a portal (and React events bubble through portals anyway), so a
+          swipe on the dialog would move the photo under it — the touch twin of
+          the keyboard guard in `handleKey`. */}
+      {pendingSecureRemoval && (
+      <div
+        onTouchStart={stopTouch}
+        onTouchMove={stopTouch}
+        onTouchEnd={stopTouch}
+      >
+      {pendingSecureRemoval.verdict.kind === "confirm" && (
+        <ConfirmDialog
+          title={pendingSecureRemoval.verdict.title}
+          body={pendingSecureRemoval.verdict.body}
+          confirmLabel={pendingSecureRemoval.mode === "library" ? "Move out of Secure" : "Remove"}
+          cancelLabel="Cancel"
+          busy={removingSecure}
+          busyLabel={pendingSecureRemoval.mode === "library" ? "Moving…" : "Removing…"}
+          onConfirm={confirmSecureRemoval}
+          onCancel={() => setPendingSecureRemoval(null)}
+        />
+      )}
+      {pendingSecureRemoval.verdict.kind === "blocked" && (
+        <ConfirmDialog
+          title={pendingSecureRemoval.verdict.title}
+          body={pendingSecureRemoval.verdict.body}
+          confirmLabel="Refresh"
+          cancelLabel="Cancel"
+          onConfirm={() => navigate(backTo, { replace: true })}
+          onCancel={() => setPendingSecureRemoval(null)}
+        />
+      )}
+      </div>
+      )}
+
       {/* Save Copy success toast */}
       {saveCopySuccess && (
         <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-green-600 text-white px-4 py-2 rounded-lg shadow-lg text-sm font-medium animate-fade-in">
@@ -1099,7 +1381,7 @@ export default function Viewer() {
       )}
 
       {/* Slideshow overlay */}
-      <SlideshowHost slideshow={slideshow} />
+      <SlideshowHost slideshow={slideshow} persist={!secureGallery} />
 
     </div>
   );

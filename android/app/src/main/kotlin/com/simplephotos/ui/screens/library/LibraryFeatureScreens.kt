@@ -9,17 +9,27 @@
 package com.simplephotos.ui.screens.library
 
 import android.util.Log
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.*
@@ -34,21 +44,32 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
+import com.simplephotos.ui.screens.album.AlbumMenuItem
+import com.simplephotos.ui.screens.album.AlbumMenuKind
+import com.simplephotos.ui.screens.album.AlbumOverflowMenu
+import com.simplephotos.ui.screens.album.albumMenuItems
+import com.simplephotos.ui.components.FastScroller
+import com.simplephotos.ui.components.asFastScrollTarget
 import com.simplephotos.ui.components.rememberThumbnailRequest
 import com.simplephotos.ui.navigation.DetailNavBar
 import com.simplephotos.data.album.GridPhotoIds
 import com.simplephotos.data.album.gridPhotoIds
 import com.simplephotos.data.repository.AiRepository
+import com.simplephotos.data.repository.DiagnosticRepository
 import com.simplephotos.data.repository.GeoRepository
 import com.simplephotos.data.repository.PhotoRepository
 import com.simplephotos.data.remote.dto.*
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import com.simplephotos.ui.navigation.NavViewModel.Companion.KEY_DIAGNOSTIC_LOGGING
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -61,7 +82,7 @@ private const val TAG = "LibraryFeatures"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> GridScaffold(
+internal fun <T> GridScaffold(
     title: String,
     onBack: () -> Unit,
     loading: Boolean,
@@ -78,17 +99,53 @@ private fun <T> GridScaffold(
     /** Circular portrait tiles for person/pet clusters, matching web's
      *  `variant="avatar"` (#48c). Trips and Memories stay rectangular. */
     circular: Boolean = false,
+    /** O2: enables selection (long-press a tile, or "Select") → "Merge", which
+     *  hands the selected items (≥ 2) here. A new [items] list ends selection. */
+    onMergeSelected: ((List<T>) -> Unit)? = null,
+    /** Makes [banner] a button with this trailing label (e.g. "Review"). */
+    bannerActionLabel: String? = null,
+    onBannerClick: (() -> Unit)? = null,
+    snackbarHostState: SnackbarHostState? = null,
 ) {
+    // null = not selecting. Keys, not items: a reload must not keep stale ones.
+    var selected by remember { mutableStateOf<Set<Any>?>(null) }
+    LaunchedEffect(items) { selected = null }
+    val selecting = selected != null && onMergeSelected != null
+    BackHandler(enabled = selecting) { selected = null }
     Scaffold(
+        snackbarHost = { snackbarHostState?.let { SnackbarHost(it) } },
         topBar = {
             Column {
                 // Persistent main navbar across the albums/library section (#35).
                 DetailNavBar()
                 TopAppBar(
-                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    title = {
+                        Text(
+                            if (selecting) "${selected?.size ?: 0} selected" else title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        if (selecting) {
+                            IconButton(onClick = { selected = null }) {
+                                Icon(Icons.Default.Close, contentDescription = "Cancel selection")
+                            }
+                        } else {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            }
+                        }
+                    },
+                    actions = {
+                        if (selecting) {
+                            val sel = selected.orEmpty()
+                            TextButton(
+                                enabled = sel.size >= 2,
+                                onClick = { onMergeSelected?.invoke(items.filter { keyOf(it) in sel }) },
+                            ) { Text("Merge") }
+                        } else if (onMergeSelected != null && items.size > 1) {
+                            TextButton(onClick = { selected = emptySet() }) { Text("Select") }
                         }
                     },
                     // AppHeader above already consumed the status-bar inset.
@@ -98,16 +155,37 @@ private fun <T> GridScaffold(
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-        if (banner != null) {
+        if (selecting) {
             Text(
-                banner,
+                "Tap the ones that are the same, then Merge.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            )
+        } else if (banner != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .then(if (onBannerClick != null) Modifier.clickable(onClick = onBannerClick) else Modifier)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
+            ) {
+                Text(
+                    banner,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (bannerActionLabel != null) {
+                    Text(
+                        bannerActionLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 12.dp),
+                    )
+                }
+            }
         }
         Box(modifier = Modifier.fillMaxSize()) {
             when {
@@ -132,13 +210,25 @@ private fun <T> GridScaffold(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(items, key = { keyOf(it) }) { item ->
+                        val key = keyOf(item)
+                        val sel = selected
                         ClusterTile(
                             label = label(item),
                             subtitle = subtitle(item),
                             thumbUrl = thumbUrl(item),
                             faceBox = faceBox(item),
                             circular = circular,
-                            onClick = { onItemClick(item) },
+                            selected = if (selecting) sel?.contains(key) == true else null,
+                            onClick = {
+                                if (selecting && sel != null) {
+                                    selected = if (key in sel) sel - key else sel + key
+                                } else {
+                                    onItemClick(item)
+                                }
+                            },
+                            onLongClick = if (onMergeSelected != null && !selecting) {
+                                { selected = setOf(key) }
+                            } else null,
                         )
                     }
                 }
@@ -148,21 +238,43 @@ private fun <T> GridScaffold(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ClusterTile(
+internal fun ClusterTile(
     label: String,
     subtitle: String,
     thumbUrl: String?,
     onClick: () -> Unit,
     faceBox: TileFaceBox? = null,
     circular: Boolean = false,
+    /** null = not in selection mode; otherwise whether this tile is selected. */
+    selected: Boolean? = null,
+    onLongClick: (() -> Unit)? = null,
 ) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .then(
+                if (selected == true) {
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                } else Modifier
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = RoundedCornerShape(12.dp),
     ) {
+        Box {
+        if (selected != null) {
+            Icon(
+                if (selected) Icons.Default.CheckCircle else Icons.Outlined.Circle,
+                contentDescription = if (selected) "Selected" else "Not selected",
+                tint = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(24.dp)
+                    .zIndex(1f),
+            )
+        }
         Column {
             Box(
                 modifier = Modifier
@@ -179,9 +291,13 @@ private fun ClusterTile(
             ) {
                 if (!thumbUrl.isNullOrEmpty()) {
                     // Frame the detected face when the server sent a bbox —
-                    // otherwise show the whole (cover-cropped) photo.
-                    val rect = faceCropRect(faceBox)
-                    val cropModifier = if (rect != null) {
+                    // otherwise show the whole (cover-cropped) photo. Framing
+                    // needs the drawn image's aspect (O4: a box is not square in
+                    // pixels), read from the loaded painter, keyed on the URL so a
+                    // recycled tile never frames with the previous image's shape.
+                    var aspect by remember(thumbUrl) { mutableStateOf<Float?>(null) }
+                    val framing = tileFraming(faceBox, aspect)
+                    val cropModifier = when (framing) {
                         // Reproduces the web CSS exactly: FillBounds makes the
                         // image the tile's size, then this scales it up about
                         // the top-left and slides the chosen window into view.
@@ -189,22 +305,35 @@ private fun ClusterTile(
                         // plain offset — with a centred origin the scale would
                         // move the window too, which is the class of mistake
                         // that produced #48 in the first place.
-                        Modifier.graphicsLayer {
+                        is TileFraming.Framed -> Modifier.graphicsLayer {
+                            val rect = framing.rect
                             transformOrigin = TransformOrigin(0f, 0f)
                             scaleX = 1f / rect.zx
                             scaleY = 1f / rect.zy
                             translationX = rect.px * (1f - 1f / rect.zx) * size.width
                             translationY = rect.py * (1f - 1f / rect.zy) * size.height
                         }
-                    } else Modifier
+                        TileFraming.Waiting -> Modifier.graphicsLayer { alpha = 0f }
+                        TileFraming.Plain -> Modifier
+                    }
                     AsyncImage(
                         model = rememberThumbnailRequest(data = thumbUrl),
                         contentDescription = label,
-                        // FillBounds, not Crop: the bbox is normalised against
-                        // the whole photo, so a centre-crop would apply it in a
-                        // coordinate space it does not belong to. Aspect is
-                        // preserved by zx/zy differing, not by the scaler.
-                        contentScale = if (rect != null) ContentScale.FillBounds else ContentScale.Crop,
+                        // FillBounds, not Crop, when framing: the bbox is
+                        // normalised against the whole photo, so a centre-crop
+                        // would apply it in a coordinate space it does not
+                        // belong to. faceCropRect's window is pixel-square, so
+                        // FillBounds + the per-axis scale draws it undistorted.
+                        contentScale = if (framing is TileFraming.Plain) ContentScale.Crop else ContentScale.FillBounds,
+                        onSuccess = { state ->
+                            val s = state.painter.intrinsicSize
+                            // No usable size ⇒ NaN, which tileFraming turns into a
+                            // plain crop: a loaded tile must never stay invisible.
+                            aspect = intrinsicAspect(s.width, s.height) ?: Float.NaN
+                        },
+                        onError = { state ->
+                            Log.w("ClusterTile", "Thumbnail failed for $label: ${state.result.throwable.message}")
+                        },
                         modifier = Modifier.fillMaxSize().then(cropModifier),
                     )
                 } else {
@@ -226,6 +355,7 @@ private fun ClusterTile(
                 )
             }
         }
+        }
     }
 }
 
@@ -243,11 +373,14 @@ private fun PhotoIdsGridScaffold(
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
     emptyHint: String,
     actions: @Composable RowScope.() -> Unit = {},
+    /** ⋮ → Slideshow (Q4): the viewer in slideshow mode over the grid's own order. */
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
 ) {
     // Tiles are drawn from SERVER ids (the thumbnail endpoint is keyed on them),
     // but the viewer pages LOCAL ids — see [GridPhotoIds]. Conflating the two is
     // what made every tap here resolve to no page (E3a).
     val photoIds = grid.serverIds
+    val idGrid = rememberLazyGridState()
     Scaffold(
         topBar = {
             Column {
@@ -260,7 +393,16 @@ private fun PhotoIdsGridScaffold(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                     },
-                    actions = actions,
+                    actions = {
+                        actions()
+                        // The grid has no media types (server ids), so every
+                        // photo counts; the viewer's plan skips videos itself.
+                        AlbumOverflowMenu(
+                            albumMenuItems(AlbumMenuKind.SMART, slides = grid.viewerIds.size, items = grid.viewerIds.size)
+                        ) { item ->
+                            if (item == AlbumMenuItem.SLIDESHOW) onSlideshow(grid.viewerIds)
+                        }
+                    },
                     // AppHeader above already consumed the status-bar inset.
                     windowInsets = WindowInsets(0),
                 )
@@ -282,34 +424,51 @@ private fun PhotoIdsGridScaffold(
                     modifier = Modifier.align(Alignment.Center).padding(16.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 110.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    items(photoIds, key = { it }) { id ->
-                        val url = if (serverBaseUrl.isNotEmpty())
-                            "$serverBaseUrl/api/photos/$id/thumb" else null
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .clickable { onPhotoClick(grid.viewerIdFor(id), grid.viewerIds) },
-                        ) {
-                            if (url != null) {
-                                AsyncImage(
-                                    model = rememberThumbnailRequest(data = url),
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
+                else -> Box(modifier = Modifier.fillMaxSize()) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 110.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        state = idGrid,
+                        contentPadding = PaddingValues(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        items(photoIds, key = { it }) { id ->
+                            val url = if (serverBaseUrl.isNotEmpty())
+                                "$serverBaseUrl/api/photos/$id/thumb" else null
+                            // A mirrored GIF animates from whatever source can (G).
+                            val gif = grid.gifPhoto(id)
+                            val model = com.simplephotos.ui.components.rememberGridImageModel(
+                                mediaType = gif?.mediaType,
+                                localPath = gif?.localPath,
+                                thumbnailPath = gif?.thumbnailPath,
+                                serverBlobId = gif?.serverBlobId,
+                                fallback = url,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { onPhotoClick(grid.viewerIdFor(id), grid.viewerIds) },
+                            ) {
+                                if (model != null) {
+                                    AsyncImage(
+                                        model = rememberThumbnailRequest(data = model),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
                             }
                         }
                     }
+                    // N6: smart albums can hold thousands; ids only, so no date bubble.
+                    FastScroller(
+                        target = remember(idGrid) { idGrid.asFastScrollTarget() },
+                        modifier = Modifier.matchParentSize(),
+                    )
                 }
             }
         }
@@ -334,23 +493,51 @@ private suspend fun PhotoRepository.gridFor(serverIds: List<String>): GridPhotoI
 class PeopleViewModel @Inject constructor(
     private val repo: AiRepository,
     private val photoRepo: PhotoRepository,
+    private val diagnosticRepository: DiagnosticRepository,
+    private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
     var loading by mutableStateOf(true); private set
     var error by mutableStateOf<String?>(null); private set
     var clusters by mutableStateOf<List<FaceCluster>>(emptyList()); private set
     var serverBaseUrl by mutableStateOf(""); private set
+    /** O2: size of the "Same person?" queue, for the banner. */
+    var suggestionCount by mutableIntStateOf(0); private set
+
+    val merge = ClusterMergeController(
+        PEOPLE_NOUN,
+        merge = { ids, label -> withContext(Dispatchers.IO) { repo.mergeFaceClusters(ids, label) } },
+        undoMerge = { id -> withContext(Dispatchers.IO) { repo.undoFaceMerge(id) } },
+        report = { event, fields -> reportClusterFailure(diagnosticRepository, dataStore, "face $event", fields) },
+    )
 
     init { reload() }
 
     fun reload() {
         viewModelScope.launch {
-            loading = true; error = null
+            // Only the first load shows the spinner; a reload after a merge swaps
+            // the list in place.
+            if (clusters.isEmpty()) loading = true
+            error = null
             try {
                 serverBaseUrl = withContext(Dispatchers.IO) { photoRepo.getServerBaseUrl() }
                 clusters = repo.listFaceClusters()
             } catch (e: Exception) { error = e.message }
             loading = false
+            suggestionCount = try {
+                withContext(Dispatchers.IO) { repo.listFaceSuggestions() }.size
+            } catch (e: Exception) {
+                Log.w(TAG, "People suggestions unavailable: ${e.message}")
+                0
+            }
         }
+    }
+
+    fun confirmMerge() {
+        viewModelScope.launch { if (merge.confirm() != null) reload() }
+    }
+
+    fun undoMerge(mergeId: String) {
+        viewModelScope.launch { if (merge.undo(mergeId)) reload() }
     }
 
     /** Reassign a face detection to the chosen person, then invoke [onDone]. */
@@ -372,10 +559,23 @@ fun PeopleScreen(
     onPersonClick: (Long) -> Unit,
     assignDetectionId: Long? = null,
     onAssigned: () -> Unit = {},
+    onReviewSuggestions: () -> Unit = {},
     vm: PeopleViewModel = hiltViewModel(),
 ) {
     val assigning = assignDetectionId != null
+    val snackbar = remember { SnackbarHostState() }
+    MergeMessages(vm.merge, snackbar, onUndo = vm::undoMerge)
+    ClusterMergeDialog(vm.merge, PEOPLE_NOUN, onConfirm = vm::confirmMerge)
+    // Coming back from the review screen: its merges changed the list.
+    LifecycleResumeReload(vm::reload)
+    val suggestions = vm.suggestionCount
     GridScaffold(
+        snackbarHostState = snackbar,
+        onMergeSelected = if (assigning) null else { picked ->
+            vm.merge.start(picked.map { MergeCandidate(it.id, it.label, it.photoCount) })
+        },
+        bannerActionLabel = if (!assigning && suggestions > 0) "Review" else null,
+        onBannerClick = if (!assigning && suggestions > 0) onReviewSuggestions else null,
         title = if (assigning) "Assign to person" else "People",
         onBack = onBack,
         loading = vm.loading,
@@ -398,7 +598,11 @@ fun PeopleScreen(
             }
         },
         emptyHint = "No face clusters yet. Enable AI in Settings to begin scanning.",
-        banner = if (assigning) "Choose the correct person for this face." else null,
+        banner = when {
+            assigning -> "Choose the correct person for this face."
+            suggestions > 0 -> ReviewKind.FACE.bannerText(suggestions)
+            else -> null
+        },
         circular = true,
     )
 }
@@ -407,7 +611,10 @@ fun PeopleScreen(
 class PersonDetailViewModel @Inject constructor(
     private val repo: AiRepository,
     private val photoRepo: PhotoRepository,
+    private val diagnosticRepository: DiagnosticRepository,
+    private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
+    val renameState = ClusterRenameState()
     var loading by mutableStateOf(true); private set
     var error by mutableStateOf<String?>(null); private set
     var grid by mutableStateOf(GridPhotoIds.EMPTY); private set
@@ -429,22 +636,20 @@ class PersonDetailViewModel @Inject constructor(
         }
     }
 
-    /** Rename this person (face cluster). Optimistically updates the title; on
-     *  failure logs, surfaces the error and leaves the old label. */
+    /** Rename this person (face cluster). [onDone] (close the dialog) runs only
+     *  on success; a failure stays in the dialog via [renameState] (R2). */
     fun rename(clusterId: Long, name: String, onDone: () -> Unit) {
         viewModelScope.launch {
-            val outcome = performClusterRename(name) {
-                withContext(Dispatchers.IO) { repo.renameFaceCluster(clusterId.toString(), it) }
-            }
+            val outcome = renameState.submit(
+                name,
+                rename = { withContext(Dispatchers.IO) { repo.renameFaceCluster(clusterId.toString(), it) } },
+                report = { reportRenameFailure(diagnosticRepository, dataStore, "face", clusterId, it) },
+            )
             when (outcome) {
-                is RenameOutcome.Renamed -> { label = outcome.label; error = null }
-                is RenameOutcome.Failed -> {
-                    Log.e(TAG, "Rename of face cluster $clusterId failed: ${outcome.message}")
-                    error = outcome.message
-                }
+                is RenameOutcome.Renamed -> { label = outcome.label; onDone() }
+                is RenameOutcome.Failed -> Unit
                 RenameOutcome.Skipped -> Unit
             }
-            onDone()
         }
     }
 }
@@ -454,6 +659,7 @@ fun PersonDetailScreen(
     clusterId: Long,
     onBack: () -> Unit,
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
     vm: PersonDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(clusterId) { vm.load(clusterId) }
@@ -466,6 +672,7 @@ fun PersonDetailScreen(
         grid = vm.grid,
         serverBaseUrl = vm.serverBaseUrl,
         onPhotoClick = onPhotoClick,
+        onSlideshow = onSlideshow,
         emptyHint = "No photos for this person.",
         actions = {
             IconButton(onClick = { showRename = true }) {
@@ -477,7 +684,9 @@ fun PersonDetailScreen(
         RenameClusterDialog(
             current = vm.label,
             title = "Rename person",
-            onDismiss = { showRename = false },
+            saving = vm.renameState.saving,
+            error = vm.renameState.error,
+            onDismiss = { showRename = false; vm.renameState.clearError() },
             onConfirm = { newName -> vm.rename(clusterId, newName) { showRename = false } },
         )
     }
@@ -489,9 +698,11 @@ fun PersonDetailScreen(
  * "for a person/pet cluster" while hardcoding "Rename person" — reusing it for
  * pets (#39) without this would have shown a pet owner the word "person". */
 @Composable
-private fun RenameClusterDialog(
+internal fun RenameClusterDialog(
     current: String,
     title: String,
+    saving: Boolean,
+    error: String?,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -504,17 +715,45 @@ private fun RenameClusterDialog(
                 value = value,
                 onValueChange = { value = it },
                 singleLine = true,
+                enabled = !saving,
                 label = { Text("Name") },
+                isError = error != null,
+                supportingText = error?.let { msg -> { Text("Couldn't rename: $msg") } },
             )
         },
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(value) },
-                enabled = value.trim().isNotEmpty(),
-            ) { Text("Save") }
+                enabled = value.trim().isNotEmpty() && !saving,
+            ) {
+                if (saving) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Saving…")
+                } else {
+                    Text("Save")
+                }
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Logcat + client_logs for a failed rename (R2: the owner's phone logs are the evidence). */
+private suspend fun reportRenameFailure(
+    diagnosticRepository: DiagnosticRepository,
+    dataStore: DataStore<Preferences>,
+    kind: String,
+    clusterId: Long,
+    message: String,
+) {
+    Log.e(TAG, "Rename of $kind cluster $clusterId failed: $message")
+    withContext(NonCancellable) {
+        val enabled = dataStore.data.first()[KEY_DIAGNOSTIC_LOGGING] ?: false
+        val diag = diagnosticRepository.createLogger(enabled)
+        diag.warn("ClusterRename", "$kind rename failed", mapOf("clusterId" to clusterId.toString(), "error" to message))
+        diag.flush()
+    }
 }
 
 // ── Pets list + detail ───────────────────────────────────────────────────────
@@ -523,20 +762,50 @@ private fun RenameClusterDialog(
 class PetsViewModel @Inject constructor(
     private val repo: AiRepository,
     private val photoRepo: PhotoRepository,
+    private val diagnosticRepository: DiagnosticRepository,
+    private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
     var loading by mutableStateOf(true); private set
     var error by mutableStateOf<String?>(null); private set
     var clusters by mutableStateOf<List<PetCluster>>(emptyList()); private set
     var serverBaseUrl by mutableStateOf(""); private set
 
-    init {
+    /** O3: size of the "Same pet?" queue, for the banner. */
+    var suggestionCount by mutableIntStateOf(0); private set
+
+    /** O2: Select → Merge. */
+    val merge = ClusterMergeController(
+        PETS_NOUN,
+        merge = { ids, label -> withContext(Dispatchers.IO) { repo.mergePetClusters(ids, label) } },
+        undoMerge = { id -> withContext(Dispatchers.IO) { repo.undoPetMerge(id) } },
+        report = { event, fields -> reportClusterFailure(diagnosticRepository, dataStore, "pet $event", fields) },
+    )
+
+    init { reload() }
+
+    fun reload() {
         viewModelScope.launch {
+            error = null
             try {
                 serverBaseUrl = withContext(Dispatchers.IO) { photoRepo.getServerBaseUrl() }
                 clusters = repo.listPetClusters()
             } catch (e: Exception) { error = e.message }
             loading = false
+            suggestionCount = try {
+                withContext(Dispatchers.IO) { repo.listPetSuggestions() }.size
+            } catch (e: Exception) {
+                Log.w(TAG, "Pet suggestions unavailable: ${e.message}")
+                0
+            }
         }
+    }
+
+    fun confirmMerge() {
+        viewModelScope.launch { if (merge.confirm() != null) reload() }
+    }
+
+    fun undoMerge(mergeId: String) {
+        viewModelScope.launch { if (merge.undo(mergeId)) reload() }
     }
 }
 
@@ -544,9 +813,23 @@ class PetsViewModel @Inject constructor(
 fun PetsScreen(
     onBack: () -> Unit,
     onPetClick: (Long) -> Unit,
+    onReviewSuggestions: () -> Unit = {},
     vm: PetsViewModel = hiltViewModel(),
 ) {
+    val snackbar = remember { SnackbarHostState() }
+    MergeMessages(vm.merge, snackbar, onUndo = vm::undoMerge)
+    ClusterMergeDialog(vm.merge, PETS_NOUN, onConfirm = vm::confirmMerge)
+    // Coming back from the review screen: its merges changed the list.
+    LifecycleResumeReload(vm::reload)
+    val suggestions = vm.suggestionCount
     GridScaffold(
+        bannerActionLabel = if (suggestions > 0) "Review" else null,
+        onBannerClick = if (suggestions > 0) onReviewSuggestions else null,
+        banner = if (suggestions > 0) ReviewKind.PET.bannerText(suggestions) else null,
+        snackbarHostState = snackbar,
+        onMergeSelected = { picked ->
+            vm.merge.start(picked.map { MergeCandidate(it.id, it.label, it.photoCount) })
+        },
         title = "Pets",
         onBack = onBack,
         loading = vm.loading,
@@ -577,7 +860,10 @@ fun PetsScreen(
 class PetDetailViewModel @Inject constructor(
     private val repo: AiRepository,
     private val photoRepo: PhotoRepository,
+    private val diagnosticRepository: DiagnosticRepository,
+    private val dataStore: DataStore<Preferences>,
 ) : ViewModel() {
+    val renameState = ClusterRenameState()
     var loading by mutableStateOf(true); private set
     var error by mutableStateOf<String?>(null); private set
     var grid by mutableStateOf(GridPhotoIds.EMPTY); private set
@@ -606,18 +892,16 @@ class PetDetailViewModel @Inject constructor(
      *  [PersonDetailViewModel.rename] via the shared [performClusterRename]. */
     fun rename(clusterId: Long, name: String, onDone: () -> Unit) {
         viewModelScope.launch {
-            val outcome = performClusterRename(name) {
-                withContext(Dispatchers.IO) { repo.renamePetCluster(clusterId.toString(), it) }
-            }
+            val outcome = renameState.submit(
+                name,
+                rename = { withContext(Dispatchers.IO) { repo.renamePetCluster(clusterId.toString(), it) } },
+                report = { reportRenameFailure(diagnosticRepository, dataStore, "pet", clusterId, it) },
+            )
             when (outcome) {
-                is RenameOutcome.Renamed -> { label = outcome.label; error = null }
-                is RenameOutcome.Failed -> {
-                    Log.e(TAG, "Rename of pet cluster $clusterId failed: ${outcome.message}")
-                    error = outcome.message
-                }
+                is RenameOutcome.Renamed -> { label = outcome.label; onDone() }
+                is RenameOutcome.Failed -> Unit
                 RenameOutcome.Skipped -> Unit
             }
-            onDone()
         }
     }
 }
@@ -627,6 +911,7 @@ fun PetDetailScreen(
     clusterId: Long,
     onBack: () -> Unit,
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
     vm: PetDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(clusterId) { vm.load(clusterId) }
@@ -639,6 +924,7 @@ fun PetDetailScreen(
         grid = vm.grid,
         serverBaseUrl = vm.serverBaseUrl,
         onPhotoClick = onPhotoClick,
+        onSlideshow = onSlideshow,
         emptyHint = "No photos for this pet.",
         actions = {
             IconButton(onClick = { showRename = true }) {
@@ -650,7 +936,9 @@ fun PetDetailScreen(
         RenameClusterDialog(
             current = vm.label,
             title = "Rename pet",
-            onDismiss = { showRename = false },
+            saving = vm.renameState.saving,
+            error = vm.renameState.error,
+            onDismiss = { showRename = false; vm.renameState.clearError() },
             onConfirm = { newName -> vm.rename(clusterId, newName) { showRename = false } },
         )
     }
@@ -734,6 +1022,7 @@ fun MemoryDetailScreen(
     memoryId: String,
     onBack: () -> Unit,
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
     vm: MemoryDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(memoryId) { vm.load(memoryId) }
@@ -745,6 +1034,7 @@ fun MemoryDetailScreen(
         grid = vm.grid,
         serverBaseUrl = vm.serverBaseUrl,
         onPhotoClick = onPhotoClick,
+        onSlideshow = onSlideshow,
         emptyHint = "No photos for this memory.",
     )
 }
@@ -831,6 +1121,7 @@ fun TripDetailScreen(
     tripId: String,
     onBack: () -> Unit,
     onPhotoClick: (photoId: String, photoIds: List<String>) -> Unit,
+    onSlideshow: (photoIds: List<String>) -> Unit = {},
     vm: TripDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(tripId) { vm.load(tripId) }
@@ -842,6 +1133,7 @@ fun TripDetailScreen(
         grid = vm.grid,
         serverBaseUrl = vm.serverBaseUrl,
         onPhotoClick = onPhotoClick,
+        onSlideshow = onSlideshow,
         emptyHint = "No photos for this trip.",
     )
 }

@@ -4,24 +4,25 @@
  * Handles:
  *  - Horizontal swipe: prev/next photo navigation
  *  - Vertical swipe: up → info panel, down → close viewer / dismiss panel
- *  - Pinch-to-zoom (delegates zoom state from useZoomPan)
- *  - Double-tap-to-zoom (delegates zoom state from useZoomPan)
- *  - Panning while zoomed in
+ *  - Pinch-to-zoom, double-tap-to-zoom and panning while zoomed — all through
+ *    the bounded zoom model in `utils/zoomPan.ts` (Q7), state from useZoomPan
  */
 import { useRef, useCallback } from "react";
+import {
+  doubleTapStep, panBy, pinchStep, snapToFit,
+  type Point, type ZoomBounds, type ZoomState,
+} from "../utils/zoomPan";
+import type { PanStart, PinchStart } from "./useZoomPan";
 
 interface UseSwipeNavigationParams {
   editMode: boolean;
-  zoomScale: number;
-  setZoomScale: (fn: (prev: number) => number) => void;
-  setZoomOrigin: (origin: { x: number; y: number }) => void;
-  panOffset: { x: number; y: number };
-  setPanOffset: (offset: { x: number; y: number }) => void;
-  pinchStartDist: React.MutableRefObject<number | null>;
-  pinchStartScale: React.MutableRefObject<number>;
-  panStart: React.MutableRefObject<{ x: number; y: number; ox: number; oy: number } | null>;
+  zoom: ZoomState;
+  setZoom: (next: ZoomState | ((prev: ZoomState) => ZoomState)) => void;
+  getBounds: () => ZoomBounds | null;
+  focalFromClient: (clientX: number, clientY: number) => Point | null;
+  pinchStart: React.MutableRefObject<PinchStart | null>;
+  panStart: React.MutableRefObject<PanStart | null>;
   lastTapTime: React.MutableRefObject<number>;
-  viewerContainerRef: React.RefObject<HTMLDivElement | null>;
   goPrev: () => void;
   goNext: () => void;
   showInfoPanel: boolean;
@@ -29,42 +30,44 @@ interface UseSwipeNavigationParams {
   navigateBack: () => void;
 }
 
+function touchMid(e: React.TouchEvent): { x: number; y: number; dist: number } {
+  const a = e.touches[0];
+  const b = e.touches[1];
+  return {
+    x: (a.clientX + b.clientX) / 2,
+    y: (a.clientY + b.clientY) / 2,
+    dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+  };
+}
+
 export default function useSwipeNavigation({
   editMode,
-  zoomScale,
-  setZoomScale,
-  setZoomOrigin,
-  panOffset,
-  setPanOffset,
-  pinchStartDist,
-  pinchStartScale,
+  zoom,
+  setZoom,
+  getBounds,
+  focalFromClient,
+  pinchStart,
   panStart,
   lastTapTime,
-  viewerContainerRef,
   goPrev,
   goNext,
   showInfoPanel,
   setShowInfoPanel,
   navigateBack,
 }: UseSwipeNavigationParams) {
+  const zoomScale = zoom.scale;
   const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef<number | null>(null);
   const swiped = useRef(false);
 
   const handleTouchStart = useCallback((e: React.TouchEvent) => {
     if (e.touches.length === 2) {
-      // Pinch start
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStartDist.current = Math.sqrt(dx * dx + dy * dy);
-      pinchStartScale.current = zoomScale;
-      // Set zoom origin to midpoint between fingers
-      const rect = viewerContainerRef.current?.getBoundingClientRect();
-      if (rect) {
-        const mx = ((e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left) / rect.width * 100;
-        const my = ((e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top) / rect.height * 100;
-        setZoomOrigin({ x: mx, y: my });
-      }
+      // Pinch start: remember where it began; every frame is computed from here
+      // (no transform-origin moves — that was the Q7 drift).
+      const m = touchMid(e);
+      const mid = focalFromClient(m.x, m.y);
+      pinchStart.current = mid && m.dist > 0 ? { dist: m.dist, mid, zoom } : null;
+      panStart.current = null;
       swiped.current = true;
       return;
     }
@@ -75,19 +78,9 @@ export default function useSwipeNavigation({
     // Double-tap detection
     const now = Date.now();
     if (now - lastTapTime.current < 300 && !editMode) {
-      const rect = viewerContainerRef.current?.getBoundingClientRect();
-      if (rect) {
-        if (zoomScale > 1) {
-          setZoomScale(() => 1);
-          setPanOffset({ x: 0, y: 0 });
-        } else {
-          const x = ((e.touches[0].clientX - rect.left) / rect.width) * 100;
-          const y = ((e.touches[0].clientY - rect.top) / rect.height) * 100;
-          setZoomOrigin({ x, y });
-          setZoomScale(() => 2);
-          setPanOffset({ x: 0, y: 0 });
-        }
-      }
+      const b = getBounds();
+      const f = focalFromClient(e.touches[0].clientX, e.touches[0].clientY);
+      if (b && f) setZoom(doubleTapStep(zoom, f, b));
       swiped.current = true;
       lastTapTime.current = 0;
       return;
@@ -96,43 +89,40 @@ export default function useSwipeNavigation({
 
     // Pan start when zoomed in
     if (zoomScale > 1) {
-      panStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, ox: panOffset.x, oy: panOffset.y };
+      panStart.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, zoom };
     }
-  }, [editMode, zoomScale, setZoomScale, setZoomOrigin, setPanOffset, panOffset, pinchStartDist, pinchStartScale, panStart, lastTapTime, viewerContainerRef]);
+  }, [editMode, zoom, zoomScale, setZoom, getBounds, focalFromClient, pinchStart, panStart, lastTapTime]);
 
   const handleTouchMove = useCallback((e: React.TouchEvent) => {
     if (editMode) return;
-    // Pinch-to-zoom
-    if (e.touches.length === 2 && pinchStartDist.current !== null) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      const ratio = dist / pinchStartDist.current;
-      const newScale = Math.max(1, Math.min(5, pinchStartScale.current * ratio));
-      setZoomScale(() => newScale);
-      if (newScale <= 1) setPanOffset({ x: 0, y: 0 });
+    // Pinch-to-zoom: scale about the start midpoint, follow the midpoint, bounded.
+    const pinch = pinchStart.current;
+    if (e.touches.length === 2 && pinch) {
+      const m = touchMid(e);
+      const mid = focalFromClient(m.x, m.y);
+      const b = getBounds();
+      if (!mid || !b) return;
+      setZoom(pinchStep(pinch.zoom, pinch.mid, mid, m.dist / pinch.dist, b));
       return;
     }
-    // Pan when zoomed
-    if (zoomScale > 1 && panStart.current && e.touches.length === 1) {
-      const dx = e.touches[0].clientX - panStart.current.x;
-      const dy = e.touches[0].clientY - panStart.current.y;
-      setPanOffset({ x: panStart.current.ox + dx, y: panStart.current.oy + dy });
+    // Pan when zoomed — bounded to the photo's edges.
+    const pan = panStart.current;
+    if (zoomScale > 1 && pan && e.touches.length === 1) {
+      const b = getBounds();
+      if (!b) return;
+      setZoom(panBy(pan.zoom, e.touches[0].clientX - pan.x, e.touches[0].clientY - pan.y, b));
       swiped.current = true;
     }
-  }, [editMode, zoomScale, setZoomScale, setPanOffset, pinchStartDist, pinchStartScale, panStart]);
+  }, [editMode, zoomScale, setZoom, getBounds, focalFromClient, pinchStart, panStart]);
 
   const handleTouchEnd = useCallback((e: React.TouchEvent) => {
     if (editMode) return;
-    const wasPinching = pinchStartDist.current !== null;
-    pinchStartDist.current = null;
+    const wasPinching = pinchStart.current !== null;
+    pinchStart.current = null;
     panStart.current = null;
 
-    // Snap back to normal mode when zoom reaches 1× (after pinch-out)
-    if (zoomScale <= 1.05) {
-      setZoomScale(() => 1);
-      setPanOffset({ x: 0, y: 0 });
-    }
+    // Snap back to fit when a gesture ends near 1× (after pinch-out)
+    setZoom(snapToFit);
 
     // If we were pinching and ended up back at 1×, allow next swipe gesture
     if (wasPinching && zoomScale <= 1.05) {
@@ -170,7 +160,7 @@ export default function useSwipeNavigation({
     }
     touchStartX.current = null;
     touchStartY.current = null;
-  }, [editMode, zoomScale, setZoomScale, setPanOffset, pinchStartDist, panStart, goPrev, goNext, showInfoPanel, setShowInfoPanel, navigateBack]);
+  }, [editMode, zoomScale, setZoom, pinchStart, panStart, goPrev, goNext, showInfoPanel, setShowInfoPanel, navigateBack]);
 
   return {
     swiped,

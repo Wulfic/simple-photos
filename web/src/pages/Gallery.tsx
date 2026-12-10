@@ -32,6 +32,7 @@ import { toast } from "../store/toast";
 import { useSecureAdd } from "../store/secureAdd";
 import { addPhotosToSecureGallery, secureAddResultMessage } from "../utils/secureAdd";
 import { getErrorMessage } from "../utils/formatters";
+import { collapseFeedBursts } from "../gallery/feedOrder";
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
@@ -259,33 +260,9 @@ export default function Gallery() {
     : encryptedPhotos;
 
   // ── Collapse burst stacks (group by burstId, keep first frame) ─────────
-  const collapsedPhotos = (() => {
-    if (!filteredPhotos) return undefined;
-    const burstGroups = new Map<string, CachedPhoto[]>();
-    const result: (CachedPhoto & { _burstCount?: number })[] = [];
-    for (const photo of filteredPhotos) {
-      if (photo.burstId) {
-        if (!burstGroups.has(photo.burstId)) {
-          burstGroups.set(photo.burstId, []);
-        }
-        burstGroups.get(photo.burstId)!.push(photo);
-      } else {
-        result.push(photo);
-      }
-    }
-    // For each burst group, the newest frame represents the stack.  Copy
-    // instead of mutating: these objects are shared with the live query
-    // cache, and a stale `_burstCount` stamped onto a cached object kept
-    // showing a burst badge after the group shrank.
-    for (const [, frames] of burstGroups) {
-      result.push({ ...frames[0], _burstCount: frames.length });
-    }
-    // Re-sort by takenAt descending to maintain display order.
-    // Photos without a timestamp sort to the end instead of poisoning the
-    // comparator with NaN.
-    result.sort((a, b) => (b.takenAt ?? 0) - (a.takenAt ?? 0));
-    return result;
-  })();
+  // Then feed order — newest first, a date tie on the base name so a Save
+  // Copy sits beside its original (O9).
+  const collapsedPhotos = filteredPhotos ? collapseFeedBursts(filteredPhotos) : undefined;
 
   // ── Group photos by day for date separators ─────────────────────────────
   // Matches the Android app's "EEEE, MMMM d, yyyy" format
@@ -419,6 +396,7 @@ export default function Gallery() {
           <AddToAlbumModal
             blobIds={Array.from(selectedIds)}
             onClose={() => setShowAddToAlbum(false)}
+            onSharedAdded={() => { setShowAddToAlbum(false); clearSelection(); }}
             onAdded={(_album, _count) => {
               setShowAddToAlbum(false);
               clearSelection();

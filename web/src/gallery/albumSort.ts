@@ -12,6 +12,7 @@
  * add-order). Only an explicit selection triggers a post-sort.
  */
 import type { PhotoWithBurstCount } from "../utils/burstCollapse";
+import { compareDateTie } from "./feedOrder";
 
 export type SortField = "date" | "name";
 export type SortDir = "asc" | "desc";
@@ -39,14 +40,26 @@ const collator = new Intl.Collator(undefined, {
 });
 
 /**
+ * What the sort reads. A resolved album photo has these fields; a secure item
+ * maps onto them (`gallery/secureSort`), so both share one comparator.
+ */
+export interface AlbumSortKey {
+  /** Capture time in ms; missing/0 = oldest. */
+  takenAt?: number | null;
+  filename?: string | null;
+  /** Stable id for the tie-break. */
+  blobId: string;
+}
+
+/**
  * Total order over resolved album photos. Always breaks ties on `blobId` so the
  * result is deterministic — two photos sharing a capture time or filename never
  * swap places between renders, which is the stability `JustifiedGrid` needs to
  * keep the scroll position from jumping.
  */
 export function compareAlbumPhotos(
-  a: PhotoWithBurstCount,
-  b: PhotoWithBurstCount,
+  a: AlbumSortKey,
+  b: AlbumSortKey,
   sort: AlbumSort
 ): number {
   let cmp: number;
@@ -56,6 +69,9 @@ export function compareAlbumPhotos(
     // A missing capture time (0) sorts as the oldest — last under desc, first
     // under asc — rather than throwing the row to a random position.
     cmp = (a.takenAt ?? 0) - (b.takenAt ?? 0);
+    // A date tie breaks on the base name first (O9): a Save Copy shares its
+    // original's date and must sort right beside it.
+    if (cmp === 0) cmp = compareDateTie(a, b);
   }
   if (cmp === 0) {
     cmp = a.blobId < b.blobId ? -1 : a.blobId > b.blobId ? 1 : 0;

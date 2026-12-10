@@ -64,7 +64,7 @@ pub async fn detect_bursts_for_user(pool: &SqlitePool, user_id: &str) -> anyhow:
          AND taken_at IS NOT NULL \
          AND media_type = 'photo' \
          AND camera_model IS NOT NULL AND camera_model != '' \
-         AND id NOT IN (SELECT blob_id FROM encrypted_gallery_items) \
+         AND id NOT IN (SELECT blob_id FROM encrypted_gallery_items WHERE storage_mode = 'clone') \
          ORDER BY camera_model, taken_at ASC",
     )
     .bind(user_id)
@@ -162,7 +162,7 @@ async fn flush_group(
     if group.len() >= MIN_BURST_SIZE {
         let burst_id = format!("burst-{}", uuid::Uuid::new_v4());
 
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::db::begin_write(pool).await?;
         for photo_id in group.iter() {
             sqlx::query(
                 "UPDATE photos SET burst_id = ?1, photo_subtype = 'burst' \

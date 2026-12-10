@@ -1,0 +1,2 @@
+# Shell scripts run under bash (CT132, Git Bash, tests/test_119): CRLF breaks `set -eu`.
+*.sh text eol=lf

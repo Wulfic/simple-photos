@@ -14,6 +14,9 @@ import SelectablePhotoGrid from "../../components/gallery/SelectablePhotoGrid";
 import { usePhotoSlideshow } from "../../hooks/useSlideshow";
 import SlideshowHost from "../../components/viewer/SlideshowHost";
 import SlideshowTriggers from "../../components/viewer/SlideshowTriggers";
+import AlbumMenu from "../../components/AlbumMenu";
+import { albumMenuItems } from "../../gallery/albumMenu";
+import { useIsBackupServer } from "../../hooks/useIsBackupServer";
 import { useAlbumPhotos } from "../../hooks/useAlbumPhotos";
 import { useAlbumSort } from "../../hooks/useAlbumSort";
 import AlbumSortControl from "../../components/AlbumSortControl";
@@ -24,6 +27,7 @@ export default function SmartAlbumView({ albumId }: { albumId: string }) {
   const { sort, displaySort, selectField } = useAlbumSort(albumId);
   const { photos, count, loading } = useAlbumPhotos(albumId, sort);
   const slideshow = usePhotoSlideshow(photos);
+  const isBackupServer = useIsBackupServer();
 
   return (
     <div className="min-h-screen bg-canvas">
@@ -37,7 +41,17 @@ export default function SmartAlbumView({ albumId }: { albumId: string }) {
           title={def.label}
           count={`${count} items`}
           actions={
-            <AlbumSortControl sort={displaySort} onSelectField={selectField} />
+            <>
+              <AlbumSortControl sort={displaySort} onSelectField={selectField} />
+              <AlbumMenu
+                items={albumMenuItems("smart", {
+                  slides: slideshow.totalSlides,
+                  items: count,
+                  readOnly: isBackupServer,
+                })}
+                on={{ slideshow: () => slideshow.start(0) }}
+              />
+            </>
           }
         >
           <SlideshowTriggers slideshow={slideshow} />

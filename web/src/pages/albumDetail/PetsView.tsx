@@ -3,13 +3,15 @@
  * views are thin configs over the shared SmartClusterList / SmartAlbumDetail
  * modules (the detail view enables rename).
  */
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useClusterMerge } from "./useClusterMerge";
 import { api } from "../../api/client";
 import { useAuthStore } from "../../store/auth";
 import SmartClusterList from "./SmartClusterList";
 import SmartAlbumDetail from "./SmartAlbumDetail";
 import { resolvePhotosByServerId } from "./resolveServerPhotos";
-import { clusterFaceCropStyle } from "../../utils/thumbnailCss";
+import { clusterFaceBox } from "../../utils/thumbnailCss";
+import { SuggestionsBanner } from "./ClusterSuggestionsView";
 
 const PetIcon = (
   <svg className="w-10 h-10 text-fg-muted" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -19,8 +21,28 @@ const PetIcon = (
 
 export function PetsView() {
   const { accessToken } = useAuthStore();
+  // O2: Select → Merge; O3: the "Same pet?" queue size for the banner.
+  const [reloadKey, setReloadKey] = useState(0);
+  const merge = useClusterMerge({ kind: "pet", onChanged: () => setReloadKey((k) => k + 1) });
+  const [suggestions, setSuggestions] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    api.ai
+      .listPetSuggestions()
+      .then((s) => {
+        if (!cancelled) setSuggestions(s.length);
+      })
+      .catch((e) => console.warn("Pet suggestions unavailable", e));
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
   return (
     <SmartClusterList
+      overlay={merge.dialog}
+      notice={<SuggestionsBanner kind="pet" count={suggestions} />}
+      selection={{ nounMany: "pets", onMerge: merge.start }}
+      reloadKey={reloadKey}
       title="Pets"
       emptyTitle="No pets detected yet"
       emptyHint="Enable AI processing in Settings to detect pets in your photos"
@@ -37,10 +59,10 @@ export function PetsView() {
         title: cluster.label || `Unknown ${cluster.species}`,
         alt: cluster.label || cluster.species,
         // Same framing the People tiles get (#48d). The maths in
-        // `clusterFaceCropStyle` is about a normalised box, not about faces, so
-        // the pet's box goes through the identical path — and returns undefined
+        // `clusterFaceBox` framing is about a normalised box, not about faces, so
+        // the pet's box goes through the identical path — and returns null
         // when the server has no box, leaving the plain cover crop.
-        imgStyle: clusterFaceCropStyle(cluster),
+        faceBox: clusterFaceBox(cluster),
         meta: (
           <p className="text-xs text-fg-muted text-center">
             {cluster.photo_count} photo{cluster.photo_count !== 1 ? "s" : ""}

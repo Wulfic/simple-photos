@@ -10,9 +10,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.remember
 import androidx.hilt.navigation.compose.hiltViewModel
-import com.simplephotos.data.album.VIEWER_PHOTO_IDS_KEY
 import com.simplephotos.ui.components.HeaderNavigation
 import com.simplephotos.ui.theme.ThemeState
 import androidx.navigation.NavController
@@ -36,8 +41,13 @@ import com.simplephotos.ui.screens.viewer.PhotoViewerScreen
 import com.simplephotos.ui.screens.search.SearchScreen
 import com.simplephotos.ui.screens.diagnostics.DiagnosticsScreen
 import com.simplephotos.ui.screens.securegallery.SecureGalleryScreen
+import com.simplephotos.ui.screens.securegallery.SecureLockedBar
+import com.simplephotos.ui.screens.sharing.SharedAlbumDetailScreen
 import com.simplephotos.ui.screens.sharing.SharedAlbumsScreen
+import com.simplephotos.ui.screens.sharing.SharedViewerScreen
 import com.simplephotos.ui.screens.library.PeopleScreen
+import com.simplephotos.ui.screens.library.PeopleSuggestionsScreen
+import com.simplephotos.ui.screens.library.PetSuggestionsScreen
 import com.simplephotos.ui.screens.library.PetsScreen
 import com.simplephotos.ui.screens.library.MemoriesScreen
 import com.simplephotos.ui.screens.library.TripsScreen
@@ -65,15 +75,23 @@ fun NavGraph(startRoute: String? = null) {
 
     if (startDestination == null) return // Loading
 
+    // N1c: a dead session goes to Login (server and library kept) instead of
+    // leaving the user on a gallery where every request 401s.
+    LaunchedEffect(Unit) {
+        viewModel.sessionExpired.collect {
+            navController.navigate(Screen.Login.route) { popUpTo(0) }
+        }
+    }
+
     // Bounded back-history cap (#37). Registered *before* NavHost so any
     // screen-level BackHandler (registered later, deeper in the tree) wins over
     // it via the dispatcher's LIFO ordering. It only fires when the stack is
     // more than [MAX_BACK_HISTORY] screens above the Gallery and the current
     // screen doesn't own its own Back — otherwise it's disabled and Back pops
     // normally, walking the genuine history one screen at a time.
-    val backStack by navController.currentBackStack.collectAsState()
+    val routeStack by rememberRouteStack(navController)
     val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
-    val capBack = shouldJumpToGalleryOnBack(backStack.map { it.destination.route }, currentRoute)
+    val capBack = shouldJumpToGalleryOnBack(routeStack, currentRoute)
     BackHandler(enabled = capBack) { navController.navigateHome() }
 
     // Shared navbar state (#35) — one HeaderNavigation reused by every album /
@@ -100,7 +118,20 @@ fun NavGraph(startRoute: String? = null) {
         )
     }
 
+    // Q11: a screen-off lock lands on the regular gallery with a short-lived
+    // "Secure Gallery locked · Unlock" bar (owner, session 37). Cleared as soon
+    // as the user is anywhere but the gallery.
+    var secureLockedNotice by remember { mutableStateOf(false) }
+    val onSecureLocked: () -> Unit = {
+        navController.navigateHome()
+        secureLockedNotice = true
+    }
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != null && currentRoute != Screen.Gallery.route) secureLockedNotice = false
+    }
+
     CompositionLocalProvider(LocalAppNav provides appNav) {
+    Box(Modifier.fillMaxSize()) {
     NavHost(
         navController = navController,
         startDestination = startDestination!!
@@ -113,7 +144,9 @@ fun NavGraph(startRoute: String? = null) {
         composable(Screen.Login.route) {
             LoginScreen(
                 onLoginSuccess = { navController.navigateHome() },
-                onNavigateToRegister = { navController.navigate(Screen.Register.route) }
+                onNavigateToRegister = { navController.navigate(Screen.Register.route) },
+                // Logout keeps the server now (N1c), so Login is where it changes.
+                onChangeServer = { navController.navigate(Screen.ServerSetup.route) },
             )
         }
         composable(Screen.Register.route) {
@@ -147,7 +180,7 @@ fun NavGraph(startRoute: String? = null) {
                 onDiagnosticsClick = { navController.navigateTopLevel(Screen.Diagnostics.route) },
                 onLogout = { navController.navigate(Screen.Login.route) { popUpTo(0) } },
                 onAlbumClick = { albumId -> navController.navigate(Screen.AlbumDetail.createRoute(albumId)) },
-                onSharedAlbumClick = { navController.navigateTopLevel(Screen.SharedAlbums.route) },
+                onSharedAlbumClick = { id -> navController.navigate(Screen.SharedAlbumDetail.createRoute(id)) },
                 onPeople = { navController.navigate(Screen.People.base) },
                 onPets = { navController.navigate(Screen.Pets.route) },
                 onMemories = { navController.navigate(Screen.Memories.route) },
@@ -193,36 +226,18 @@ fun NavGraph(startRoute: String? = null) {
             val albumId = backStackEntry.arguments?.getString("albumId")
             AlbumDetailScreen(
                 onBack = { navController.popBackStack() },
-                onPhotoClick = { photoId -> navController.navigate(Screen.PhotoViewer.createRoute(photoId, albumId)) }
+                onPhotoClick = { photoId -> navController.navigate(Screen.PhotoViewer.createRoute(photoId, albumId)) },
+                onSlideshow = { photoId ->
+                    navController.navigate(Screen.PhotoViewer.createRoute(photoId, albumId, slideshow = true))
+                },
             )
         }
         composable(
             route = Screen.PhotoViewer.route,
-            arguments = listOf(
-                navArgument("photoId") { type = NavType.StringType },
-                navArgument("albumId") { type = NavType.StringType; nullable = true; defaultValue = null }
-            )
-        ) { backStackEntry ->
-            // Carry the launching grid's resolved order into this entry's saved
-            // state BEFORE PhotoViewerScreen calls hiltViewModel(), so the
-            // ViewModel's own SavedStateHandle already holds it at construction
-            // (#52, E3a). This is a deliberate composition-time side effect:
-            // doing it in a LaunchedEffect would run it *after* the ViewModel is
-            // created, and the ViewModel's `init` has already started the
-            // resolve by then. The `contains` guard makes it one-shot, so
-            // recomposition — and a config change or process death, after which
-            // the key is restored on this entry — cannot repeat it.
-            //
-            // Only the five non-album grids write the key; the gallery and album
-            // detail leave it absent and the ViewModel falls back to the
-            // resolver's own derivation, which for those two already matches
-            // their grid element-for-element (E3).
-            if (!backStackEntry.savedStateHandle.contains(VIEWER_PHOTO_IDS_KEY)) {
-                navController.previousBackStackEntry
-                    ?.savedStateHandle
-                    ?.get<ArrayList<String>>(VIEWER_PHOTO_IDS_KEY)
-                    ?.let { backStackEntry.savedStateHandle[VIEWER_PHOTO_IDS_KEY] = it }
-            }
+            // Includes the `handoff` nonce a non-album grid's list rides on (Q9);
+            // see navigateToViewer.
+            arguments = photoViewerArguments,
+        ) {
             PhotoViewerScreen(
                 onBack = { navController.popBackStack() },
                 onSelectPerson = { photoId, detectionId ->
@@ -255,12 +270,56 @@ fun NavGraph(startRoute: String? = null) {
         }
         composable(Screen.SecureGallery.route) {
             SecureGalleryScreen(
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onLocked = onSecureLocked,
+            )
+        }
+        // V1: a secure photo opened in a new window. Same screen, same gate —
+        // the deep link only applies after unlock.
+        composable(
+            route = Screen.SecureItem.route,
+            arguments = listOf(
+                navArgument("albumId") { type = NavType.StringType },
+                navArgument("itemId") { type = NavType.StringType },
+            )
+        ) { backStackEntry ->
+            SecureGalleryScreen(
+                onBack = { navController.popBackStack() },
+                openAlbumId = backStackEntry.arguments?.getString("albumId"),
+                openItemId = backStackEntry.arguments?.getString("itemId"),
+                onLocked = onSecureLocked,
             )
         }
         composable(Screen.SharedAlbums.route) {
             SharedAlbumsScreen(
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenAlbum = { id -> navController.navigate(Screen.SharedAlbumDetail.createRoute(id)) },
+            )
+        }
+        composable(
+            route = Screen.SharedAlbumDetail.route,
+            arguments = listOf(navArgument("albumId") { type = NavType.StringType }),
+        ) { entry ->
+            val albumId = entry.arguments?.getString("albumId") ?: ""
+            SharedAlbumDetailScreen(
+                onBack = { navController.popBackStack() },
+                onOpenPhoto = { ref, slideshow ->
+                    navController.navigate(Screen.SharedViewer.createRoute(albumId, ref, slideshow))
+                },
+            )
+        }
+        composable(
+            route = Screen.SharedViewer.route,
+            arguments = listOf(
+                navArgument("albumId") { type = NavType.StringType },
+                navArgument("ref") { type = NavType.StringType },
+                navArgument("slideshow") { type = NavType.BoolType; defaultValue = false },
+            ),
+        ) { entry ->
+            SharedViewerScreen(
+                initialRef = entry.arguments?.getString("ref") ?: "",
+                slideshow = entry.arguments?.getBoolean("slideshow") ?: false,
+                onBack = { navController.popBackStack() },
             )
         }
         composable(
@@ -276,13 +335,21 @@ fun NavGraph(startRoute: String? = null) {
                 onPersonClick = { id -> navController.navigate(Screen.PersonDetail.createRoute(id)) },
                 assignDetectionId = assignDetection,
                 onAssigned = { navController.popBackStack() },
+                onReviewSuggestions = { navController.navigate(Screen.PeopleSuggestions.route) },
             )
+        }
+        composable(Screen.PeopleSuggestions.route) {
+            PeopleSuggestionsScreen(onBack = { navController.popBackStack() })
         }
         composable(Screen.Pets.route) {
             PetsScreen(
                 onBack = { navController.popBackStack() },
                 onPetClick = { id -> navController.navigate(Screen.PetDetail.createRoute(id)) },
+                onReviewSuggestions = { navController.navigate(Screen.PetSuggestions.route) },
             )
+        }
+        composable(Screen.PetSuggestions.route) {
+            PetSuggestionsScreen(onBack = { navController.popBackStack() })
         }
         composable(Screen.Memories.route) {
             MemoriesScreen(
@@ -305,6 +372,7 @@ fun NavGraph(startRoute: String? = null) {
                 clusterId = clusterId,
                 onBack = { navController.popBackStack() },
                 onPhotoClick = { photoId, photoIds -> navController.navigateToViewer(photoId, photoIds) },
+                onSlideshow = { photoIds -> navController.startSlideshow(photoIds) },
             )
         }
         composable(
@@ -316,6 +384,7 @@ fun NavGraph(startRoute: String? = null) {
                 clusterId = clusterId,
                 onBack = { navController.popBackStack() },
                 onPhotoClick = { photoId, photoIds -> navController.navigateToViewer(photoId, photoIds) },
+                onSlideshow = { photoIds -> navController.startSlideshow(photoIds) },
             )
         }
         composable(
@@ -327,6 +396,7 @@ fun NavGraph(startRoute: String? = null) {
                 memoryId = memoryId,
                 onBack = { navController.popBackStack() },
                 onPhotoClick = { photoId, photoIds -> navController.navigateToViewer(photoId, photoIds) },
+                onSlideshow = { photoIds -> navController.startSlideshow(photoIds) },
             )
         }
         composable(
@@ -338,9 +408,20 @@ fun NavGraph(startRoute: String? = null) {
                 tripId = tripId,
                 onBack = { navController.popBackStack() },
                 onPhotoClick = { photoId, photoIds -> navController.navigateToViewer(photoId, photoIds) },
+                onSlideshow = { photoIds -> navController.startSlideshow(photoIds) },
             )
         }
     }
+    SecureLockedBar(
+        visible = secureLockedNotice && currentRoute == Screen.Gallery.route,
+        onUnlock = {
+            secureLockedNotice = false
+            navController.navigateTopLevel(Screen.SecureGallery.route)
+        },
+        onDismiss = { secureLockedNotice = false },
+        modifier = Modifier.align(Alignment.BottomCenter),
+    )
+    } // end Box
     } // end CompositionLocalProvider(LocalAppNav)
 
     // A second window's deep-link (#21). Pushed on top of the resolved start
@@ -364,29 +445,10 @@ fun NavGraph(startRoute: String? = null) {
 private fun NavController.navigateTopLevel(route: String) =
     navigate(route) { launchSingleTop = true }
 
-/**
- * Open the viewer on [photoId], handing it [photoIds] — the launching grid's own
- * resolved order (#52, E3a).
- *
- * For the five grids that resolve from *server* endpoints (Search, People, Pets,
- * Memories, Trips). Their order is relevance ranking / cluster order / curation
- * order, none of which the viewer can rebuild, so before this they paged the
- * gallery's `takenAt DESC` instead of what the user was looking at.
- *
- * The list rides on the *current* entry's `SavedStateHandle` — nav arguments
- * cannot carry a list, and `currentBackStackEntry` is the launching screen at the
- * moment of the call, which is exactly the `previousBackStackEntry` the viewer's
- * `composable` reads it back from. `ArrayList` rather than `List` because saved
- * state must be `Serializable` to survive process death.
- *
- * The gallery and album detail deliberately do NOT use this: [AlbumPhotoResolver]
- * already rebuilds their grids' lists exactly (E3), and handing one over as well
- * would give those two surfaces a second path to the same list — the drift this
- * whole workstream exists to remove.
- */
-private fun NavController.navigateToViewer(photoId: String, photoIds: List<String>) {
-    currentBackStackEntry?.savedStateHandle?.set(VIEWER_PHOTO_IDS_KEY, ArrayList(photoIds))
-    navigate(Screen.PhotoViewer.createRoute(photoId))
+/** An album's ⋮ → Slideshow on a grid that hands its own order over (Q4). */
+private fun NavController.startSlideshow(photoIds: List<String>) {
+    val first = photoIds.firstOrNull() ?: return
+    navigateToViewer(first, photoIds, slideshow = true)
 }
 
 /**

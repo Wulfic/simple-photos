@@ -116,13 +116,44 @@ pub struct RegisterEncryptedPhotoRequest {
     pub camera_model: Option<String>,
 }
 
+/// Most hashes one `POST /api/photos/lookup-hashes` call may ask about.
+pub const LOOKUP_HASHES_MAX: usize = 500;
+
+/// Request body for `POST /api/photos/lookup-hashes`.
+#[derive(Debug, Deserialize)]
+pub struct LookupHashesRequest {
+    /// `photo_hash` values (sha256(original)[..6] as 12 hex chars).
+    pub hashes: Vec<String>,
+}
+
+/// One photo a client can adopt instead of uploading the same bytes again.
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+pub struct HashMatch {
+    pub photo_id: String,
+    pub encrypted_blob_id: String,
+    pub encrypted_thumb_blob_id: Option<String>,
+}
+
 /// Response for secure gallery listing.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct SecureGalleryRecord {
     pub id: String,
     pub name: String,
     pub created_at: String,
+    /// `'library'` for the user's Secure Gallery (always listed first, cannot
+    /// be deleted), `'album'` for a user-created secure album (L1, migr 048).
+    pub kind: String,
     pub item_count: i64,
+    /// The album's cover — its first item in feed order
+    /// ([`crate::gallery::secure::SECURE_ITEM_ORDER`]), published with the same
+    /// expressions as the item feeds so a client can hand these ids straight to
+    /// the blob endpoints. `None` for an empty album. Clients used to fetch each
+    /// album's FULL item list just to read its first row (N3: 6 MB for the main
+    /// album alone, on every open of the secure section).
+    pub cover_blob_id: Option<String>,
+    pub cover_thumb_blob_id: Option<String>,
+    pub cover_media_type: Option<String>,
+    pub cover_crop_metadata: Option<String>,
 }
 
 /// Response body for `GET /api/galleries/secure` — wraps the gallery list.

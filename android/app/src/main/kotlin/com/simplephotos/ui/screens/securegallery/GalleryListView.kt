@@ -8,17 +8,14 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as lazyGridItems
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -44,15 +41,16 @@ internal fun GalleryListView(
     onGalleryClick: (SecureGallery) -> Unit,
     onSmartAlbumClick: (SecureSmartAlbum) -> Unit,
     onCreateGallery: (String) -> Unit,
-    onDeleteGallery: (SecureGallery) -> Unit,
     viewModel: SecureGalleryViewModel
 ) {
-    // Built-in smart albums (non-empty types only), derived from the aggregate
-    // feed. Read-only: no delete affordance, no create.
+    // L1 layout, mirroring web: the Secure Gallery pinned first (every secured
+    // photo lives there), then the smart filters over it, then the user's own
+    // albums. No delete on any tile (owner, 2026-12-01): an album is deleted
+    // from inside it, where the prompt can state its count.
+    val (library, albums) = SecureLibrary.split(galleries)
     val smartAlbums = viewModel.smartAlbums
     var showCreate by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
-    var confirmDeleteId by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
@@ -123,6 +121,8 @@ internal fun GalleryListView(
                     CircularProgressIndicator()
                 }
             } else if (galleries.isEmpty() && smartAlbums.isEmpty()) {
+                // Only reachable on a server older than migration 048 — a newer
+                // one always lists the Secure Gallery.
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -155,9 +155,7 @@ internal fun GalleryListView(
                     }
                 }
             } else {
-                // 2-column card grid mirroring the regular Albums screen, with
-                // the delete action tucked inside each card (top-right) the way
-                // the album cards present their in-card actions.
+                // 2-column card grid mirroring the regular Albums screen.
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     modifier = Modifier.fillMaxSize(),
@@ -165,8 +163,15 @@ internal fun GalleryListView(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 8.dp)
                 ) {
-                    // Built-in smart albums first (full-width header + cards),
-                    // then the user's own albums. Smart cards have no delete.
+                    if (library != null) {
+                        item(key = library.id) {
+                            SecureGalleryCard(
+                                gallery = library,
+                                viewModel = viewModel,
+                                onClick = { onGalleryClick(library) },
+                            )
+                        }
+                    }
                     if (smartAlbums.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(
@@ -184,7 +189,7 @@ internal fun GalleryListView(
                             )
                         }
                     }
-                    if (galleries.isNotEmpty() && smartAlbums.isNotEmpty()) {
+                    if (albums.isNotEmpty() && (library != null || smartAlbums.isNotEmpty())) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(
                                 "Albums",
@@ -194,70 +199,55 @@ internal fun GalleryListView(
                             )
                         }
                     }
-                    lazyGridItems(galleries, key = { it.id }) { gallery ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onGalleryClick(gallery) },
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Box {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    GalleryCoverThumbnail(
-                                        galleryId = gallery.id,
-                                        itemCount = gallery.itemCount,
-                                        viewModel = viewModel,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f)
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        gallery.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        "${gallery.itemCount} item${if (gallery.itemCount != 1) "s" else ""}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Surface(
-                                    onClick = {
-                                        if (confirmDeleteId == gallery.id) {
-                                            onDeleteGallery(gallery)
-                                            confirmDeleteId = null
-                                        } else {
-                                            confirmDeleteId = gallery.id
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(8.dp)
-                                        .size(32.dp),
-                                    shape = CircleShape,
-                                    color = Color.Black.copy(alpha = 0.45f)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Default.Delete,
-                                            contentDescription = if (confirmDeleteId == gallery.id)
-                                                "Tap again to confirm delete" else "Delete",
-                                            tint = if (confirmDeleteId == gallery.id)
-                                                MaterialTheme.colorScheme.error
-                                            else
-                                                Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                    lazyGridItems(albums, key = { it.id }) { gallery ->
+                        SecureGalleryCard(
+                            gallery = gallery,
+                            viewModel = viewModel,
+                            onClick = { onGalleryClick(gallery) },
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Secure Gallery / album card — cover, name, count. No in-card actions (L1).
+// ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun SecureGalleryCard(
+    gallery: SecureGallery,
+    viewModel: SecureGalleryViewModel,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            GalleryCoverThumbnail(
+                gallery = gallery,
+                viewModel = viewModel,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                gallery.name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+            Text(
+                "${gallery.itemCount} item${if (gallery.itemCount != 1) "s" else ""}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -319,12 +309,13 @@ private fun SmartAlbumCoverThumbnail(
         if (bitmap == null) {
             val data = try {
                 viewModel.downloadThumb(item.blobId, item.encryptedThumbBlobId)
-            } catch (_: Exception) { null }
-            if (data != null) {
-                bitmap = try {
-                    BitmapFactory.decodeByteArray(data, 0, data.size)
-                } catch (_: Exception) { null }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("SecureGallery", "smart-album cover failed for ${item.blobId}", e)
+                null
             }
+            if (data != null) bitmap = decodeThumbBitmap(data)
         }
     }
 
@@ -359,23 +350,18 @@ private fun SmartAlbumCoverThumbnail(
 
 @Composable
 internal fun GalleryCoverThumbnail(
-    galleryId: String,
-    itemCount: Int,
+    gallery: SecureGallery,
     viewModel: SecureGalleryViewModel,
     modifier: Modifier = Modifier.size(48.dp)
 ) {
-    var bitmap by remember(galleryId) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var bitmap by remember(gallery.id, gallery.coverBlobId) { mutableStateOf<android.graphics.Bitmap?>(null) }
 
-    // Fetch the newest item's decrypted thumbnail as the album cover. Lazy:
-    // only galleries actually rendered (and non-empty) trigger a fetch.
-    LaunchedEffect(galleryId, itemCount) {
-        if (itemCount > 0 && bitmap == null) {
-            val data = viewModel.fetchGalleryCover(galleryId)
-            if (data != null) {
-                bitmap = try {
-                    BitmapFactory.decodeByteArray(data, 0, data.size)
-                } catch (_: Exception) { null }
-            }
+    // The newest item's decrypted thumbnail as the album cover; its ids come
+    // with the album list (N3a). Lazy: only rendered, non-empty albums load.
+    LaunchedEffect(gallery.id, gallery.coverBlobId) {
+        if (bitmap == null) {
+            val data = viewModel.fetchGalleryCover(gallery)
+            if (data != null) bitmap = decodeThumbBitmap(data)
         }
     }
 

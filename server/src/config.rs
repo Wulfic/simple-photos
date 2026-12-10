@@ -378,12 +378,6 @@ pub struct AiConfig {
     /// Lower = stricter matching, higher = more permissive grouping.
     #[serde(default = "AiConfig::default_face_similarity_threshold")]
     pub face_similarity_threshold: f32,
-    /// Cosine similarity threshold for pet individual clustering (0.0–1.0).
-    /// MobileNetV2 logit vectors of the same pet score ~0.90–0.98;
-    /// different pets of the same species score ~0.70–0.88.
-    /// Default 0.85 balances recall vs. cross-pet merge rate.
-    #[serde(default = "AiConfig::default_pet_similarity_threshold")]
-    pub pet_similarity_threshold: f32,
     /// Directory containing ONNX model files.
     #[serde(default = "AiConfig::default_model_dir")]
     pub model_dir: String,
@@ -428,11 +422,11 @@ impl AiConfig {
     /// default of 0.60 was far too strict and caused the same person to
     /// fragment into many singleton clusters when their pose, lighting,
     /// or expression varied (e.g. group photos, candid shots).
+    ///
+    /// N8 (TODO §4g): 0.46 with the size gate, cannot-link and merge pass of
+    /// `ai::face_clustering`, measured on the live library's 11,610 faces.
     fn default_face_similarity_threshold() -> f32 {
-        0.42
-    }
-    fn default_pet_similarity_threshold() -> f32 {
-        0.70
+        0.46
     }
     fn default_model_dir() -> String {
         "models".into()
@@ -461,8 +455,7 @@ impl Default for AiConfig {
             photos_per_minute: 60,
             face_confidence: 0.7,
             object_confidence: 0.5,
-            face_similarity_threshold: 0.42,
-            pet_similarity_threshold: 0.70,
+            face_similarity_threshold: Self::default_face_similarity_threshold(),
             model_dir: "models".into(),
             quality: "high".into(),
             allow_heuristic_fallback: false,

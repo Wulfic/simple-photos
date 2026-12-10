@@ -1,7 +1,7 @@
 /** Slide-in panel showing photo metadata with inline edit mode. */
 import { useState, useEffect, useCallback } from "react";
 import { formatBytes } from "../../utils/formatters";
-import { faceCropRect } from "../../utils/thumbnailCss";
+import { FaceFramedImg } from "../FaceFramedImg";
 import { db } from "../../db";
 import { metadataApi, type FullMetadataResponse, type MetadataUpdateRequest } from "../../api/metadata";
 import { aiApi, type PhotoFace } from "../../api/ai";
@@ -76,32 +76,28 @@ function EditRow({ label, value, onChange, placeholder, type }: {
 }
 
 /** Square crop of one detected face, cut from the photo's (aspect-preserving)
- *  server thumbnail via the normalized bounding box. No natural dimensions
- *  needed — CSS background-size/position does the framing.
+ *  thumbnail via the normalized bounding box.
  *
- *  The framing maths is `faceCropRect`, shared with the People tiles. This chip
- *  wants the face to *fill* it, so it asks for the box itself (`targetFraction`
- *  1) with no zoom floor — the tile's 60%-with-context framing would leave a
- *  44px chip mostly background. Keeping the two call sites on one helper is the
- *  point: hand-rolling this formula twice is how #48 shipped. */
+ *  The framing is `FaceFramedImg`, shared with the People tiles, so it reads
+ *  the thumbnail's natural aspect before framing (a background-image chip
+ *  could not, and drew every face stretched — O4). This chip wants the face to
+ *  *fill* it, so it asks for the box itself (`targetFraction` 1) with no zoom
+ *  floor — the tile's 60%-with-context framing would leave a 44px chip mostly
+ *  background. */
+const CHIP_FRAMING = { targetFraction: 1, minVisibleFraction: 0 };
+
 function FaceCrop({ thumbUrl, face }: { thumbUrl: string | null; face: PhotoFace }) {
-  const rect = faceCropRect(
-    { x: face.bbox_x, y: face.bbox_y, w: face.bbox_w, h: face.bbox_h },
-    { targetFraction: 1, minVisibleFraction: 0 },
-  );
-  const style: React.CSSProperties =
-    thumbUrl && rect
-      ? {
-          backgroundImage: `url("${thumbUrl}")`,
-          backgroundSize: `${100 / rect.zx}% ${100 / rect.zy}%`,
-          backgroundPosition: `${rect.px * 100}% ${rect.py * 100}%`,
-        }
-      : {};
   return (
-    <div
-      className="w-11 h-11 rounded-full bg-gray-800 border border-white/10 shrink-0 bg-no-repeat"
-      style={style}
-    />
+    <div className="relative w-11 h-11 rounded-full bg-gray-800 border border-white/10 shrink-0 overflow-hidden">
+      {thumbUrl && (
+        <FaceFramedImg
+          src={thumbUrl}
+          alt=""
+          box={{ x: face.bbox_x, y: face.bbox_y, w: face.bbox_w, h: face.bbox_h }}
+          options={CHIP_FRAMING}
+        />
+      )}
+    </div>
   );
 }
 

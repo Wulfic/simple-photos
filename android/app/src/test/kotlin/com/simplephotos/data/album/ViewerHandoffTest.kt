@@ -1,5 +1,6 @@
 package com.simplephotos.data.album
 
+import androidx.lifecycle.SavedStateHandle
 import com.simplephotos.data.local.entities.PhotoEntity
 import com.simplephotos.data.local.entities.SyncStatus
 import org.junit.Assert.assertEquals
@@ -121,6 +122,25 @@ class ViewerHandoffTest {
         assertEquals(listOf("local-a", "local-b"), grid.viewerIds)
     }
 
+    // ── §4i d1: the server repeats ids; the grid keys on them ───────────────
+
+    @Test
+    fun `a photo listed once per face detection becomes one tile and one page`() {
+        // Live shape (People drill-down, 12-02 crash): one row per detection, so
+        // a photo with two faces of the same person arrives twice. The grid keys
+        // `items(serverIds, key = { it })` — a repeat crashed LazyVerticalGrid.
+        val mirror = listOf(
+            photo(localId = "local-a", serverPhotoId = "srv-a"),
+            photo(localId = "local-b", serverPhotoId = "srv-b"),
+        )
+        val grid = gridPhotoIds(listOf("srv-a", "srv-b", "srv-a", "srv-c", "srv-a"), mirror)
+
+        // First occurrence wins and the grid's order is kept.
+        assertEquals(listOf("srv-a", "srv-b", "srv-c"), grid.serverIds)
+        assertEquals(listOf("local-a", "local-b"), grid.viewerIds)
+        assertEquals(grid.serverIds.size, grid.serverIds.toSet().size)
+    }
+
     // ── The two lists are legitimately different lengths ────────────────────
 
     @Test
@@ -232,9 +252,68 @@ class ViewerHandoffTest {
 
     @Test
     fun `the handoff key has exactly one spelling`() {
-        // NavGraph writes it, PhotoViewerViewModel reads it. A second spelling
-        // would silently drop the handoff and fall back to the gallery order —
-        // i.e. it would look precisely like the bug, with nothing failing.
+        // The ViewModel's saved-state key. Renaming it would orphan the list a
+        // ViewModel saved before process death — it would come back on the
+        // gallery order, which looks precisely like the bug, with nothing failing.
         assertEquals("viewerPhotoIds", VIEWER_PHOTO_IDS_KEY)
+    }
+
+    // ── Q9: the nonce transport (store + takeViewerHandoff) ─────────────────
+
+    private fun viewerHandle(nonce: String?) =
+        SavedStateHandle(if (nonce == null) emptyMap() else mapOf(VIEWER_HANDOFF_ARG to nonce))
+
+    @Test
+    fun `the viewer takes the parked list by its nonce, in order`() {
+        val nonce = ViewerHandoffStore.put(listOf("c", "a", "b"))
+        assertEquals(listOf("c", "a", "b"), takeViewerHandoff(viewerHandle(nonce)))
+    }
+
+    @Test
+    fun `a parked list is taken once - the store keeps no copy`() {
+        val nonce = ViewerHandoffStore.put(listOf("a"))
+        takeViewerHandoff(viewerHandle(nonce))
+        assertNull(ViewerHandoffStore.take(nonce))
+    }
+
+    @Test
+    fun `the taken list is kept in the ViewModel's own handle, so process death keeps it`() {
+        val nonce = ViewerHandoffStore.put(listOf("a", "b"))
+        val handle = viewerHandle(nonce)
+        takeViewerHandoff(handle)
+        // A recreated ViewModel gets the restored handle; the store is empty by then.
+        val restored = SavedStateHandle(handle.keys().associateWith { handle.get<Any>(it) })
+        assertEquals(listOf("a", "b"), takeViewerHandoff(restored))
+    }
+
+    @Test
+    fun `no nonce means no handoff - the gallery and albums resolve their own list`() {
+        assertNull(takeViewerHandoff(viewerHandle(null)))
+    }
+
+    @Test
+    fun `an unknown or evicted nonce means no handoff, never someone else's list`() {
+        val first = ViewerHandoffStore.put(listOf("old"))
+        repeat(ViewerHandoffStore.MAX_PENDING) { ViewerHandoffStore.put(listOf("newer-$it")) }
+        assertNull("evicted once MAX_PENDING newer lists wait", takeViewerHandoff(viewerHandle(first)))
+        assertNull(takeViewerHandoff(viewerHandle("no-such-nonce")))
+    }
+
+    @Test
+    fun `an empty handed list is no handoff`() {
+        val nonce = ViewerHandoffStore.put(emptyList())
+        assertNull(takeViewerHandoff(viewerHandle(nonce)))
+    }
+
+    // ── G: the id grids can animate mirrored GIFs ───────────────────────────
+
+    @Test
+    fun `gifPhoto returns only mirrored GIF rows, by server id`() {
+        val gif = photo("l-gif", serverPhotoId = "s-gif").copy(mediaType = "gif")
+        val still = photo("l-jpg", serverPhotoId = "s-jpg")
+        val grid = gridPhotoIds(listOf("s-gif", "s-jpg", "s-none"), listOf(still, gif))
+        assertEquals("l-gif", grid.gifPhoto("s-gif")?.localId)
+        assertNull("a still is never treated as a GIF", grid.gifPhoto("s-jpg"))
+        assertNull("an unmirrored id has no row", grid.gifPhoto("s-none"))
     }
 }

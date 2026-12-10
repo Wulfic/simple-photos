@@ -1,5 +1,6 @@
 /**
- * Pure helpers for the cross-secure-album pickers (#31 pull, #43 push).
+ * Pure helpers for filing secure items into other secure albums (#43) and for
+ * the burst rules every secure selection shares.
  *
  * **The one-secure-album rule is gone (Z1).** A photo may now live in several
  * secure albums at once, sharing a single encrypted clone server-side. What
@@ -8,8 +9,9 @@
  * That splits what used to be one operation into two, and they are not
  * interchangeable:
  *
- *  - **MOVE** (`moveItem`) — reassigns the membership row. The photo leaves the
- *    source album. Still what the #31 pull picker wants: "bring these here".
+ *  - **MOVE** — reassigned the membership row, so the photo left the source
+ *    album. Only the #31 pull picker used it, and L2 replaced that picker with
+ *    "Add photos" from the Secure Gallery, so the client move path is gone.
  *  - **ADD** (`addItem`) — creates an additional membership row against the same
  *    clone. The photo is in both albums. This is what the "+" button in an album
  *    header means everywhere else in the app, and it is what the #43 push flow
@@ -26,50 +28,9 @@ export interface MovableSecureItem {
   gallery_id?: string | null;
 }
 
-/**
- * Items eligible to move INTO `currentGalleryId`: everything in the user's
- * other secure albums. Excludes the open album's own items and any item with no
- * owning gallery id (older rows we couldn't route a move for).
- */
-export function otherSecureAlbumItems<T extends MovableSecureItem>(
-  allItems: T[],
-  currentGalleryId: string,
-): T[] {
-  return allItems.filter(
-    (it) => !!it.gallery_id && it.gallery_id !== currentGalleryId,
-  );
-}
-
-/** A single move: reassign `itemId` from `sourceGalleryId` to the target. */
-export interface SecureMove {
-  sourceGalleryId: string;
-  itemId: string;
-}
-
-/**
- * Resolve a set of selected item ids to concrete move operations against the
- * source pool. Selections that aren't in the pool (or lack a source gallery)
- * are dropped — they can't be safely moved.
- */
-export function resolveSecureMoves(
-  pool: MovableSecureItem[],
-  selectedItemIds: Iterable<string>,
-): SecureMove[] {
-  const byId = new Map(pool.map((it) => [it.id, it]));
-  const moves: SecureMove[] = [];
-  for (const id of selectedItemIds) {
-    const it = byId.get(id);
-    if (it?.gallery_id) moves.push({ sourceGalleryId: it.gallery_id, itemId: it.id });
-  }
-  return moves;
-}
-
 // ── Push direction (#43): move items OUT of the open album into another ──────
 //
-// The PULL picker above brings media in from other secure albums; the PUSH flow
-// selects items in the album you're viewing and sends them elsewhere. The server
-// operation is identical either way (`move_gallery_item` reassigns membership),
-// so these helpers only differ in how the source/target are chosen.
+// Select items in the album you're viewing and file them into another album.
 
 /** An item that may be part of a burst stack. */
 export interface BurstMovableItem extends MovableSecureItem {
@@ -110,6 +71,56 @@ export function expandSecureSelection<T extends BurstMovableItem>(
     }
   }
   return out;
+}
+
+/** A burst stack's identity: its burst id WITHIN its owning album. */
+function stackKey(it: BurstMovableItem): string {
+  return `${it.gallery_id ?? ""}\u0000${it.burst_id}`;
+}
+
+/**
+ * Every item an operation on `targets` must actually touch: the targets plus all
+ * sibling frames of any burst among them. Used by removal AND by the pull picker,
+ * so both treat a burst tile identically.
+ *
+ * The grid, viewer and pickers collapse a burst to ONE tile, so acting on just
+ * the tapped item stranded every other frame: a removal returned only the cover
+ * to the gallery (TODO.md S2), a pull split the burst across albums (S5).
+ * Android's twin is `SecureMovePlan.expandForRemoval`. A confirmation dialog must
+ * describe the result of THIS call, not the tiles that were tapped.
+ *
+ * Gallery-scoped: siblings share both `burst_id` and the owning album. Frames of
+ * one burst live in one album, so this only guards a hypothetical cross-album
+ * `burst_id` collision — but in a smart view or the pull pool, where items from
+ * every album sit side by side, that guard keeps an operation inside one album.
+ */
+export function expandBurstStacks<T extends BurstMovableItem>(
+  allItems: ReadonlyArray<T>,
+  targets: ReadonlyArray<T>,
+): T[] {
+  const burstKeys = new Set(targets.filter((t) => t.burst_id).map(stackKey));
+  const out = new Map<string, T>();
+  for (const t of targets) out.set(t.id, t);
+  for (const it of allItems) {
+    if (it.burst_id && burstKeys.has(stackKey(it)) && !out.has(it.id)) out.set(it.id, it);
+  }
+  return [...out.values()];
+}
+
+/**
+ * One tile per burst stack (per owning album) for a picker; non-burst items pass
+ * through in order. The inverse of {@link expandBurstStacks}, which a picker
+ * applies on the way back.
+ */
+export function collapseBurstStacks<T extends BurstMovableItem>(items: ReadonlyArray<T>): T[] {
+  const seen = new Set<string>();
+  return items.filter((it) => {
+    if (!it.burst_id) return true;
+    const key = stackKey(it);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /**

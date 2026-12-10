@@ -11,6 +11,9 @@ import { useEffect, useRef, useState } from "react";
 import { db, type CachedPhoto } from "../../db";
 import { startThumbBackfill } from "../../db/thumbs";
 import { runSyncPass } from "./syncPass";
+import { purgeUnownedFullPhotos } from "../cache/fullPhotoStore";
+import { diagnosticLogger } from "../../utils/diagnosticLogger";
+import { sortFeedNewestFirst } from "../feedOrder";
 import { useLiveQuery } from "dexie-react-hooks";
 
 export interface PhotoSyncResult {
@@ -39,6 +42,9 @@ export interface PhotoSyncResult {
  * performance, only for staleness. */
 const SYNC_INTERVAL_MS = 300_000;
 
+/** Whether this page load has purged non-library full photos yet (Q13). */
+let fullPhotoPurgeRan = false;
+
 export function usePhotoSync(): PhotoSyncResult {
   const [loading, setLoading] = useState(true);
   const [encryptedDataReady, setEncryptedDataReady] = useState(false);
@@ -51,8 +57,10 @@ export function usePhotoSync(): PhotoSyncResult {
   const syncInFlightRef = useRef<Promise<void> | null>(null);
 
   // Live query — auto-updates when IDB changes
+  // Dexie breaks a takenAt tie on the IDB key; feed order settles ties on the
+  // base name so a Save Copy sits beside its original (O9).
   const rawEncryptedPhotos = useLiveQuery(() =>
-    db.photos.orderBy("takenAt").reverse().toArray(),
+    db.photos.orderBy("takenAt").reverse().toArray().then(sortFeedNewestFirst),
   );
 
   // Show whatever IndexedDB already holds **immediately**, and treat the network
@@ -110,7 +118,20 @@ export function usePhotoSync(): PhotoSyncResult {
       // `onDataReady` fires once the mirror is safe to present — after any
       // pruning, before the reconcile — which is where this hook used to flip
       // the flag inline.
-      await runSyncPass({ onDataReady: () => setEncryptedDataReady(true) });
+      const stats = await runSyncPass({ onDataReady: () => setEncryptedDataReady(true) });
+      // Q13: drop cached full photos that are not library photos — secure items
+      // an older build cached, and photos secured or deleted since. Once per
+      // page load, then whenever a pass removed rows. Background: never holds
+      // up the gallery.
+      if (!fullPhotoPurgeRan || stats.rowsRemoved > 0) {
+        fullPhotoPurgeRan = true;
+        purgeUnownedFullPhotos().catch((err: unknown) => {
+          diagnosticLogger.warn("FULL_PHOTO_CACHE", "Purge failed; retrying after the next pass", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+          fullPhotoPurgeRan = false;
+        });
+      }
     } catch (err: unknown) {
       // Propagate to caller — useGalleryData will set the error
       throw err;

@@ -14,9 +14,10 @@
 # ║  `lxc-photos`). Paths are resolved from the compose file, not assumed.    ║
 # ║                                                                           ║
 # ║  Usage:                                                                   ║
-# ║    ./deploy-fresh.sh                      # branch=dev, fresh wipe, keep originals
+# ║    ./deploy-fresh.sh                      # branch=dev, update+rebuild, keep data
 # ║    ./deploy-fresh.sh --branch main                                        ║
-# ║    ./deploy-fresh.sh --no-wipe            # update+rebuild only, keep data ║
+# ║    ./deploy-fresh.sh --wipe               # FRESH: delete DB + managed dirs ║
+# ║    ./deploy-fresh.sh --no-wipe            # accepted; keeping data is default
 # ║    ./deploy-fresh.sh --instance simple-photos                             ║
 # ║    ./deploy-fresh.sh --skip-assets        # don't (re)provision models/geo/apk
 # ║    ./deploy-fresh.sh --yes                # don't prompt before wiping     ║
@@ -37,7 +38,8 @@ REPO_DIR="$SCRIPT_DIR"
 # ── Defaults / CLI ───────────────────────────────────────────────────────────
 BRANCH="dev"
 INSTANCE="simple-photos"
-DO_WIPE=true          # wipe DB + managed storage for a true fresh setup
+DO_WIPE=false         # --wipe opts in to deleting the DB + managed storage (was the default)
+NO_WIPE_FLAG=false
 WIPE_TAKEOUT=false    # never delete import sources unless explicitly asked
 SKIP_ASSETS=false     # set to skip model/geo/apk provisioning
 AUTO_YES=false
@@ -46,7 +48,8 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --branch)        BRANCH="$2"; shift 2 ;;
         --instance)      INSTANCE="$2"; shift 2 ;;
-        --no-wipe)       DO_WIPE=false; shift ;;
+        --wipe)          DO_WIPE=true; shift ;;
+        --no-wipe)       NO_WIPE_FLAG=true; shift ;;
         --wipe-takeout)  WIPE_TAKEOUT=true; shift ;;
         --skip-assets)   SKIP_ASSETS=true; shift ;;
         --yes|-y)        AUTO_YES=true; shift ;;
@@ -54,6 +57,9 @@ while [[ $# -gt 0 ]]; do
         *) echo "Unknown option: $1 (try --help)" >&2; exit 1 ;;
     esac
 done
+if $DO_WIPE && $NO_WIPE_FLAG; then echo "--wipe and --no-wipe contradict each other - pass one." >&2; exit 1; fi
+if $WIPE_TAKEOUT && ! $DO_WIPE; then echo "--wipe-takeout deletes import sources during a wipe - it needs --wipe." >&2; exit 1; fi
+# ── end CLI ──────────────────────────────────────────────────────────────────
 
 INSTANCE_DIR="$REPO_DIR/docker-instances/$INSTANCE"
 COMPOSE="$INSTANCE_DIR/docker-compose.yml"
@@ -320,7 +326,7 @@ step "Verify"
 printf "Waiting for server on :%s" "$HOST_PORT"
 ready=false
 for _ in $(seq 1 60); do
-    if curl -sf "http://127.0.0.1:${HOST_PORT}/api/health" >/dev/null 2>&1; then ready=true; break; fi
+    if curl -sf "http://127.0.0.1:${HOST_PORT}/health" >/dev/null 2>&1; then ready=true; break; fi
     printf "."; sleep 1
 done
 echo
@@ -330,7 +336,7 @@ if $ready; then
     # Surface AI/geo init + APK availability from the boot logs.
     sleep 2
     docker logs "$INSTANCE" 2>&1 | grep -iE "AI engine initialized|model loaded|geo|APK" | tail -6 || true
-    if curl -sfI "http://127.0.0.1:${HOST_PORT}/downloads/android" >/dev/null 2>&1; then ok "APK download endpoint OK (/downloads/android)"; else warn "APK endpoint not serving a file"; fi
+    if curl -sfI "http://127.0.0.1:${HOST_PORT}/api/downloads/android" >/dev/null 2>&1; then ok "APK download endpoint OK (/api/downloads/android)"; else warn "APK endpoint not serving a file"; fi
 else
     warn "Did not become healthy in time. Recent logs:"
     docker compose logs --tail=40

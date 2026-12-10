@@ -1,6 +1,9 @@
 import { useEffect, useState, useRef } from "react";
 import type { CachedPhoto } from "../db";
 import { resolveThumb } from "../db/thumbs";
+import { useGifAutoplay } from "../gallery/hooks/useGifAutoplay";
+import { tileNeedsFullGif } from "../gallery/utils/gifDetection";
+import { isAnimatedGif } from "../utils/gifSniff";
 import { formatDuration } from "../utils/gallery";
 
 // ── Thumbnail helper ──────────────────────────────────────────────────────────
@@ -17,6 +20,9 @@ export function ThumbnailImg({ photo }: { photo: CachedPhoto }) {
     typeof IntersectionObserver === "undefined",
   );
   const [src, setSrc] = useState<string | null>(null);
+  // Whether the resolved thumbnail animates by itself (sniffed from its bytes;
+  // the recorded MIME defaults to image/gif for every GIF row, so it can't say).
+  const [thumbAnimated, setThumbAnimated] = useState<boolean | undefined>(undefined);
 
   useEffect(() => {
     if (visible) return;
@@ -52,6 +58,7 @@ export function ThumbnailImg({ photo }: { photo: CachedPhoto }) {
         setSrc(null);
         return;
       }
+      setThumbAnimated(isAnimatedGif(thumb.data));
       url = URL.createObjectURL(new Blob([thumb.data], { type: thumb.mime }));
       setSrc(url);
     })();
@@ -61,11 +68,22 @@ export function ThumbnailImg({ photo }: { photo: CachedPhoto }) {
     };
   }, [visible, photo.blobId, photo.thumbnailMimeType, photo.mediaType]);
 
+  // G (TODO §4f): a GIF whose thumbnail is a still (phone uploads store the
+  // first frame as JPEG) animates from its full file — the same hook and queue
+  // the main gallery's ThumbnailTile uses.
+  const gif = useGifAutoplay(
+    containerRef,
+    photo.storageBlobId ?? photo.blobId,
+    photo.serverSide ? photo.serverPhotoId : undefined,
+    visible && tileNeedsFullGif(photo.mediaType, thumbAnimated),
+  );
+  const shown = gif.fullGifUrl ?? src;
+
   return (
     <div ref={containerRef} className="w-full h-full">
-      {src ? (
+      {shown ? (
         <img
-          src={src}
+          src={shown}
           alt={photo.filename}
           className="w-full h-full object-cover"
           loading="lazy"

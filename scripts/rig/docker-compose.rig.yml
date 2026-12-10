@@ -1,0 +1,41 @@
+# Local test rig (TODO.md 2b Q12): a throwaway PRIMARY + BACKUP server built
+# from this working tree, on this PC only. Never pointed at CT132.
+#
+# Driven by rig.ps1 (which writes ./.run/*.toml first). Project name is fixed
+# so `down` can only ever touch this rig's own volumes.
+name: sp-rig
+
+services:
+  primary:
+    build:
+      context: ../../server
+    image: simple-photos-server:rig
+    ports:
+      - "127.0.0.1:13080:3000"
+    volumes:
+      - ./.run/primary.toml:/app/config.toml:ro
+      - ../../web/dist:/app/web/dist:ro
+      - primary_db:/data/db
+      - primary_storage:/data/storage
+    environment:
+      - RUST_LOG=info
+
+  backup:
+    image: simple-photos-server:rig
+    depends_on:
+      - primary
+    ports:
+      - "127.0.0.1:13081:3000"
+    volumes:
+      - ./.run/backup.toml:/app/config.toml:ro
+      - ../../web/dist:/app/web/dist:ro
+      - backup_db:/data/db
+      - backup_storage:/data/storage
+    environment:
+      - RUST_LOG=info
+
+volumes:
+  primary_db:
+  primary_storage:
+  backup_db:
+  backup_storage:

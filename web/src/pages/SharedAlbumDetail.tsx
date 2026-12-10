@@ -1,109 +1,160 @@
 /**
- * Shared album detail page — displays photos in a collaborative album
- * and manages member list (add/remove users).
+ * Shared album detail page (Q12b) — a justified grid of the album's photos
+ * (the owner's and every member's), opening the read-only SharedViewer.
+ *
+ * ⋮ menu: Slideshow, then Delete for the owner or Leave for a member
+ * (`albumMenuItems`). A photo is removable only where the server says
+ * `can_remove` (album owner, or whoever added it). Photos are added from any
+ * selection via "Add to album" → Shared albums (AddToAlbumModal).
  */
-import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation, useParams } from "react-router-dom";
 import { useAppNavigate } from "../hooks/useAppNavigate";
+import { useScrollMemory } from "../hooks/useScrollMemory";
+import { useIsBackupServer } from "../hooks/useIsBackupServer";
+import { usePhotoSlideshow } from "../hooks/useSlideshow";
 import { api } from "../api/client";
 import AppHeader from "../components/AppHeader";
 import AppIcon from "../components/AppIcon";
+import AlbumMenu from "../components/AlbumMenu";
 import DetailHeader from "../components/DetailHeader";
-import { useThumbnailSizeStore } from "../store/thumbnailSize";
+import JustifiedGrid from "../components/gallery/JustifiedGrid";
+import SharedTile from "../components/SharedTile";
+import SlideshowHost from "../components/viewer/SlideshowHost";
+import SlideshowTriggers from "../components/viewer/SlideshowTriggers";
+import SharePickerModal from "../components/SharePickerModal";
+import { ConfirmDialog } from "../components/ui";
+import { albumMenuItems } from "../gallery/albumMenu";
+import { myMemberUserId, sharedMediaUrl, sharedSlides } from "../gallery/sharedViewer";
+import { getEffectiveAspectRatio } from "../utils/thumbnailCss";
 import { getErrorMessage } from "../utils/formatters";
 import { toast } from "../store/toast";
-
-type SharedPhoto = {
-  id: string;
-  photo_ref: string;
-  ref_type: string;
-  added_at: string;
-};
-
-type AlbumMember = {
-  id: string;
-  user_id: string;
-  username: string;
-  added_at: string;
-};
-
-import type { ShareUser } from "../types/sharing";
-import SharePickerModal from "../components/SharePickerModal";
+import { useAuthStore } from "../store/auth";
+import type {
+  ShareUser,
+  SharedAlbumInfo,
+  SharedAlbumMember,
+  SharedAlbumPhoto,
+} from "../types/sharing";
 
 export default function SharedAlbumDetail() {
   const { albumId } = useParams<{ albumId: string }>();
   const navigate = useAppNavigate();
-  const gridClasses = useThumbnailSizeStore((s) => s.gridClasses)();
+  const { pathname } = useLocation();
+  const isBackupServer = useIsBackupServer();
+  const accessToken = useAuthStore((s) => s.accessToken);
+  const username = useAuthStore((s) => s.username);
 
-  const [albumName, setAlbumName] = useState("");
-  const [isOwner, setIsOwner] = useState(false);
-  const [photos, setPhotos] = useState<SharedPhoto[]>([]);
-  const [members, setMembers] = useState<AlbumMember[]>([]);
+  const [album, setAlbum] = useState<SharedAlbumInfo | null>(null);
+  const [notFound, setNotFound] = useState(false);
+  const [photos, setPhotos] = useState<SharedAlbumPhoto[]>([]);
+  const [members, setMembers] = useState<SharedAlbumMember[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  // Surface errors as a dismissible toast (#8) instead of an inline bar.
-  useEffect(() => {
-    if (error) {
-      toast.error(error);
-      setError("");
-    }
-  }, [error]);
   const [showMembers, setShowMembers] = useState(false);
   const [shareUsers, setShareUsers] = useState<ShareUser[]>([]);
   const [showSharePicker, setShowSharePicker] = useState(false);
+  const [pendingRemove, setPendingRemove] = useState<SharedAlbumPhoto | null>(null);
+  const [confirm, setConfirm] = useState<"leave" | "delete" | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (albumId) loadAlbum();
+  const isOwner = album?.is_owner ?? false;
+
+  const fail = useCallback((what: string, err: unknown) => {
+    console.error(`[SharedAlbumDetail] ${what} failed (album ${albumId})`, err);
+    toast.error(getErrorMessage(err));
   }, [albumId]);
 
-  async function loadAlbum() {
+  const loadAlbum = useCallback(async () => {
+    if (!albumId) return;
     setLoading(true);
     try {
-      // Load album info from the list
       const albums = await api.sharing.listAlbums();
-      const album = albums.find((a) => a.id === albumId);
-      if (album) {
-        setAlbumName(album.name);
-        setIsOwner(album.is_owner);
-      }
-      // Load photos
-      const photoList = await api.sharing.listPhotos(albumId!);
+      const found = albums.find((a) => a.id === albumId) ?? null;
+      setAlbum(found);
+      // Not listed = deleted, or the caller left / was removed.
+      setNotFound(found === null);
+      if (!found) return;
+      const [photoList, memberList] = await Promise.all([
+        api.sharing.listPhotos(albumId),
+        api.sharing.listMembers(albumId),
+      ]);
       setPhotos(photoList);
-      // Load members
-      const memberList = await api.sharing.listMembers(albumId!);
       setMembers(memberList);
     } catch (err: unknown) {
-      setError(getErrorMessage(err));
+      fail("load", err);
     } finally {
       setLoading(false);
     }
-  }
+  }, [albumId, fail]);
 
-  async function handleRemovePhoto(photoId: string) {
+  useEffect(() => {
+    void loadAlbum();
+  }, [loadAlbum]);
+
+  useScrollMemory(pathname, photos.length > 0);
+
+  const slides = useMemo(() => sharedSlides(photos), [photos]);
+  const slideshow = usePhotoSlideshow(slides);
+  const slideUrl = useCallback(
+    (ref: string) => sharedMediaUrl(ref, "file", useAuthStore.getState().accessToken),
+    [],
+  );
+
+  async function removePhoto(photo: SharedAlbumPhoto) {
+    setBusy(true);
     try {
-      await api.sharing.removePhoto(albumId!, photoId);
-      setPhotos((prev) => prev.filter((p) => p.id !== photoId));
+      await api.sharing.removePhoto(albumId!, photo.id);
+      setPhotos((prev) => prev.filter((p) => p.id !== photo.id));
+      toast.success("Removed from album");
     } catch (err: unknown) {
-      setError(getErrorMessage(err));
+      fail(`remove ${photo.id}`, err);
+    } finally {
+      setBusy(false);
+      setPendingRemove(null);
     }
   }
 
-  async function handleRemoveMember(userId: string) {
+  async function leaveAlbum() {
+    const me = myMemberUserId(members, username);
+    if (!me) {
+      console.error(`[SharedAlbumDetail] leave: ${username ?? "(no user)"} is not in the member list of ${albumId}`);
+      toast.error("Couldn't find you in this album's members");
+      setConfirm(null);
+      return;
+    }
+    setBusy(true);
     try {
-      await api.sharing.removeMember(albumId!, userId);
-      setMembers((prev) => prev.filter((m) => m.user_id !== userId));
+      await api.sharing.removeMember(albumId!, me);
+      toast.success(`Left ${album?.name ?? "the album"}`);
+      navigate("/albums");
     } catch (err: unknown) {
-      setError(getErrorMessage(err));
+      fail("leave", err);
+    } finally {
+      setBusy(false);
+      setConfirm(null);
+    }
+  }
+
+  async function deleteAlbum() {
+    setBusy(true);
+    try {
+      await api.sharing.deleteAlbum(albumId!);
+      toast.success(`Deleted ${album?.name ?? "the album"}`);
+      navigate("/albums");
+    } catch (err: unknown) {
+      fail("delete", err);
+    } finally {
+      setBusy(false);
+      setConfirm(null);
     }
   }
 
   async function openSharePicker() {
     try {
-      const users = await api.sharing.listUsers();
-      setShareUsers(users);
+      setShareUsers(await api.sharing.listUsers());
       setShowSharePicker(true);
     } catch (err: unknown) {
-      setError(getErrorMessage(err));
+      fail("list users", err);
     }
   }
 
@@ -113,7 +164,17 @@ export default function SharedAlbumDetail() {
       setShowSharePicker(false);
       await loadAlbum();
     } catch (err: unknown) {
-      setError(getErrorMessage(err));
+      fail("add member", err);
+    }
+  }
+
+  async function removeMember(userId: string) {
+    try {
+      await api.sharing.removeMember(albumId!, userId);
+      // Their photos leave the album with them (hidden, not deleted).
+      await loadAlbum();
+    } catch (err: unknown) {
+      fail("remove member", err);
     }
   }
 
@@ -121,25 +182,39 @@ export default function SharedAlbumDetail() {
     return <p className="p-4 text-red-600">Invalid album ID</p>;
   }
 
+  if (notFound) {
+    return (
+      <div className="min-h-screen bg-canvas">
+        <AppHeader />
+        <main className="p-4">
+          <DetailHeader backTo="/albums" title="Shared album" />
+          <p className="text-fg-muted text-center py-12">
+            This shared album is gone, or you're no longer a member.
+          </p>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-canvas">
       <AppHeader />
 
       <main className="p-4">
-        {/* Sub-header with album name + actions */}
         <DetailHeader
           backTo="/albums"
-          title={albumName || "Shared Album"}
+          title={album?.name || "Shared Album"}
           actions={
             <>
               <button
                 onClick={() => setShowMembers(!showMembers)}
+                title="Members"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 text-fg-muted bg-white dark:bg-white/10 border border-edge hover:bg-surface-sunken dark:hover:bg-white/20 shadow-sm"
               >
                 <AppIcon name="shared" />
                 <span>{members.length}</span>
               </button>
-              {isOwner && (
+              {isOwner && !isBackupServer && (
                 <button
                   onClick={openSharePicker}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-all duration-200 text-fg-muted bg-white dark:bg-white/10 border border-edge hover:bg-surface-sunken dark:hover:bg-white/20 shadow-sm"
@@ -150,26 +225,41 @@ export default function SharedAlbumDetail() {
                   <span className="hidden sm:inline">Add Member</span>
                 </button>
               )}
+              {album && (
+                <AlbumMenu
+                  items={albumMenuItems(isOwner ? "shared-owner" : "shared-member", {
+                    slides: slideshow.totalSlides,
+                    items: photos.length,
+                    readOnly: isBackupServer,
+                  })}
+                  on={{
+                    slideshow: () => slideshow.start(0),
+                    leave: () => setConfirm("leave"),
+                    delete: () => setConfirm("delete"),
+                  }}
+                />
+              )}
             </>
           }
-        />
+        >
+          <SlideshowTriggers slideshow={slideshow} />
+        </DetailHeader>
 
-        {/* Errors surface via the global toast host (#8) */}
+        {album && !isOwner && (
+          <p className="text-xs text-fg-muted mb-3">Shared by {album.owner_username}</p>
+        )}
 
-        {/* Members panel */}
         {showMembers && (
           <div className="card mb-4 p-4">
             <h3 className="text-sm font-semibold mb-2">Members</h3>
-            {members.length === 0 && (
-              <p className="text-sm text-fg-muted">No members yet.</p>
-            )}
+            {members.length === 0 && <p className="text-sm text-fg-muted">No members yet.</p>}
             <ul className="space-y-1">
               {members.map((m) => (
                 <li key={m.id} className="flex items-center justify-between text-sm py-1">
                   <span>{m.username}</span>
-                  {isOwner && (
+                  {isOwner && !isBackupServer && (
                     <button
-                      onClick={() => handleRemoveMember(m.user_id)}
+                      onClick={() => removeMember(m.user_id)}
                       className="text-red-500 hover:text-red-700 text-xs"
                     >
                       Remove
@@ -181,7 +271,6 @@ export default function SharedAlbumDetail() {
           </div>
         )}
 
-        {/* Share picker modal */}
         {showSharePicker && (
           <SharePickerModal
             title="Add Member"
@@ -191,49 +280,76 @@ export default function SharedAlbumDetail() {
           />
         )}
 
-        {/* Photo grid */}
-        <div className={gridClasses}>
-          {loading && photos.length === 0 && (
-            <p className="col-span-full text-fg-muted text-center py-12">
-              Loading...
+        {pendingRemove && (
+          <ConfirmDialog
+            title="Remove from album?"
+            body={`"${pendingRemove.filename}" leaves this shared album. The photo itself is not deleted.`}
+            confirmLabel="Remove"
+            cancelLabel="Cancel"
+            busy={busy}
+            busyLabel="Removing…"
+            onCancel={() => setPendingRemove(null)}
+            onConfirm={() => void removePhoto(pendingRemove)}
+          />
+        )}
+
+        {confirm === "leave" && (
+          <ConfirmDialog
+            title={`Leave ${album?.name ?? "this album"}?`}
+            body="You won't see this album any more, and the photos you added are hidden from it until the owner adds you again."
+            confirmLabel="Leave"
+            cancelLabel="Cancel"
+            tone="danger"
+            busy={busy}
+            busyLabel="Leaving…"
+            onCancel={() => setConfirm(null)}
+            onConfirm={() => void leaveAlbum()}
+          />
+        )}
+
+        {confirm === "delete" && (
+          <ConfirmDialog
+            title={`Delete ${album?.name ?? "this album"}?`}
+            body={`Every member loses access. The ${photos.length} photo${photos.length === 1 ? "" : "s"} in it are not deleted.`}
+            confirmLabel="Delete"
+            cancelLabel="Cancel"
+            tone="danger"
+            busy={busy}
+            busyLabel="Deleting…"
+            onCancel={() => setConfirm(null)}
+            onConfirm={() => void deleteAlbum()}
+          />
+        )}
+
+        {loading && photos.length === 0 ? (
+          <p className="text-fg-muted text-center py-12">Loading…</p>
+        ) : photos.length === 0 ? (
+          <div className="text-center py-12 border-2 border-dashed border-edge-strong rounded-lg">
+            <p className="text-fg-muted mb-2">No photos in this shared album yet</p>
+            <p className="text-fg-muted text-sm">
+              Select photos in your library, then Add to album → Shared albums
             </p>
-          )}
-          {!loading && photos.length === 0 && (
-            <p className="col-span-full text-fg-muted text-center py-12">
-              No photos in this shared album yet.
-            </p>
-          )}
-          {photos.map((photo) => (
-            <div
-              key={photo.id}
-              className="aspect-square bg-surface-raised rounded overflow-hidden relative group"
-            >
-              {photo.ref_type === "photo" ? (
-                <img
-                  src={api.photos.thumbUrl(photo.photo_ref)}
-                  alt=""
-                  className="w-full h-full object-cover"
-                  loading="lazy"
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-fg-muted text-xs">
-                  Encrypted
-                </div>
-              )}
-              {/* Remove button */}
-              <button
-                onClick={() => handleRemovePhoto(photo.id)}
-                className="absolute top-1 right-1 hidden group-hover:block p-1 bg-black/60 text-white rounded"
-                title="Remove from album"
-              >
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-          ))}
-        </div>
+          </div>
+        ) : (
+          <JustifiedGrid
+            items={photos}
+            getAspectRatio={(p) => getEffectiveAspectRatio(p.width, p.height, p.crop_metadata)}
+            getKey={(p) => p.id}
+            renderItem={(photo) => (
+              <SharedTile
+                photo={photo}
+                thumbUrl={sharedMediaUrl(photo.photo_ref, "thumb", accessToken)}
+                onOpen={() =>
+                  navigate(`/shared/${albumId}/photo/${photo.photo_ref}`, { state: { items: photos } })
+                }
+                onRemove={photo.can_remove && !isBackupServer ? () => setPendingRemove(photo) : undefined}
+              />
+            )}
+          />
+        )}
       </main>
+
+      <SlideshowHost slideshow={slideshow} remoteUrl={slideUrl} />
     </div>
   );
 }
