@@ -11,6 +11,8 @@ Verifies that when the storage backend (network drive) becomes unreachable:
 
 import os
 import stat
+import subprocess
+import sys
 import time
 
 import pytest
@@ -46,23 +48,83 @@ def storage_client(primary_server, primary_admin):
 # ── Helpers ──────────────────────────────────────────────────────────
 
 
+def _checked_storage_root(server, must_exist=True):
+    """The storage root, asserted to be the test server's own `<tmpdir>/storage`.
+
+    The helpers below change its permissions; never let them aim anywhere else.
+    """
+    root = os.path.realpath(server.storage_root)
+    expected = os.path.realpath(os.path.join(server.tmpdir, "storage"))
+    assert root == expected and (not must_exist or os.path.isdir(root)), (
+        f"refusing to revoke access: storage root {root!r} is not the test "
+        f"server's own {expected!r}"
+    )
+    return root
+
+
+def _current_windows_account():
+    r = subprocess.run(["whoami"], capture_output=True, text=True, timeout=10)
+    account = r.stdout.strip()
+    assert r.returncode == 0 and account, f"whoami failed: rc={r.returncode} {r.stderr!r}"
+    return account
+
+
+def _icacls(*args):
+    r = subprocess.run(["icacls", *args], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, f"icacls {args} failed (rc={r.returncode}): {r.stdout}{r.stderr}"
+
+
+def _assert_root_unwritable(root):
+    """The simulation must actually take: the test process (same account as the
+    server) can no longer create a file in the root. Without this, a no-op
+    revoke (chmod on Windows, or running as root) shows up only as a 25 s
+    'never disconnected' timeout."""
+    probe = os.path.join(root, ".test15_revoke_check")
+    try:
+        with open(probe, "wb") as f:
+            f.write(b"x")
+    except PermissionError:
+        return
+    os.remove(probe)
+    pytest.fail(f"revoking access to {root!r} had no effect — the disconnect was not simulated")
+
+
 def _make_storage_unavailable(server):
     """
-    Simulate a network drive disconnect by revoking all permissions on the
-    storage root directory.  The storage health probe will fail on the
-    next 10s tick.
+    Simulate a network drive disconnect by revoking access to the storage
+    root directory. The storage health probe (write+read of
+    `<root>/.storage_probe`) fails on its next 10s tick.
+
+    POSIX: `chmod 0o000`. Windows, where chmod on a directory is a no-op: an
+    explicit deny ACE for the current account on the root directory only (no
+    inheritance flags, so icacls does not walk the tree). The owner keeps
+    WRITE_DAC whatever the DACL says, so the undo cannot lock itself out.
+    Returns the token `_make_storage_available` needs to undo it.
     """
-    storage_root = server.storage_root
-    # Save original permissions for restoration
-    original_mode = os.stat(storage_root).st_mode
-    # Remove all permissions — makes read/write/stat fail
-    os.chmod(storage_root, 0o000)
-    return original_mode
+    root = _checked_storage_root(server)
+    if sys.platform == "win32":
+        account = _current_windows_account()
+        _icacls(root, "/deny", f"{account}:(F)")
+        undo = ("acl", account)
+    else:
+        undo = ("mode", os.stat(root).st_mode)
+        os.chmod(root, 0o000)
+    try:
+        _assert_root_unwritable(root)
+    except BaseException:
+        _make_storage_available(server, undo)
+        raise
+    return undo
 
 
-def _make_storage_available(server, original_mode):
-    """Restore storage directory permissions (simulate reconnect)."""
-    os.chmod(server.storage_root, original_mode)
+def _make_storage_available(server, undo):
+    """Undo `_make_storage_unavailable` (simulate reconnect)."""
+    root = _checked_storage_root(server, must_exist=False)
+    kind, value = undo
+    if kind == "acl":
+        _icacls(root, "/remove:d", value)
+    else:
+        os.chmod(root, value)
 
 
 def _wait_for_storage_status(client, expected_status, timeout=25):

@@ -27,6 +27,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -84,6 +85,22 @@ _DOCKER_OK, _DOCKER_SKIP_MSG = _docker_available()
 pytestmark = pytest.mark.skipif(not _DOCKER_OK, reason=_DOCKER_SKIP_MSG or SKIP_REASON_NO_DOCKER)
 
 
+# Docker Engine on Linux shares the host's network namespace with
+# `--network host`. Docker Desktop (Windows/macOS) runs the engine in a VM:
+# host networking is off by default and `os.getuid()` does not exist on
+# Windows. There the container's port is published on 127.0.0.1 and the
+# container reaches the native backup through `host.docker.internal`, which
+# Docker Desktop routes to the host's loopback (measured 2026-12-10: a
+# 127.0.0.1-bound host server answered 200 from inside the e2e image).
+HOST_NETWORK = sys.platform.startswith("linux")
+
+
+def _backup_address_seen_from_primary(backup_port: int) -> str:
+    """`host:port` the containerised primary uses to reach the native backup."""
+    host = "127.0.0.1" if HOST_NETWORK else "host.docker.internal"
+    return f"{host}:{backup_port}"
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -98,8 +115,8 @@ def _write_primary_container_config(
 
     Paths inside the container are fixed (`/data/storage`, `/data/db`)
     to match `server/Dockerfile`. The host port is reused as the
-    container port via `--network host` so the native backup can reach
-    the primary on `127.0.0.1` without DNS gymnastics.
+    container port (shared via `--network host` on Linux, published 1:1 on
+    Docker Desktop), so the primary is `127.0.0.1:<port>` from the host.
     """
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(
@@ -186,10 +203,8 @@ def docker_image() -> str:
 def docker_primary(docker_image, session_tmpdir):
     """Run the primary photo server inside a Docker container.
 
-    Uses `--network host` so the native backup server (also bound to
-    127.0.0.1) is reachable from the registration call without
-    having to figure out container IPs or `host.docker.internal`
-    on every CI distro.
+    Linux: `--network host`, so the native backup (bound to 127.0.0.1)
+    is reachable without container IPs. Docker Desktop: see HOST_NETWORK.
     """
     instance_dir = Path(session_tmpdir) / "docker_primary"
     cfg_path = instance_dir / "config.toml"
@@ -204,6 +219,24 @@ def docker_primary(docker_image, session_tmpdir):
     container_name = f"sp-e2e-primary-{uuid.uuid4().hex[:8]}"
     log_path = instance_dir / "container.log"
 
+    if HOST_NETWORK:
+        # Bind-mount the data dirs as the invoking user so the session
+        # tmpdir stays removable.
+        network_args = ["--network", "host"]
+        user_args = ["--user", f"{os.getuid()}:{os.getgid()}"]
+        data_args = [
+            "--volume", f"{storage_dir}:/data/storage",
+            "--volume", f"{db_dir}:/data/db",
+        ]
+    else:
+        # Docker Desktop: publish the port on loopback only, keep the image's
+        # appuser, and use anonymous volumes so SQLite never runs over a
+        # Windows bind mount. Teardown must pass `--volumes`: `rm --force`
+        # alone leaves them behind even with `--rm` (measured 2026-12-10).
+        network_args = ["--publish", f"127.0.0.1:{port}:{port}"]
+        user_args = []
+        data_args = ["--volume", "/data/storage", "--volume", "/data/db"]
+
     run_cmd = [
         "docker",
         "run",
@@ -211,20 +244,15 @@ def docker_primary(docker_image, session_tmpdir):
         "--detach",
         "--name",
         container_name,
-        "--network",
-        "host",
-        "--user",
-        f"{os.getuid()}:{os.getgid()}",
+        *network_args,
+        *user_args,
         "--env",
         "RUST_LOG=info",
         "--env",
         f"SIMPLE_PHOTOS_CONFIG=/app/config.toml",
         "--volume",
         f"{cfg_path}:/app/config.toml:ro",
-        "--volume",
-        f"{storage_dir}:/data/storage",
-        "--volume",
-        f"{db_dir}:/data/db",
+        *data_args,
         docker_image,
     ]
 
@@ -254,7 +282,7 @@ def docker_primary(docker_image, session_tmpdir):
             print(log_path.read_text()[-4000:])
             print("=== end logs ===")
         finally:
-            subprocess.run(["docker", "rm", "-f", container_id],
+            subprocess.run(["docker", "rm", "--force", "--volumes", container_id],
                            capture_output=True, timeout=30)
         raise
 
@@ -277,7 +305,7 @@ def docker_primary(docker_image, session_tmpdir):
         )
     except (subprocess.SubprocessError, OSError):
         pass
-    subprocess.run(["docker", "rm", "-f", container_id],
+    subprocess.run(["docker", "rm", "--force", "--volumes", container_id],
                    capture_output=True, timeout=30)
 
 
@@ -353,7 +381,7 @@ def docker_backup_configured(
     docker_primary_admin, docker_test_backup, docker_test_backup_admin,
 ) -> str:
     """Register the dedicated native backup with the dockerised primary."""
-    backup_addr = docker_test_backup.base_url.replace("http://", "")
+    backup_addr = _backup_address_seen_from_primary(docker_test_backup.port)
     existing = docker_primary_admin.admin_list_backup_servers().get("servers", [])
     for s in existing:
         if s.get("address") == backup_addr:

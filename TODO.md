@@ -139,6 +139,23 @@ crash since 12-02). Goal: a full suite whose reds are all explained, and the sta
       | test_18 scan tiff/video (new in run 2) | `wait_for_conversion` read the last pass's `total` as "started", returned before the scan's ingest pass began (TIFF converted 1.4 s after the scan) | `_wait_for_converted` polls for the photo itself; helper docstring states its limit |
       **Full run 2 (session 44, before the last two fixes): 1682 passed / 9 failed / 5 errors / 31 skipped, 54.5 min**
       — 7 test_15 + 5 test_72 (S3, Windows env) + 2 test_18 scan (fixed after).
+- [x] **S3 Windows env — DONE (session 45)** — test-side only; Linux behaviour of both files unchanged.
+      - test_15: revoke access per platform. POSIX keeps `chmod 0o000`. Windows: `icacls <root> /deny <me>:(F)`
+        on the root dir only (no (OI)(CI) ⇒ no tree walk), undo `icacls <root> /remove:d <me>` (owner keeps
+        WRITE_DAC, so the undo can't lock itself out). **Not** the planned rename: background workers'
+        `create_dir_all` could recreate a renamed-away root ⇒ probe passes, rename-back collides. Guards: root
+        must resolve inside the session tmpdir; after revoking, the test itself must fail to create a file in the
+        root (proves the simulation took, instead of a 25 s "never disconnected" timeout); restore in `finally`.
+      - test_72: Docker Desktop (non-Linux) has no `--network host` / `os.getuid()`. There: publish
+        `127.0.0.1:port:port`, register the backup as `host.docker.internal:<port>` (measured: container → host
+        127.0.0.1 server = 200), container-managed anonymous volumes for /data (no SQLite over a Windows bind
+        mount; image chowns /data to appuser; `--rm` deletes them). Linux path unchanged.
+      - Verify: both files alone, then a full run (expect 0 F / 0 E besides known flakes).
+      **Rollback:** one test-only commit; revert it.
+      **Result:** alone 10/10 + 5/5; guards exercised on a scratch dir (wrong root refused, no-op revoke fails loudly,
+      undo restores write). Found + fixed in passing: `docker rm -f` leaked the 2 anonymous volumes per run ⇒
+      `rm --force --volumes` (re-run: 0 new; the 2 leaked removed by name). **Full run 3: 1696 passed / 0 failed /
+      0 errors / 31 skipped (env: GPU, SMB, sample files), 49 min.** Suite fully explained ⇒ next Sz.
 - [ ] **S2+ Fix by cluster** — one commit per cluster, decided from S1's table. Rules: never delete a test or
       weaken it to green; a stale test is rewritten to the current, deliberate behaviour (cite the decision); a
       server bug gets RED-first proof; env-gated tests skip with an explicit reason, never silently.
