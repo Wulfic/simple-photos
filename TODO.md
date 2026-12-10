@@ -159,7 +159,18 @@ crash since 12-02). Goal: a full suite whose reds are all explained, and the sta
 - [ ] **S2+ Fix by cluster** — one commit per cluster, decided from S1's table. Rules: never delete a test or
       weaken it to green; a stale test is rewritten to the current, deliberate behaviour (cite the decision); a
       server bug gets RED-first proof; env-gated tests skip with an explicit reason, never silently.
-- [ ] **Sz Deploy** — only after the suite is explained; ships the pending R1 (box sh) + R2 (409 text) too.
+- [ ] **Sz Deploy + release v1.8.0 (session 45, owner: "deploy and push to main as version 1.8.0").**
+      "Push to main" = the existing tag pipeline (pipeline.yml): CodeQL → security → CI → **sync dev→main
+      (release-clean, force-with-lease)** → .deb/.exe/.apk → GitHub release → `cleanup-releases` deletes every other
+      release + v* tag (keeps v1.8.0 + assets-models). NOT a hand push to main (would skip the CodeQL/audit gate).
+      1. `bump-version.ps1 -Version 1.8.0 -DryRun`, then files only; commit `chore(release): bump version to 1.8.0`.
+      2. Local pre-gates (a red pipeline = a public tag with no release): fmt, clippy `-D warnings` `--no-default-features`,
+         cargo test, web build, `cargo audit` with the pipeline allowlist, `cargo deny`.
+      3. Box: `backup-db.sh` NAME=s45-v180 ROLLBACK_TAG=rollback-2864905. Deploy `deploy-fresh.ps1 -Branch dev -NoWipe
+         -SkipAssets -Yes` (`-DryRun` first). Verify box HEAD, health, census, served APK hash.
+      4. `git tag -a v1.8.0` on the bump commit, push the tag; watch the pipeline to sync + release.
+      **Rollback:** box = `docker tag simple-photos-server:rollback-2864905 …:latest` + DB backup s45-v180; release = the
+      pipeline is the only writer to main (previous main tip `e15bfaf` stays reachable via its sha / reflog on GitHub).
 **Not doing:** new features; changing server behaviour to suit a stale test; CI wiring.
 **Rollback:** S1 changes nothing; each fix commit reverts alone.
 
