@@ -29,6 +29,18 @@ NONCE_LENGTH = 12  # AES-256-GCM uses 96-bit nonces
 
 # ── Helpers ───────────────────────────────────────────────────────────
 
+def _sync(primary_admin, server_id):
+    """Run one backup sync to completion. These tests used to trigger and
+    sleep 5–10 s: in the full suite a sync outlasts that, so the backup was
+    read before the rows landed (404) or the next trigger got 400 "A sync is
+    already in progress" (session 43, S2)."""
+    log = trigger_and_wait(primary_admin, server_id, timeout=300)
+    assert log.get("status") == "success", (
+        f"sync ended {log.get('status')!r}: {log.get('error')}"
+    )
+    return log
+
+
 def _blob_ids(client):
     """Return all blob IDs from the regular blob listing (duplicates preserved)."""
     blobs = client.list_blobs(limit=500)
@@ -678,8 +690,7 @@ class TestSecureGalleryDecryption:
         time.sleep(3)
 
         # Trigger sync to backup
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(5)  # Allow sync to complete
+        _sync(primary_admin, backup_configured)
 
         # Now verify on backup: create a user client for the backup
         # The user was synced along with photos
@@ -811,8 +822,7 @@ class TestSecureGalleryDecryption:
         time.sleep(3)
 
         # Trigger sync
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(5)
+        _sync(primary_admin, backup_configured)
 
         # Verify on backup
         backup_user = APIClient(backup_server.base_url)
@@ -910,8 +920,7 @@ class TestSecureGalleryDecryption:
         )
 
         # Trigger sync to backup
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(5)
+        _sync(primary_admin, backup_configured)
 
         # Verify on backup
         backup_user = APIClient(backup_server.base_url)
@@ -974,8 +983,7 @@ class TestSecureGalleryDecryption:
         time.sleep(4)
 
         # 3. First sync: photo + its encrypted blob get synced to backup
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(6)
+        _sync(primary_admin, backup_configured)
 
         # 4. Wait for backup encryption migration to process the synced photo.
         time.sleep(5)
@@ -989,8 +997,7 @@ class TestSecureGalleryDecryption:
         time.sleep(4)
 
         # 7. Second sync
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(6)
+        _sync(primary_admin, backup_configured)
 
         # 8. Verify on backup: list gallery items and download
         backup_user = APIClient(backup_server.base_url)
@@ -1074,8 +1081,7 @@ class TestSecureGalleryDecryption:
         assert clone_id not in primary_blobs, "Clone hidden from primary list_blobs"
 
         # 6. Sync to backup
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # 7. Log in as user on backup and check blob listing
         backup_user = APIClient(backup_server.base_url)
@@ -1171,8 +1177,7 @@ class TestSecureGalleryDecryption:
         assert enc_blob_id, f"GIF {pid} not encrypted within timeout"
 
         # Sync to backup
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Check what the web client would see on backup
         backup_user = APIClient(backup_server.base_url)
@@ -1238,8 +1243,7 @@ class TestSecureGalleryDecryption:
         assert enc_blob_id, f"Photo {pid} not encrypted"
 
         # First sync: photo goes to backup (pre-synced)
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Verify photo visible on backup
         backup_user = APIClient(backup_server.base_url)
@@ -1255,8 +1259,7 @@ class TestSecureGalleryDecryption:
         time.sleep(5)  # clone migration
 
         # Second sync (with fixed ordering: galleries before blobs/metadata)
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(10)
+        _sync(primary_admin, backup_configured)
 
         # After sync: photo MUST NOT be in encrypted-sync on backup
         sync_res = backup_user.encrypted_sync(limit=500)

@@ -72,6 +72,13 @@ class TestRecoverySetup:
 
     def test_full_data_sync_before_recovery(self, primary_admin, user_client,
                                              backup_configured, backup_client):
+        # Drain first: the primary is shared by the whole session, and a sync
+        # carries EVERY unsynced row — earlier files' photos too. Without this
+        # the "+3 exactly" below saw 153 vs 135 in the full suite and passed
+        # only alone (session 43, S2). After the drain the delta is ours.
+        drain = trigger_and_wait(primary_admin, backup_configured, timeout=300)
+        assert drain.get("status") != "error", f"Drain sync failed: {drain}"
+
         # Snapshot before
         before_photos = [p["id"] for p in backup_client.backup_list()]
         before_blobs = [b["id"] for b in backup_client.backup_list_blobs()]

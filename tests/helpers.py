@@ -786,6 +786,13 @@ class APIClient:
 
         If conversion never starts within a grace period, we return anyway
         (there may be nothing to convert).
+
+        LIMIT: this is a settling delay, not proof. `total` keeps the LAST
+        pass's count until the next pass starts, so after any earlier
+        conversion this reads "started" at once; and a pass shorter than the
+        poll interval can be missed entirely. When a test needs a specific
+        file converted, poll for that photo instead (test_18
+        `_wait_for_converted`, test_85's retry loop).
         """
         import time
 
@@ -909,6 +916,24 @@ def generate_test_jpeg(width: int = 2, height: int = 2) -> bytes:
     buf = _io.BytesIO()
     img.save(buf, format="JPEG", quality=85)
     return buf.getvalue()
+
+
+def generate_unique_jpeg(width: int = 2, height: int = 2) -> bytes:
+    """`generate_test_jpeg()` with a random COM (comment) segment after SOI, so
+    every call has its own content hash.
+
+    `generate_test_jpeg()` is byte-identical on every call, and the server
+    dedups on (user_id, photo_hash): a scan or upload of it by a user who
+    already has one registers nothing. test_18's native-scan test passed alone
+    and registered 0 after test_06 (session 43, S2). Use this wherever a test
+    needs a NEW photo, not a duplicate."""
+    import struct as _struct
+    import uuid as _uuid
+
+    jpeg = generate_test_jpeg(width, height)
+    comment = f"simple-photos-test {_uuid.uuid4().hex}".encode("ascii")
+    com = b"\xff\xfe" + _struct.pack(">H", len(comment) + 2) + comment
+    return jpeg[:2] + com + jpeg[2:]
 
 
 def generate_test_png() -> bytes:

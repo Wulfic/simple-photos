@@ -106,9 +106,20 @@ class TestSecuredPhotosReachTheBackup:
         # Browse must keep hiding the secure blob.
         assert reg["blob"] not in _backup_blob_ids(backup_client)
 
-        again = _sync_ok(primary_admin, backup_configured)
-        assert again["photos_synced"] == 0, (
-            f"an unchanged sync re-sent {again['photos_synced']} items (F15)"
+        # An unchanged library reaches a fixed point: a sync that sends 0. One
+        # re-sync is not enough on a shared session server — background work
+        # from earlier tests (an encryption migration finishing) can land
+        # between two syncs; S1 saw exactly 1 such item once, and the session-44
+        # full run had 42 zero-item syncs, so no row is re-sent every time.
+        # The F15 regression re-sends the secure item on EVERY run, so it
+        # never reaches 0 within the bound and still fails here.
+        sent = []
+        for _ in range(4):
+            sent.append(_sync_ok(primary_admin, backup_configured)["photos_synced"])
+            if sent[-1] == 0:
+                break
+        assert sent[-1] == 0, (
+            f"syncs never settled at 0 items: {sent} — something is re-sent every run (F15)"
         )
 
 

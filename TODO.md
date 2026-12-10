@@ -127,6 +127,18 @@ crash since 12-02). Goal: a full suite whose reds are all explained, and the sta
 - [ ] **S2 Order-dependent reds** (test_18 scan, test_10, test_121, test_99, test_06 backup): run each after the
       files that precede it in the full order, find the leaking state, fix the test (or the server, if test_121
       shows a real F15 gap). **S3 Windows env** (test_15, test_72) as in the table.
+      **S2 findings (session 44)** — all test-side; no server change:
+      | File | Leak | Fix |
+      |---|---|---|
+      | test_18 scan native | `generate_test_jpeg()` is byte-identical; test_06 left the admin a copy ⇒ scan dedups on (user, photo_hash), registered 0 (repro: test_06 + test_18 scan) | new `helpers.generate_unique_jpeg()` (random COM segment) |
+      | test_10 full sync | asserted backup delta == +3, but a sync carries every unsynced row from earlier files (153 vs 135) | drain sync first, then snapshot; "+3 exactly" kept strict |
+      | test_99 diag ×4 | `admin_trigger_sync` + `sleep(8)`: a full-suite sync outlasts 8 s ⇒ next trigger 400 "already in progress" | `_sync()` = `trigger_and_wait` + assert status success (12 sites) |
+      | test_06 decryptable_on_backup | same trigger + `sleep(5)` ⇒ backup read before the sync landed (404) | same `_sync()` (9 sites) |
+      | test_12 (latent) | bare trigger then `wait_for_sync` ⇒ 400 if a sync is running | `trigger_and_wait` (3 sites) |
+      | test_121 unchanged 2nd sync | NOT an F15 hole: full run (kept server.log) had 42/145 syncs send 0, its 2nd sync 0/285 photos 0/708 blobs; S1's 1 item = background work between two syncs | assert syncs settle at 0 within 4; mutation (primary drops `?scope=delta`) ⇒ RED `[2, 2, 2, 2]` |
+      | test_18 scan tiff/video (new in run 2) | `wait_for_conversion` read the last pass's `total` as "started", returned before the scan's ingest pass began (TIFF converted 1.4 s after the scan) | `_wait_for_converted` polls for the photo itself; helper docstring states its limit |
+      **Full run 2 (session 44, before the last two fixes): 1682 passed / 9 failed / 5 errors / 31 skipped, 54.5 min**
+      — 7 test_15 + 5 test_72 (S3, Windows env) + 2 test_18 scan (fixed after).
 - [ ] **S2+ Fix by cluster** — one commit per cluster, decided from S1's table. Rules: never delete a test or
       weaken it to green; a stale test is rewritten to the current, deliberate behaviour (cite the decision); a
       server bug gets RED-first proof; env-gated tests skip with an explicit reason, never silently.

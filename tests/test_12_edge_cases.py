@@ -298,12 +298,11 @@ class TestBackupViewReadOnly:
         self, primary_admin, user_client, backup_configured, backup_client
     ):
         """Attempting to favorite a backup-only photo ID on the primary must fail."""
-        from helpers import wait_for_sync
+        from helpers import trigger_and_wait
 
         # Upload a photo and sync so at least one photo exists on backup
         user_client.upload_photo(unique_filename())
-        primary_admin.admin_trigger_sync(backup_configured)
-        wait_for_sync(primary_admin, backup_configured)
+        trigger_and_wait(primary_admin, backup_configured)
 
         photos = primary_admin.admin_get_backup_photos(backup_configured)
         assert len(photos) > 0, "Need at least one backup photo"
@@ -322,11 +321,10 @@ class TestBackupViewReadOnly:
         self, primary_admin, user_client, backup_configured, backup_client
     ):
         """Attempting to delete a backup-only photo ID on the primary must fail."""
-        from helpers import wait_for_sync
+        from helpers import trigger_and_wait
 
         user_client.upload_photo(unique_filename())
-        primary_admin.admin_trigger_sync(backup_configured)
-        wait_for_sync(primary_admin, backup_configured)
+        trigger_and_wait(primary_admin, backup_configured)
 
         photos = primary_admin.admin_get_backup_photos(backup_configured)
         assert len(photos) > 0
@@ -347,11 +345,10 @@ class TestBackupViewReadOnly:
         self, primary_admin, user_client, backup_configured, backup_client
     ):
         """Attempting to crop a backup-only photo ID on the primary must fail."""
-        from helpers import wait_for_sync
+        from helpers import trigger_and_wait
 
         user_client.upload_photo(unique_filename())
-        primary_admin.admin_trigger_sync(backup_configured)
-        wait_for_sync(primary_admin, backup_configured)
+        trigger_and_wait(primary_admin, backup_configured)
 
         photos = primary_admin.admin_get_backup_photos(backup_configured)
         assert len(photos) > 0

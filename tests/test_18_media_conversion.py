@@ -22,6 +22,7 @@ import pytest
 from helpers import (
     APIClient,
     generate_test_jpeg,
+    generate_unique_jpeg,
     generate_test_png,
     generate_test_tiff,
     generate_test_video_mkv,
@@ -58,6 +59,31 @@ def _audio_backup_enabled(primary_admin: APIClient):
     primary_admin.put(
         "/api/admin/audio-backup", json_data={"audio_backup_enabled": before}
     ).raise_for_status()
+
+
+def _wait_for_converted(client: APIClient, stem: str, mime: str,
+                        timeout: float = 60.0) -> list:
+    """Poll the library until a photo named `stem.*` with `mime` shows up.
+
+    `wait_for_conversion()` cannot tell a NEW pass from the last one:
+    conversion-status keeps the previous pass's `total` until the next pass
+    starts, so right after this module's uploads it reads "started" at once
+    and returned ~1 s later — before the scan's ingest pass had even begun
+    (full suite, session 44: the TIFF converted 1.4 s after the scan, the test
+    had already listed the library). Wait for the result itself instead."""
+    deadline = time.time() + timeout
+    matches: list = []
+    while time.time() < deadline:
+        photos = client.list_photos(limit=500)["photos"]
+        matches = [
+            p for p in photos
+            if p.get("mime_type") == mime
+            and p.get("filename", "").startswith(stem)
+        ]
+        if matches:
+            return matches
+        time.sleep(1.0)
+    return matches
 
 
 # ── Image conversion ─────────────────────────────────────────────────
@@ -268,19 +294,11 @@ class TestScanConversion:
         try:
             # Scan registers native files; conversion runs in background.
             admin_client.admin_trigger_scan()
-            # Wait for the background ingest engine to finish converting.
-            admin_client.wait_for_conversion(timeout=60)
-
-            # Verify the photo was registered with JPEG mime
-            photos = admin_client.list_photos()["photos"]
-            converted = [
-                p for p in photos
-                if p.get("mime_type") == "image/jpeg"
-                and p.get("filename", "").startswith(tiff_name.rsplit(".", 1)[0])
-            ]
+            converted = _wait_for_converted(
+                admin_client, tiff_name.rsplit(".", 1)[0], "image/jpeg"
+            )
             assert len(converted) >= 1, (
-                f"Expected converted TIFF in photos list. "
-                f"TIFF: {tiff_name}, photos: {[p.get('filename') for p in photos]}"
+                f"Expected converted TIFF in photos list within 60 s. TIFF: {tiff_name}"
             )
         finally:
             pass
@@ -293,18 +311,21 @@ class TestScanConversion:
         with open(tiff_path, "wb") as f:
             f.write(content)
 
-        # First scan + wait for conversion
+        # First scan + wait until THIS file is converted — counting earlier
+        # would leave it out of the first count and read as a duplicate.
         admin_client.admin_trigger_scan()
-        admin_client.wait_for_conversion(timeout=60)
+        assert _wait_for_converted(
+            admin_client, tiff_name.rsplit(".", 1)[0], "image/jpeg"
+        ), f"first scan never converted {tiff_name}"
 
-        photos_after_first = admin_client.list_photos()["photos"]
+        photos_after_first = admin_client.list_photos(limit=500)["photos"]
         count_after_first = len(photos_after_first)
 
         # Second scan + wait — should not register duplicates
         admin_client.admin_trigger_scan()
         admin_client.wait_for_conversion(timeout=30)
 
-        photos_after_second = admin_client.list_photos()["photos"]
+        photos_after_second = admin_client.list_photos(limit=500)["photos"]
         count_after_second = len(photos_after_second)
 
         assert count_after_second == count_after_first, (
@@ -320,19 +341,16 @@ class TestScanConversion:
             f.write(content)
 
         admin_client.admin_trigger_scan()
-        admin_client.wait_for_conversion(timeout=60)
-
-        photos = admin_client.list_photos()["photos"]
-        converted = [
-            p for p in photos
-            if p.get("mime_type") == "video/mp4"
-            and p.get("filename", "").startswith(mkv_name.rsplit(".", 1)[0])
-        ]
-        assert len(converted) >= 1
+        converted = _wait_for_converted(
+            admin_client, mkv_name.rsplit(".", 1)[0], "video/mp4", timeout=120
+        )
+        assert len(converted) >= 1, f"MKV {mkv_name} never became an MP4 within 120 s"
 
     def test_scan_native_still_works(self, admin_client: APIClient, primary_server):
-        """Native JPEG files placed in storage are still discovered normally."""
-        content = generate_test_jpeg()
+        """Native JPEG files placed in storage are still discovered normally.
+        Unique bytes: the admin may already own a `generate_test_jpeg()` copy
+        (test_06 uploads one), and the scan dedups on content hash."""
+        content = generate_unique_jpeg()
         jpg_name = unique_filename("jpg")
         jpg_path = os.path.join(primary_server.storage_root, jpg_name)
         with open(jpg_path, "wb") as f:

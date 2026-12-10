@@ -10,12 +10,25 @@ from helpers import (
     APIClient,
     generate_test_jpeg,
     generate_random_bytes,
+    trigger_and_wait,
     unique_filename,
     wait_for_encryption,
     web_gallery_items,
     secure_blob_id_set,
 )
 from conftest import USER_PASSWORD, TEST_ENCRYPTION_KEY
+
+
+def _sync(primary_admin, server_id):
+    """Run one backup sync to completion. These tests used to trigger and
+    `sleep(8)`: in the full suite a sync outlasts 8 s, so the next trigger got
+    400 "A sync is already in progress" (session 43, S2) — and a test could
+    check the backup before its sync had finished."""
+    log = trigger_and_wait(primary_admin, server_id, timeout=300)
+    assert log.get("status") == "success", (
+        f"sync ended {log.get('status')!r}: {log.get('error')}"
+    )
+    return log
 
 
 def _trigger_migration(admin_client):
@@ -118,8 +131,7 @@ class TestDuplicateDiag:
         time.sleep(5)  # clone migration
 
         # Sync
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Check backup
         backup_user = APIClient(backup_server.base_url)
@@ -181,8 +193,7 @@ class TestDuplicateDiag:
         assert enc_blob_id, f"Photo {pid} not encrypted"
 
         # First sync: photo and encrypted blob go to backup
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Verify photo visible on backup before gallery add
         backup_user = APIClient(backup_server.base_url)
@@ -204,8 +215,7 @@ class TestDuplicateDiag:
         time.sleep(5)  # clone migration
 
         # Second sync
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Check backup: photo must be GONE, no duplicates
         _, _, after, _ = web_gallery_items(backup_user, "BACKUP-AFTER")
@@ -237,8 +247,7 @@ class TestDuplicateDiag:
         pid = photo["photo_id"]
 
         # Sync BEFORE encryption — photo goes to backup with encrypted_blob_id=NULL
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Check backup: photo arrived unencrypted
         backup_user = APIClient(backup_server.base_url)
@@ -263,8 +272,7 @@ class TestDuplicateDiag:
         time.sleep(5)  # clone migration
 
         # Second sync (sends updated photo + gallery data)
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(10)
+        _sync(primary_admin, backup_configured)
 
         # Check backup: NO items should be visible in regular gallery
         sync_photos, blob_items, after, synced_blob_ids = web_gallery_items(
@@ -321,8 +329,7 @@ class TestDuplicateDiag:
         print(f"[GIF] Primary encrypted_blob_id: {enc_blob_id}")
 
         # First sync: encrypted GIF goes to backup
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Verify GIF visible on backup
         backup_user = APIClient(backup_server.base_url)
@@ -337,8 +344,7 @@ class TestDuplicateDiag:
         time.sleep(5)  # clone migration
 
         # Second sync with gallery data
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(10)
+        _sync(primary_admin, backup_configured)
 
         # Check backup: NO GIF should be visible
         _, blob_items, after_backup, _ = web_gallery_items(backup_user, "BACKUP-GIF-AFTER")
@@ -378,8 +384,7 @@ class TestDuplicateDiag:
         print(f"\n[GIF-ORPHAN] Uploaded GIF: {pid}")
 
         # Sync BEFORE encryption
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Check backup mid-state
         backup_user = APIClient(backup_server.base_url)
@@ -401,8 +406,7 @@ class TestDuplicateDiag:
         time.sleep(5)
 
         # Sync again (gallery data + updated blobs)
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(10)
+        _sync(primary_admin, backup_configured)
 
         # Final check: NO GIF should leak
         _, final_blobs, final_combined, _ = web_gallery_items(backup_user, "BACKUP-GIF-FINAL")
@@ -462,8 +466,7 @@ class TestDuplicateDiag:
         print(f"[DUP-ROOT] Primary encrypted_blob_id: {enc_blob_id}")
 
         # Sync to backup
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Check backup
         backup_user = APIClient(backup_server.base_url)
@@ -524,8 +527,7 @@ class TestDuplicateDiag:
         print(f"\n[FLASH] Photo: {pid}, encrypted_blob_id: {enc_blob_id}")
 
         # Sync to backup (photo arrives with encrypted_blob_id via our Bug 18 fix)
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(8)
+        _sync(primary_admin, backup_configured)
 
         # Verify photo is visible on backup in encrypted-sync
         backup_user = APIClient(backup_server.base_url)
@@ -585,8 +587,7 @@ class TestDuplicateDiag:
             print(f"[FLASH] ✓ Photo {pid} not visible (may have been purged already)")
 
         # === Now run a proper full sync (with fixed ordering: galleries first) ===
-        primary_admin.admin_trigger_sync(backup_configured)
-        time.sleep(10)
+        _sync(primary_admin, backup_configured)
 
         # After full sync: photo MUST be gone
         _, _, after, _ = web_gallery_items(backup_user, "FLASH-AFTER")
