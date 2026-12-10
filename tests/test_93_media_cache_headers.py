@@ -62,17 +62,18 @@ def _cache_control(response) -> str:
 
 
 def _tiff(color: bytes) -> bytes:
-    """`generate_test_tiff()` recoloured, so two fixtures are byte-distinct.
+    """`generate_test_tiff()` with a fixed colour, so the fixture is reproducible.
 
-    The helper takes no parameters and returns identical bytes on every call, so
-    two uploads of it deduplicate into a single `photos` row (see the fixture).
     Its pixel strip is the final `2 * 2 * 3` bytes of the file and every IFD
-    offset points *before* it, so swapping the colour leaves a fully valid TIFF
-    with a different content hash.
+    offset points *before* it, so swapping the colour leaves a fully valid TIFF.
+    The two colours below must differ from each other (identical bytes would
+    deduplicate into one `photos` row, see the fixture). The helper's own pixels
+    are random per call since session 43; when they were a fixed red, this
+    fixture's red TIFF deduplicated into test_18's earlier upload in the full
+    suite and `cache_src_open` never got a row.
 
-    `generate_test_tiff_with_exif` looks like the obvious alternative and is
-    not: it returns **JPEG** bytes intended for a `.tiff` filename, and the
-    upload endpoint answers 500 for that combination.
+    `generate_test_tiff_with_exif` returns **JPEG** bytes intended for a `.tiff`
+    filename; it is not a real TIFF and would not exercise a TIFF source.
     """
     return generate_test_tiff()[:-12] + color * 4
 

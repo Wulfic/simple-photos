@@ -42,6 +42,24 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _audio_backup_enabled(primary_admin: APIClient):
+    """Audio uploads are refused (403) while the server-wide
+    `audio_backup_enabled` toggle is off — its default. This module's audio
+    tests used to pass only when an earlier file (test_13) had left it on, and
+    403'd when run alone (session 43). Turn it on here; restore the old value."""
+    r = primary_admin.get("/api/settings/audio-backup")
+    r.raise_for_status()
+    before = bool(r.json().get("audio_backup_enabled"))
+    primary_admin.put(
+        "/api/admin/audio-backup", json_data={"audio_backup_enabled": True}
+    ).raise_for_status()
+    yield
+    primary_admin.put(
+        "/api/admin/audio-backup", json_data={"audio_backup_enabled": before}
+    ).raise_for_status()
+
+
 # ── Image conversion ─────────────────────────────────────────────────
 
 class TestImageConversion:

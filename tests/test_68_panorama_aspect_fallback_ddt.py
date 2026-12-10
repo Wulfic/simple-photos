@@ -5,14 +5,15 @@ When XMP `GPano:ProjectionType` is missing or stripped, the server falls
 back to image dimensions to assign `photo_subtype`:
 
 * aspect ∈ [1.97, 2.03] **and** ``width >= 4000`` → ``equirectangular``
-* aspect ``>= 2.0`` (horizontal) OR ``h/w >= 2.5`` (vertical) →
-  ``panorama``
-* long edge ``< 2048`` or aspect ``< 2.0`` (and not a vertical pano) →
-  no subtype assigned
+* aspect ``>= 2.5`` (horizontal) → ``panorama`` — the **Strict** threshold,
+  the default for every user (only an explicit per-user ``ai_enabled =
+  'false'`` drops to the Loose 2.0; ``pano_sensitivity_for_user``)
+* long edge ``< 2048``, aspect ``< 2.5``, or any TALL image → no subtype
 
-The thresholds were tightened from the previous (1.8 / 1024 / 1500)
-values which over-matched ultra-wide landscape shots and 2:1 wallpapers
-as panoramas, and under-tagged because of the 1024-px minimum.
+History: 1.8 / 1024 / 1500 over-matched ultra-wide landscapes; 2.0 still
+tagged 2:1 wallpapers and 20:9 phone shots (Strict 2.5 since July, Q6 on
+12-08); the tall-image rule tagged portraits and was dropped (#29, 7-18).
+This file still asserted the 2.0 + tall rules until session 43.
 """
 
 from __future__ import annotations
@@ -62,11 +63,15 @@ ASPECT_FALLBACK_CASES = [
     pytest.param(7000, 1000, "panorama", id="panorama_7to1"),
     pytest.param(9000, 2000, "panorama", id="panorama_45to1_real_phone_pano"),
     pytest.param(3000, 1000, "panorama", id="panorama_3to1"),
-    # 2:1 but BELOW 4000 width → panorama, not equirectangular.
-    pytest.param(3000, 1500, "panorama", id="panorama_2to1_below_4000"),
-    pytest.param(2200, 1100, "panorama", id="panorama_min_long_edge_2048"),
-    # Vertical panorama (Samsung "vertical pano" — h/w ≥ 2.5).
-    pytest.param(1080, 4000, "panorama", id="vertical_panorama_3_7to1"),
+    # Exactly the Strict threshold (2.5:1) is a panorama…
+    pytest.param(2500, 1000, "panorama", id="panorama_strict_boundary_2_5"),
+    # …just below it is not.
+    pytest.param(2490, 1000, None, id="aspect_2_49_below_strict_threshold"),
+    # 2:1 BELOW 4000 width: neither 360° (too narrow) nor a Strict panorama.
+    pytest.param(3000, 1500, None, id="aspect_2to1_below_4000_untagged"),
+    pytest.param(2200, 1100, None, id="aspect_2to1_min_long_edge_untagged"),
+    # Tall images are never tagged from aspect alone (#29).
+    pytest.param(1080, 4000, None, id="tall_3_7to1_not_tagged"),
 
     # ── Negatives: must NOT receive a subtype ───────────────────────
     pytest.param(800, 400, None, id="too_small_below_2048_long_edge"),
@@ -112,7 +117,7 @@ def test_aspect_fallback_filter_returns_panorama(user_client: APIClient):
 
 def test_aspect_fallback_filter_returns_equirectangular(user_client: APIClient):
     """The equirectangular filter must include aspect-only 360° detections."""
-    eq_id = _upload(user_client, generate_test_jpeg(width=3000, height=1500))
+    eq_id = _upload(user_client, generate_test_jpeg(width=4000, height=2000))
     pano_id = _upload(user_client, generate_test_jpeg(width=7000, height=1000))
     _wait_for_photo(user_client, eq_id)
     _wait_for_photo(user_client, pano_id)

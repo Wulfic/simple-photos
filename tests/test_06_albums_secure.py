@@ -548,25 +548,28 @@ class TestSecureGalleryDecryption:
         # Create secure gallery and add the photo
         gallery = user_client.create_secure_gallery("Decrypt Test Primary")
         token = user_client.unlock_secure_gallery(USER_PASSWORD)["gallery_token"]
-        result = user_client.add_secure_gallery_item(
-            gallery["gallery_id"], pid, token,
-        )
-        clone_id = result["new_blob_id"]
+        user_client.add_secure_gallery_item(gallery["gallery_id"], pid, token)
 
-        # Wait for server-side encryption migration to complete.
-        # After migration, the clone photo gets encrypted_blob_id set.
-        time.sleep(3)
+        # Since move-not-copy (S1–S5) there is no clone: the membership points
+        # at the photo itself, and the feed publishes
+        # COALESCE(encrypted_blob_id, photo id). So the plaintext id the client
+        # must never be handed is the PHOTO id, until encryption lands. This
+        # used to `sleep(3)` and compare against `new_blob_id` — which is the
+        # published id by contract (Z1f), so it was EQUAL whenever encryption
+        # finished before the add, and the test failed (session 43).
+        deadline = time.time() + 60
+        while True:
+            items = user_client.list_secure_gallery_items(gallery["gallery_id"], token)
+            assert len(items["items"]) == 1, f"Expected 1 item, got {len(items['items'])}"
+            item_blob_id = items["items"][0]["blob_id"]
+            if item_blob_id != pid or time.time() > deadline:
+                break
+            time.sleep(1)
 
-        # List gallery items — the blob_id returned here is what the client
-        # downloads and tries to decrypt
-        items = user_client.list_secure_gallery_items(gallery["gallery_id"], token)
-        assert len(items["items"]) == 1, f"Expected 1 item, got {len(items['items'])}"
-        item_blob_id = items["items"][0]["blob_id"]
-
-        # The blob_id must NOT be the plaintext clone — it must be the encrypted version
-        assert item_blob_id != clone_id, (
-            f"list_gallery_items returned the plaintext clone blob_id {clone_id} "
-            f"instead of the encrypted_blob_id"
+        # The blob_id must NOT be the plaintext photo — it must be the encrypted version
+        assert item_blob_id != pid, (
+            f"list_gallery_items still returned the plaintext photo id {pid} after 60 s "
+            f"instead of its encrypted_blob_id"
         )
 
         # Download the blob

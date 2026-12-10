@@ -1178,14 +1178,21 @@ def generate_test_tiff_with_exif(exif_date: str = "2020:06:15 10:30:00") -> byte
 
 
 def generate_test_tiff() -> bytes:
-    """Generate a minimal valid TIFF image (2×2 red pixels)."""
+    """Generate a minimal valid TIFF image: 2×2 RGB pixels, RANDOM per call.
+
+    The pixels are random so every call has a distinct content hash. They used
+    to be a fixed red, so every TIFF upload in a session deduplicated into the
+    first one: in the full suite test_18's scan registered 0 files and
+    test_93's red fixture never got its own row (session 43). The pixel strip
+    is still the final 12 bytes (test_93's `_tiff` recolours it).
+    """
     import struct
     # Minimal little-endian TIFF with a single 2×2 RGB strip.
     # IFD with required tags: ImageWidth, ImageLength, BitsPerSample,
     # Compression (none), PhotometricInterpretation, StripOffsets,
     # SamplesPerPixel, RowsPerStrip, StripByteCounts.
     width, height = 2, 2
-    pixel_data = bytes([0xFF, 0x00, 0x00] * (width * height))  # Red pixels
+    pixel_data = os.urandom(width * height * 3)
     strip_offset = 8 + 2 + (12 * 10) + 4 + 6  # header + IFD entries + next_ifd + bps_data
     bps_offset = 8 + 2 + (12 * 10) + 4  # After IFD, before pixel data
 
